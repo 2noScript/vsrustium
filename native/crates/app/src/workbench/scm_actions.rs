@@ -471,7 +471,8 @@ impl Workbench {
             let others = selection.iter().filter(|&&handle| handle != provider.handle).filter_map(|&handle| self.scm.model.provider(handle));
             args.extend(others.map(Self::provider_arg));
         }
-        self.show_context_menu(MenuId::ScmSourceControl, &context, Bounds::new(position, Default::default()), args, window, cx);
+        let actions = crate::menus::menu_group_actions(&self.menus, MenuId::ScmSourceControl, &context, |group| group != "inline");
+        self.show_context_menu_actions(actions, &context, Bounds::new(position, Default::default()), args, window, cx);
     }
 
     /// `scm.graphView.viewMode` in workspace storage, `scm.defaultViewMode` when unset (`_getViewMode`).

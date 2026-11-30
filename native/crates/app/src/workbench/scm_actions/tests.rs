@@ -299,6 +299,43 @@ fn a_folder_row_shows_the_resource_folder_menu_with_its_resources(cx: &mut TestA
     });
 }
 
+/// scmViewPane.ts `onListContextMenu` and util.ts `collectContextMenuActions`: a repository, resource group or
+/// resource row's menu drops the `inline` group its row shows as buttons.
+#[gpui::test]
+fn row_context_menus_leave_out_the_inline_group(cx: &mut TestAppContext) {
+    use crate::menus::{Entry, MenuItem};
+    let (workbench, _receiver, cx) = workbench_in("scm-row-menus", cx);
+    cx.simulate_resize(gpui::size(gpui::px(1024.), gpui::px(768.)));
+    request(&workbench, cx, "$registerSourceControl", register(0, "/w/repo"));
+    request(&workbench, cx, "$registerSourceControl", register(1, "/w/other"));
+    let raw = json!([1, { "scheme": "file", "path": "/w/repo/a.ts" }, [null, null], "Modified", false, false, "", null, null, null]);
+    request(&workbench, cx, "$registerGroups", vec![json!(0), json!([[2, "workingTree", "Changes", {}, false]]), json!([[2, [[0, 0, [raw]]]]])]);
+    workbench.update_in(cx, |workbench, window, cx| {
+        for menu in [MenuId::ScmSourceControl, MenuId::ScmResourceGroupContext, MenuId::ScmResourceStateContext] {
+            for (id, group) in [("git.stage", "1_modification"), ("git.clean", "inline")] {
+                workbench.menus.push(MenuItem { menu, entry: Entry::Command { id: id.into(), precondition: None, toggled: None, alt: None }, title: id.into(), group: group.into(), order: 0., when: None });
+            }
+        }
+        drop(workbench.execute_command("workbench.view.scm", Vec::new(), window, cx));
+        workbench.set_part_hidden(crate::workbench::layout::Part::SideBar, false, cx);
+    });
+    cx.run_until_parked();
+    for row in ["scm-repository-0", "scm-group-0-2", "scm-resource-0-2-1"] {
+        let center = cx.debug_bounds(row).unwrap_or_else(|| panic!("the view shows {row}")).center();
+        cx.simulate_mouse_down(center, gpui::MouseButton::Right, gpui::Modifiers::none());
+        cx.run_until_parked();
+        workbench.update(cx, |workbench, cx| {
+            cx.notify();
+            let menu = workbench.context_menu.take().unwrap_or_else(|| panic!("{row} opens its menu"));
+            let ids: Vec<&str> = menu.levels[0].actions.iter().filter_map(|action| match action {
+                MenuAction::Command { id, .. } => Some(id.as_str()),
+                _ => None,
+            }).collect();
+            assert!(ids.contains(&"git.stage") && !ids.contains(&"git.clean"), "{row}: {ids:?}");
+        });
+    }
+}
+
 /// scmHistoryViewPane.ts `_onContextMenu`: each `scm/historyItemRef/context` command the item's refs show is a
 /// submenu of those refs, grouped by category, and an entry runs the command with the ref id last.
 #[gpui::test]

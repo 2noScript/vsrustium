@@ -693,6 +693,7 @@ impl Workbench {
         let selected = self.scm.focused == Some(handle) && repository_count > 1;
         div()
             .id(gpui::SharedString::from(format!("scm-repository-{handle}")))
+            .debug_selector(move || format!("scm-repository-{handle}"))
             .h(px(ROW_HEIGHT))
             .pr(px(12.))
             .flex()
@@ -978,7 +979,7 @@ impl Workbench {
         let menu_args = vec![Self::group_arg(provider, group)];
         div()
             .id(id.clone())
-            .group(id.clone())
+            .debug_selector(|| id.to_string())
             .h(px(ROW_HEIGHT))
             // abstractTree.ts `indentSize`: the twistie 8px further in than the input row's and the actions, and the
             // label after the twistie's 6px padding (tree.css), measured against the reference with ui-pair.
@@ -998,7 +999,8 @@ impl Workbench {
                 cx.notify();
             }))
             .on_mouse_down(MouseButton::Right, cx.listener(move |workbench, event: &MouseDownEvent, window, cx| {
-                workbench.show_context_menu(MenuId::ScmResourceGroupContext, &menu_context, Bounds::new(event.position, Default::default()), menu_args.clone(), window, cx);
+                let actions = crate::menus::menu_group_actions(&workbench.menus, MenuId::ScmResourceGroupContext, &menu_context, |group| group != "inline");
+                workbench.show_context_menu_actions(actions, &menu_context, Bounds::new(event.position, Default::default()), menu_args.clone(), window, cx);
             }))
             .child(self.icon(if collapsed { "chevron-right" } else { "chevron-down" }, TWISTIE, 16., foreground))
             .child(div().flex_1().min_w_0().ml(px(3.)).overflow_hidden().whitespace_nowrap().child(group.label.clone()))
@@ -1031,7 +1033,7 @@ impl Workbench {
         let editor_command = resource.command.clone().filter(|command| matches!(command["id"].as_str(), Some("_workbench.open" | "_workbench.diff")));
         div()
             .id(id.clone())
-            .group(id.clone())
+            .debug_selector(|| id.to_string())
             .h(px(ROW_HEIGHT))
             // The icon 4px past the indent, measured against the reference with ui-pair.
             .pl(px(INDENT * (2 + level + tree_depth.unwrap_or(0)) as f32 + 4.))
@@ -1056,7 +1058,8 @@ impl Workbench {
                 cx.notify();
             }))
             .on_mouse_down(MouseButton::Right, cx.listener(move |workbench, event: &MouseDownEvent, window, cx| {
-                workbench.show_context_menu(MenuId::ScmResourceStateContext, &context, Bounds::new(event.position, Default::default()), args.clone(), window, cx);
+                let actions = crate::menus::menu_group_actions(&workbench.menus, MenuId::ScmResourceStateContext, &context, |group| group != "inline");
+                workbench.show_context_menu_actions(actions, &context, Bounds::new(event.position, Default::default()), args.clone(), window, cx);
             }))
             .child(icon.mr(px(6.)))
             // scmViewPane.ts `fileDecorations: { colors: false }`: only the letter takes the decoration's color.
