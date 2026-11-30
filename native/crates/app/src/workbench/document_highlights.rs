@@ -175,8 +175,14 @@ impl Workbench {
     /// The overview ruler lines of the word highlights by kind: Text, Read (and no kind), Write, with their colors.
     pub(super) fn word_highlight_ruler_lines(&self, editor: &OpenEditor) -> [(Vec<(usize, usize)>, Rgba); 3] {
         let mut lines = [Vec::new(), Vec::new(), Vec::new()];
+        // A word on every line of a long file gives thousands of highlights: one map, not a scan per highlight.
+        let mut kinds = std::collections::HashMap::new();
+        for (line, range, kind) in &self.document_highlights.ranges {
+            kinds.entry((*line, range)).or_insert(*kind);
+        }
         for (line, columns) in &editor.highlights {
-            lines[self.word_highlight_kind(*line, columns).min(2) as usize].push((*line, *line));
+            let kind = kinds.get(&(*line, columns)).copied().unwrap_or(TEXT);
+            lines[kind.min(2) as usize].push((*line, *line));
         }
         let [text, read, write] = lines;
         [

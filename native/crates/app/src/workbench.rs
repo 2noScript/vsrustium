@@ -248,6 +248,7 @@ mod empty_editor_hint;
 mod text_input;
 mod timeline_view;
 mod title_bar_actions;
+use title_bar_actions::TITLE_BAR_LEADING_GROUP;
 mod type_navigation;
 pub(crate) mod unattended_restart;
 mod unicode_highlight;
@@ -1416,6 +1417,14 @@ impl Workbench {
         ];
         // titlebarPart.ts `createActionToolBar`: the editor, layout and global actions are one toolbar, one tab stop.
         let mut actions = Vec::new();
+        // titlebarPart.ts: `MenuId.TitleBar`'s `0_leading` group and a separator lead the toolbar.
+        if !auxiliary {
+            let leading = self.title_bar_global_buttons(TITLE_BAR_LEADING_GROUP, foreground, window, cx);
+            if !leading.is_empty() {
+                actions.extend(leading.into_iter().map(|(id, button)| title_item(actions_bar, &id, button, cx)));
+                actions.push(div().w(px(1.)).h(px(16.)).my(px(3.)).mx(px(4.)).bg(disabled).into_any_element());
+            }
+        }
         // titlebarPart.ts: a compact editor window shows `MenuId.CompactWindowEditorTitle` (a diff's Previous and
         // Next Change).
         if compact {
@@ -1441,8 +1450,9 @@ impl Workbench {
             }
         }
         // titlebarPart.ts: the global actions (`MenuId.TitleBar`, the bell) come after the layout controls.
-        if let Some(bell) = self.notifications_title_bar_item(foreground, cx).filter(|_| !auxiliary) {
-            actions.push(title_item(actions_bar, "notifications", bell, cx));
+        if !auxiliary {
+            let global = self.title_bar_global_buttons("navigation", foreground, window, cx);
+            actions.extend(global.into_iter().map(|(id, button)| title_item(actions_bar, &id, button, cx)));
         }
         // titlebarPart.ts: with the activity bar on top or bottom, its global Manage action moves to the title bar.
         // globalCompositeBar.ts `SimpleGlobalActivityActionViewItem`: a left mouse down opens MenuId.GlobalActivity below it.
@@ -1465,8 +1475,9 @@ impl Workbench {
                 }));
             actions.push(title_item(actions_bar, "manage", manage, cx));
         }
-        // The toolbar's overflow ends it: the editor actions' secondary ones and Customize Layout.
-        if editor_actions && (layout_control_enabled || self.editors.active_index().is_some()) {
+        // The toolbar's overflow ends it: the editor actions' secondary ones, Customize Layout and the other global groups.
+        let global_overflow = !auxiliary && !self.title_bar_global_secondary_actions(&self.key_context(window)).is_empty();
+        if editor_actions && (layout_control_enabled || self.editors.active_index().is_some()) || global_overflow {
             let more = self.editor_title_more_button(foreground, true, cx);
             actions.push(title_item(actions_bar, "more", more, cx));
         }
