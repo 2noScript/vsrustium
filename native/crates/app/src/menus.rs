@@ -103,6 +103,8 @@ pub enum MenuId {
     DiffEditorHunkToolbar,
     /// `MenuId.MultiDiffEditorFileToolbar`: a multi diff editor file header's toolbar.
     MultiDiffEditorFileToolbar,
+    /// `MenuId.MergeInputResultToolbar`: the merge editor result's title toolbar.
+    MergeInputResultToolbar,
     EditorTitle,
     /// `MenuId.EditorTitleRun`: the editor title's Run or Debug... split button.
     EditorTitleRun,
@@ -158,6 +160,12 @@ pub enum MenuId {
     CommentTitle,
     CommentActions,
     CommentsViewThreadActions,
+    /// `MenuId.CommentEditorActions`: secondary buttons left of a reply or edit form's actions.
+    CommentEditorActions,
+    /// `MenuId.CommentThreadTitleContext`: the context menu of a thread widget's header.
+    CommentThreadTitleContext,
+    /// `MenuId.CommentThreadCommentContext`: the context menu of a comment in a thread widget.
+    CommentThreadCommentContext,
     TerminalStickyScrollContext,
     /// A `contributes.submenus` entry, `MenuId.for('api:<id>')`, by registration order.
     Api(usize),
@@ -941,7 +949,7 @@ pub fn workbench_menus() -> Vec<MenuItem> {
 
 /// menusExtensionPoint.ts `apiMenus`: the `contributes.menus` keys of the menus the port shows. `commandPalette`
 /// is read by `command_palette::menu`.
-const API_MENUS: [(&str, MenuId); 53] = [
+const API_MENUS: [(&str, MenuId); 57] = [
     ("file/newFile", MenuId::NewFile),
     ("editor/context", MenuId::EditorContext),
     ("explorer/context", MenuId::ExplorerContext),
@@ -993,6 +1001,10 @@ const API_MENUS: [(&str, MenuId); 53] = [
     ("comments/comment/title", MenuId::CommentTitle),
     ("comments/comment/context", MenuId::CommentActions),
     ("commentsView/commentThread/context", MenuId::CommentsViewThreadActions),
+    ("comments/comment/editorActions", MenuId::CommentEditorActions),
+    ("comments/commentThread/title/context", MenuId::CommentThreadTitleContext),
+    ("comments/commentThread/comment/context", MenuId::CommentThreadCommentContext),
+    ("mergeEditor/result/title", MenuId::MergeInputResultToolbar),
     ("terminal/context", MenuId::TerminalInstanceContext),
     ("terminal/title/context", MenuId::TerminalTabContext),
 ];
@@ -1096,6 +1108,9 @@ pub fn extension_menus(extensions: &[ScannedExtension]) -> Vec<MenuItem> {
                 "editor/content" => Some("contribEditorContentMenu"),
                 "debug/createConfiguration" => Some("contribDebugCreateConfiguration"),
                 "commentsView/commentThread/context" => Some("contribCommentsViewThreadMenus"),
+                "comments/comment/editorActions" => Some("contribCommentEditorActionsMenu"),
+                "comments/commentThread/title/context" | "comments/commentThread/comment/context" => Some("contribCommentPeekContext"),
+                "mergeEditor/result/title" => Some("contribMergeEditorMenus"),
                 "scm/historyItemRef/context" => Some("contribSourceControlHistoryItemMenu"),
                 "viewContainer/title" => Some("contribViewContainerTitle"),
                 _ => None,

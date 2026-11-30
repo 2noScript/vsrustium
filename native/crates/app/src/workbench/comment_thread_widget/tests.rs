@@ -245,3 +245,78 @@ fn two_threads_keep_their_reply_forms_open_together(cx: &mut TestAppContext) {
     assert_eq!(ran.lock().unwrap()[0]["text"], json!("first"));
     workbench.read_with(cx, |workbench, _| assert_eq!(workbench.comments.forms.iter().map(|form| form.thread).collect::<Vec<_>>(), vec![8]));
 }
+
+/// The proposed comment menus: `comments/comment/editorActions` buttons left of the reply and edit form actions run
+/// with the typed text and keep the form open (commentReply.ts and commentNode.ts `createCommentWidgetEditorActions`);
+/// a right click on the head shows `comments/commentThread/title/context` with the thread (commentThreadHeader.ts) and
+/// on a comment `comments/commentThread/comment/context` with the `commentNodeContext` (commentNode.ts).
+#[gpui::test]
+fn the_comment_editor_actions_and_context_menus_run_their_menus(cx: &mut TestAppContext) {
+    let (workbench, cx, _host, dir) = open(cx, "comment-editor-actions", "one\ntwo\nthree\n");
+    let resource = json!({ "scheme": "file", "path": dir.join("a.txt").to_string_lossy() });
+    let request = |method: &str, args: Vec<Value>, cx: &mut VisualTestContext| {
+        workbench.update_in(cx, |workbench, window, cx| drop(workbench.handle_comments_request(method, &args, window, cx)));
+    };
+    request("$registerCommentController", vec![json!(1), json!("review"), json!("Review"), json!("test.ext")], cx);
+    let range = json!({ "startLineNumber": 2, "startColumn": 1, "endLineNumber": 2, "endColumn": 4 });
+    request("$createCommentThread", vec![json!(1), json!(7), json!("t"), resource.clone(), range, json!([]), json!({ "value": "test.ext" }), json!(false)], cx);
+    let comment = json!({ "uniqueIdInThread": 1, "body": "Looks good", "userName": "Ann" });
+    request("$updateCommentThread", vec![json!(1), json!(7), json!("t"), resource.clone(), json!({ "comments": [comment], "collapseState": 1 })], cx);
+    let ran = Arc::new(Mutex::new(Vec::new()));
+    workbench.update_in(cx, |workbench, window, cx| {
+        let record = ran.clone();
+        workbench.commands.register("test.insert", move |_, args, _, _| {
+            record.lock().unwrap().extend(args);
+            crate::commands::Outcome::done()
+        });
+        for (menu, title) in [(MenuId::CommentThreadActions, "Reply"), (MenuId::CommentActions, "Save"), (MenuId::CommentEditorActions, "Insert"), (MenuId::CommentThreadTitleContext, "Title Action"), (MenuId::CommentThreadCommentContext, "Comment Action")] {
+            let id = if menu == MenuId::CommentEditorActions { "test.insert" } else { "test.other" };
+            let entry = Entry::Command { id: id.into(), precondition: None, toggled: None, alt: None };
+            workbench.menus.push(MenuItem { menu, entry, title: title.into(), group: "inline".into(), order: 0., when: None });
+        }
+        workbench.expand_comment_reply(1, 7, window, cx);
+    });
+    cx.run_until_parked();
+    cx.simulate_input("Draft");
+    cx.run_until_parked();
+    let insert = cx.debug_bounds("comment-reply-editor-action-test.insert").expect("the reply form shows the editor action");
+    let reply = cx.debug_bounds("comment-reply-action-test.other").expect("the reply form shows its action");
+    assert!(insert.right() <= reply.left(), "the editor actions sit left of the form actions");
+    cx.simulate_click(insert.center(), gpui::Modifiers::none());
+    cx.run_until_parked();
+    let thread = json!({ "$mid": 7, "commentControlHandle": 1, "commentThreadHandle": 7 });
+    assert_eq!(ran.lock().unwrap().drain(..).collect::<Vec<_>>(), vec![json!({ "thread": thread, "text": "Draft", "$mid": 9 })]);
+    workbench.read_with(cx, |workbench, _| assert!(workbench.comment_editor().is_some(), "the reply form stays open"));
+
+    let head = cx.debug_bounds("comment-thread-head").expect("the zone shows its head").center();
+    cx.simulate_mouse_down(head, gpui::MouseButton::Right, gpui::Modifiers::none());
+    cx.run_until_parked();
+    workbench.update_in(cx, |workbench, _, cx| {
+        let menu = workbench.context_menu.as_ref().expect("the head's context menu opens");
+        assert!(matches!(&menu.levels[0].actions[..], [MenuAction::Command { title, .. }] if title == "Title Action"), "{:?}", menu.levels[0].actions);
+        assert_eq!(menu.args, [thread.clone()]);
+        workbench.context_menu = None;
+        cx.notify();
+    });
+    let node = cx.debug_bounds("comment-node-0").expect("the zone shows its comment").center();
+    cx.simulate_mouse_down(node, gpui::MouseButton::Right, gpui::Modifiers::none());
+    cx.run_until_parked();
+    workbench.update_in(cx, |workbench, _, cx| {
+        let menu = workbench.context_menu.as_ref().expect("the comment's context menu opens");
+        assert!(matches!(&menu.levels[0].actions[..], [MenuAction::Command { title, .. }] if title == "Comment Action"), "{:?}", menu.levels[0].actions);
+        assert_eq!(menu.args, [json!({ "thread": thread, "commentUniqueId": 1, "$mid": 10 }), thread.clone()]);
+        workbench.context_menu = None;
+        cx.notify();
+    });
+
+    let editing = json!({ "uniqueIdInThread": 1, "body": "Looks good", "userName": "Ann", "mode": 0 });
+    request("$updateCommentThread", vec![json!(1), json!(7), json!("t"), resource, json!({ "comments": [editing], "collapseState": 1 })], cx);
+    cx.run_until_parked();
+    let insert = cx.debug_bounds("comment-edit-editor-action-1-test.insert").expect("the edit form shows the editor action");
+    let save = cx.debug_bounds("comment-edit-action-test.other").expect("the edit form shows its action");
+    assert!(insert.right() <= save.left());
+    cx.simulate_click(insert.center(), gpui::Modifiers::none());
+    cx.run_until_parked();
+    assert_eq!(*ran.lock().unwrap(), vec![json!({ "thread": thread, "commentUniqueId": 1, "text": "Looks good", "$mid": 11 })]);
+    workbench.read_with(cx, |workbench, _| assert!(workbench.comments.forms.iter().any(|form| form.comment == Some(1)), "the edit form stays open"));
+}
