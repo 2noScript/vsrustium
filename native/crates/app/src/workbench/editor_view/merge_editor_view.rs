@@ -6,7 +6,7 @@
 use std::path::Path;
 
 use diff::LineRange;
-use gpui::{Context, Div, Rgba, ScrollWheelEvent, StyledText, Window, div, prelude::*, px, relative};
+use gpui::{Context, Div, MouseButton, Rgba, ScrollWheelEvent, StyledText, Window, div, prelude::*, px, relative};
 use serde_json::{Value, json};
 
 use super::diff_editor_view::{char_ranges, diagonal_fill};
@@ -881,20 +881,44 @@ impl Workbench {
                     .when(count > 0, |counter| counter.cursor_pointer().on_click(cx.listener(|workbench, _, _, cx| workbench.go_to_unhandled_conflict(true, cx))))
                     .child(counter),
             )
-            // `MergeInputResultToolbar`: Reset, then the contributed `mergeEditor/result/title` primary commands.
-            .child(self.merge_toolbar_button("mergeEditor.resetResultToBaseAndAutoMerge", "discard", "Reset Result", cx).flex_none())
-            .children(self.merge_result_contributed_actions(window, cx))
+            .children(self.merge_result_toolbar(window, cx))
     }
 
-    /// codeEditorView.ts `TitleMenu`: the `primary` group as icon buttons.
-    fn merge_result_contributed_actions(&self, window: &Window, cx: &mut Context<Self>) -> Vec<gpui::Stateful<Div>> {
+    /// codeEditorView.ts `TitleMenu` of `MergeInputResultToolbar` (`mergeEditor/result/title`): the `primary` group
+    /// as icon buttons, Reset sorted among them, the other groups behind "More Actions...".
+    fn merge_result_toolbar(&self, window: &Window, cx: &mut Context<Self>) -> Vec<gpui::Stateful<Div>> {
+        let menu = crate::menus::MenuId::MergeInputResultToolbar;
         let context = self.key_context(window);
         let foreground = self.color("icon.foreground");
         let mut buttons = Vec::new();
-        for action in crate::menus::menu_group_actions(&self.menus, crate::menus::MenuId::MergeInputResultToolbar, &context, |group| group == "primary") {
-            let crate::menus::MenuAction::Command { id, title, enabled: true, .. } = action else { continue };
+        for action in crate::menus::menu_group_actions(&self.menus, menu, &context, |group| group == "primary") {
+            let MenuAction::Command { id, title, enabled: true, .. } = action else { continue };
             let selector = format!("merge-result-action-{id}");
-            buttons.push(self.command_button(&id, title, Vec::new(), foreground, cx).flex_none().debug_selector(|| selector));
+            let button = match id.as_str() {
+                "mergeEditor.resetResultToBaseAndAutoMerge" => self.merge_toolbar_button("mergeEditor.resetResultToBaseAndAutoMerge", "discard", "Reset Result", cx),
+                _ => self.command_button(&id, title, Vec::new(), foreground, cx),
+            };
+            buttons.push(button.flex_none().debug_selector(|| selector));
+        }
+        let secondary = crate::menus::menu_group_actions(&self.menus, menu, &context, |group| group != "primary");
+        if !secondary.is_empty() {
+            let bounds = std::rc::Rc::new(std::cell::Cell::new(gpui::Bounds::default()));
+            let measured = bounds.clone();
+            let more = self
+                .icon("toolbar-more", 22., 16., foreground)
+                .id("merge-result-more")
+                .debug_selector(|| "merge-result-more".into())
+                .flex_none()
+                .rounded(px(4.))
+                .cursor_pointer()
+                .hover(|button| button.bg(self.color("toolbar.hoverBackground")))
+                .child(self.hover_target("merge-result-more-hover", HoverContent::Text("More Actions...".into()), HoverOptions::mouse()))
+                .on_mouse_down(MouseButton::Left, cx.listener(move |workbench, _: &gpui::MouseDownEvent, window, cx| {
+                    cx.stop_propagation();
+                    workbench.show_dropdown_menu_actions(secondary.clone(), &context, bounds.get(), Vec::new(), window, cx);
+                }))
+                .child(gpui::canvas(move |element_bounds, _, _| measured.set(element_bounds), |_, _, _, _| {}).absolute().size_full());
+            buttons.push(more);
         }
         buttons
     }
