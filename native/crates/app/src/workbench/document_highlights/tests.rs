@@ -49,6 +49,13 @@ fn a_document_highlight_provider_replaces_the_textual_highlights(cx: &mut TestAp
     workbench.read_with(cx, |workbench, _| {
         assert_eq!(workbench.word_highlight_colors(0, &(0..3)).0, workbench.theme.color("editor.wordHighlightStrongBackground"));
         assert_eq!(workbench.word_highlight_colors(2, &(0..3)).0, workbench.theme.color("editor.wordHighlightBackground"));
+        let ruler_lines = |workbench: &Workbench| workbench.word_highlight_ruler_lines(workbench.editors.active().unwrap()).map(|(lines, _)| lines);
+        assert_eq!(ruler_lines(workbench), [vec![], vec![(2, 2)], vec![(0, 0)]]);
+    });
+    // An editor whose highlights left the provider's list (one dropped) finds each kind by its range.
+    workbench.update(cx, |workbench, _| {
+        workbench.editors.active_mut().unwrap().highlights.remove(0);
+        assert_eq!(workbench.word_highlight_ruler_lines(workbench.editors.active().unwrap()).map(|(lines, _)| lines), [vec![], vec![(2, 2)], vec![]]);
     });
 }
 
