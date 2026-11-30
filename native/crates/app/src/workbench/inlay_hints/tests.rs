@@ -111,3 +111,56 @@ fn the_delay_follows_the_providers_answer_time(cx: &mut TestAppContext) {
     cx.executor().advance_clock(Duration::from_millis(1));
     assert!(asked(cx));
 }
+
+/// Without a provider a scroll asks nothing; a provider's answer draws the editor part again, not the workbench
+/// (whose notify would draw every part).
+#[gpui::test]
+fn a_scroll_redraws_the_editor_only(cx: &mut TestAppContext) {
+    let app_root = std::path::Path::new(env!("VSCODE_SRC")).to_path_buf();
+    let dir = std::env::temp_dir().join(format!("code-gpui-inlay-hints-redraw-{}", std::process::id()));
+    std::fs::create_dir_all(&dir).unwrap();
+    std::fs::write(dir.join("a.txt"), "let x = 1;\n").unwrap();
+    let workspace = config::workspace::Workspace::folder(dir.clone());
+    let settings = Arc::new(Mutex::new(Settings::load(Registry::with_extensions(&[]), dir.join("User"), Some(workspace.clone()))));
+    let (sender, receiver) = std::sync::mpsc::channel::<HostMessage>();
+    let (workbench, cx) = cx.add_window_view(|window, cx| {
+        let mut workbench = Workbench::new(dark_modern(), app_root.clone(), Some(workspace), Languages::new(&[]), settings, HostSync::new(sender), cx);
+        workbench.open_file(dir.join("a.txt"), true, window, cx);
+        workbench
+    });
+    cx.run_until_parked();
+    cx.update(|window, cx| drop(window.draw(cx)));
+    let scheduled = workbench.update(cx, |workbench, cx| {
+        workbench.inlay_hints_scrolled(cx);
+        workbench.inlay_hints.request.is_some()
+    });
+    assert!(!scheduled, "no provider, so the scroll asks nothing");
+
+    workbench.update(cx, |workbench, cx| {
+        workbench.language_features.register(REGISTER, vec![json!(1), json!("*"), json!(null), json!(2)]);
+        workbench.inlay_hints_registrations_changed(cx);
+    });
+    cx.executor().advance_clock(Duration::from_secs(1));
+    cx.run_until_parked();
+    for message in receiver.try_iter() {
+        let _ = message.reply.map(|reply| reply.send(Ok(Value::Null)));
+    }
+    cx.run_until_parked();
+    cx.update(|window, cx| drop(window.draw(cx)));
+    workbench.update(cx, |workbench, cx| workbench.inlay_hints_scrolled(cx));
+    cx.executor().advance_clock(Duration::from_secs(1));
+    cx.run_until_parked();
+    let requests: Vec<HostMessage> = receiver.try_iter().filter(|message| message.method == "$provideInlayHints").collect();
+    assert_eq!(requests.len(), 1);
+    let notified = std::rc::Rc::new(std::cell::Cell::new(0));
+    let _observer = {
+        let notified = notified.clone();
+        cx.update(|_, cx| cx.observe(&workbench, move |_, _| notified.set(notified.get() + 1)))
+    };
+    for request in requests {
+        let _ = request.reply.expect("a call").send(Ok(Value::Null));
+    }
+    cx.run_until_parked();
+    assert_eq!(notified.get(), 0, "the answer draws the editor part alone");
+    std::fs::remove_dir_all(dir).unwrap();
+}
