@@ -329,8 +329,8 @@ fn the_explorer_item_menu_moves_it_to_the_panel_and_its_tab_menu_resets_it(cx: &
     let (workbench, cx) = open(profile.clone(), cx);
     right_click(EXPLORER_CONTAINER, cx);
     let (items, args) = context_menu(&workbench, cx);
-    assert_eq!(items[3], ("Move To >".to_string(), "Secondary Side Bar, Panel".to_string()));
-    assert_eq!(items[4].0, "---", "no Reset Location at the default location, then the activity bar's menu");
+    assert_eq!(items[4], ("Move To >".to_string(), "Secondary Side Bar, Panel".to_string()));
+    assert_eq!(items[5].0, "---", "no Reset Location at the default location, then the activity bar's menu");
     assert_eq!(args, [json!(EXPLORER_CONTAINER)]);
     let move_to_panel = format!("moveViewContainerTo{}", location_code(Part::Panel));
     cx.simulate_keystrokes("escape");
@@ -341,7 +341,7 @@ fn the_explorer_item_menu_moves_it_to_the_panel_and_its_tab_menu_resets_it(cx: &
 
     right_click("active-composite-tab", cx);
     let (items, args) = context_menu(&workbench, cx);
-    assert_eq!(items[3..6], [("Move To >".to_string(), "Primary Side Bar, Secondary Side Bar".to_string()), ("Reset Location".to_string(), "resetLocationAction".to_string()), ("---".to_string(), String::new())]);
+    assert_eq!(items[4..7], [("Move To >".to_string(), "Primary Side Bar, Secondary Side Bar".to_string()), ("Reset Location".to_string(), "resetLocationAction".to_string()), ("---".to_string(), String::new())]);
     workbench.update(cx, |workbench, cx| workbench.hide_panel(cx));
     run_menu_item(&workbench, &items, args, "Reset Location", cx);
     assert_eq!(stored(&profile)["viewContainerLocations"], json!({}));
@@ -360,6 +360,8 @@ fn an_item_menu_hides_the_item_and_its_badge_and_a_tab_menu_ends_with_the_panels
     let item = |title: &str, id: &str| (title.to_string(), id.to_string());
     let head = [item("Configure Keybinding", "configureKeybinding/workbench.view.explorer"), item("Hide 'Explorer'", "show.toggleCompositePinned"), item("Hide Badge", "show.toggleCompositeBadge")];
     assert_eq!(items[..3], head);
+    // paneCompositeBar.ts `getContextMenuActionsForComposite` opens with a separator.
+    assert_eq!(items[3..5].iter().map(|(title, _)| title.as_str()).collect::<Vec<_>>(), ["---", "Move To >"]);
     run_menu_item(&workbench, &items, args.clone(), "Hide Badge", cx);
     assert_eq!(stored(&profile)["viewContainerBadgeEnablementStates"], json!({ EXPLORER_CONTAINER: false }));
     right_click(EXPLORER_CONTAINER, cx);

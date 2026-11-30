@@ -332,6 +332,7 @@ impl Workbench {
             .filter(|(location, _)| *location != current)
             .map(|(location, label)| command(&format!("{MOVE_CONTAINER_PREFIX}{}", location_code(location)), label.into()))
             .collect();
+        actions.push(MenuAction::Separator);
         actions.push(MenuAction::Submenu { title: "Move To".into(), actions: moves, checked: false });
         if default != current || self.view_to_reset(container).is_some() {
             actions.push(command(RESET_LOCATION, "Reset Location".into()));
