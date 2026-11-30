@@ -210,3 +210,14 @@ fn all_compatible_versions_follow_the_kind_and_the_engine() {
     let unknown = Gallery { service_url: url, product_version: "1.147.0".into() };
     assert_eq!(unknown.get_all_compatible_versions("a.other", None, true).unwrap(), []);
 }
+
+#[test]
+fn all_versions_ignore_the_engine_but_not_the_block() {
+    let mut blocked = gallery_entry("b.yaml", &[], &[]);
+    blocked["versions"][0]["flags"] = "blocked".into();
+    let url = serve_gallery(vec![("a.yaml".to_owned(), gallery_entry("a.yaml", &[], &[])), ("b.yaml".to_owned(), blocked)]);
+    let gallery = Gallery { service_url: url, product_version: "1.90.0".into() };
+    let versions = |id| gallery.get_all_versions(id).unwrap().into_iter().map(|version| (version.version, version.target_platforms)).collect::<Vec<_>>();
+    assert_eq!(versions("a.yaml"), [("2.1.2026112008".to_owned(), vec!["universal"]), ("2.0.0".to_owned(), vec!["universal"])]);
+    assert_eq!(versions("b.yaml"), [("2.0.0".to_owned(), vec!["universal"])]);
+}
