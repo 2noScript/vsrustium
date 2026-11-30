@@ -89,6 +89,8 @@ pub(super) struct WebviewPanel {
     pub(super) focused: bool,
     /// Where the webview was placed last, in window coordinates.
     bounds: Rc<Cell<Bounds<Pixels>>>,
+    /// Hidden under a menu, quick input or the modal part: the body stops placing (and so showing) the webview.
+    covered: bool,
     /// Restored from the editor state (`LazilyResolvedWebviewEditorInput`): `$deserializeWebviewPanel` waits for
     /// the editor to show and a serializer of its view type.
     revive: bool,
@@ -263,7 +265,7 @@ impl Workbench {
     /// The box the webview of the first matching panel is placed over.
     pub(super) fn webview_body(&self, matches: impl Fn(&WebviewPanel) -> bool) -> Div {
         let panel = self.webview_panels.panels.iter().find(|panel| matches(panel));
-        let view = panel.and_then(|panel| panel.webview.as_ref()).map(Webview::view);
+        let view = panel.filter(|panel| !panel.covered).and_then(|panel| panel.webview.as_ref()).map(Webview::view);
         let placed = panel.map(|panel| panel.bounds.clone());
         div().flex_1().min_h_0().child(
             canvas(
@@ -307,9 +309,9 @@ impl Workbench {
             if shown && panel.revive {
                 revived.push(panel.handle.clone());
             }
-            let under_modal = modal.as_ref().is_some_and(|modal| !panel.covers(modal));
+            panel.covered = covered || modal.as_ref().is_some_and(|modal| !panel.covers(modal));
             match (&panel.webview, shown) {
-                (Some(webview), true) if covered || under_modal => webview.hide(),
+                (Some(webview), true) if panel.covered => webview.hide(),
                 (Some(webview), true) if gpui_focused => webview.release_keyboard(),
                 (Some(webview), false) if panel.retain_context_when_hidden => webview.hide(),
                 (Some(_), false) => panel.webview = None,
@@ -467,6 +469,7 @@ impl Workbench {
         if let Some(tab) = event.id.strip_prefix(super::notebook_editor::WEBVIEW_ID_PREFIX) {
             return self.handle_notebook_webview_event(tab.parse().unwrap_or_default(), &event.channel, &event.data, window, cx);
         }
+        let its_menu_open = self.context_menu.is_some() && self.webview_panels.context_menu_panel.as_ref() == Some(&event.id);
         let Some(panel) = self.webview_panel_mut(&event.id) else { return };
         let data = event.data;
         match event.channel.as_str() {
@@ -509,6 +512,11 @@ impl Workbench {
             "did-blur" => panel.focused = false,
             "did-focus" => {
                 panel.focused = true;
+                // The right click that opened this webview's menu focused the page; the host page polls its focus
+                // every 250ms (pre/index.html `trackFocus`), so this comes after the menu took the focus, which it keeps.
+                if its_menu_open {
+                    return;
+                }
                 // The webview has the keyboard; GPUI's elements lose the focus, as the iframe's focus blurs them.
                 if let Some(webview) = &panel.webview {
                     webview.take_keyboard();
@@ -759,7 +767,7 @@ impl Workbench {
         }
         let Some(handle) = self.webview_panels.context_menu_panel.clone() else { return false };
         let Some(webview) = self.webview_panel_mut(&handle).and_then(|panel| panel.webview.as_mut()) else { return false };
-        webview.send("execCommand", json!(command));
+        webview.clipboard_command(command);
         true
     }
 
@@ -810,6 +818,7 @@ impl WebviewPanel {
             find_focused: false,
             focused: false,
             bounds: Rc::default(),
+            covered: false,
             revive: false,
         }
     }
@@ -971,6 +980,10 @@ mod tests {
         let (titles, args) = right_click(json!({ "portItem": true, "preventDefaultContextMenuItems": true }), cx);
         assert_eq!(titles, ["Port Item"]);
         assert_eq!(args, [json!({ "portItem": true, "preventDefaultContextMenuItems": true, "webview": "preview" })]);
+        workbench.update_in(cx, |workbench, window, cx| {
+            workbench.handle_webview_event(WebviewEvent { id: "h1".into(), channel: "did-focus".into(), data: Value::Null, read: None }, window, cx);
+            assert!(workbench.context_menu.is_some() && window.focused(cx).is_some(), "the right click's late did-focus leaves the focus in the menu");
+        });
     }
 
     #[gpui::test]

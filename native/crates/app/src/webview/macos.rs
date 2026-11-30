@@ -129,6 +129,22 @@ impl Webview {
         self.send("focus", Value::Null);
     }
 
+    /// `webviewElement.ts` `cut`, `copy`, `paste`: WebKit's own editing commands in the page, as Cmd+C runs them.
+    /// The host page's `execCommand` needs `javaScriptCanAccessClipboard` and `DOMPasteAllowed` in WebKit, which would
+    /// let every page in the webview, a Simple Browser site too, read the clipboard.
+    pub fn clipboard_command(&mut self, command: &str) {
+        self.take_keyboard();
+        let nil = std::ptr::null::<objc2::runtime::AnyObject>();
+        // SAFETY: WKWebView answers the NSResponder editing actions, whose sender may be nil.
+        unsafe {
+            match command {
+                "cut" => msg_send![&*self.view, cut: nil],
+                "copy" => msg_send![&*self.view, copy: nil],
+                _ => msg_send![&*self.view, paste: nil],
+            }
+        }
+    }
+
     /// Makes the view the first responder, as a click into it does.
     pub fn take_keyboard(&self) {
         if let Some(window) = self.view.window().filter(|window| !self.is_first_responder(window)) {

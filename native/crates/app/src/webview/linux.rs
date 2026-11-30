@@ -53,6 +53,10 @@ impl Webview {
         match self.never {}
     }
 
+    pub fn clipboard_command(&mut self, _command: &str) {
+        match self.never {}
+    }
+
     pub fn take_keyboard(&self) {
         match self.never {}
     }
