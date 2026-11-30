@@ -539,6 +539,8 @@ const WORKBENCH_MENUS: &[Row] = &[
     (MenuId::ExtensionContext, None, "workbench.extensions.action.setColorTheme", "Set Color Theme", "_theme_", 0., Some("!inExtensionEditor && extensionStatus == 'installed' && extensionHasColorThemes"), None),
     (MenuId::ExtensionContext, None, "workbench.extensions.action.setFileIconTheme", "Set File Icon Theme", "_theme_", 0., Some("!inExtensionEditor && extensionStatus == 'installed' && extensionHasFileIconThemes"), None),
     (MenuId::ExtensionContext, None, "workbench.extensions.action.setProductIconTheme", "Set Product Icon Theme", "_theme_", 0., Some("!inExtensionEditor && extensionStatus == 'installed' && extensionHasProductIconThemes"), None),
+    (MenuId::ExtensionContext, None, "workbench.extensions.action.toggleAutoUpdatesForPublisher", "Auto Update (Publisher)", "0_update", 2., Some("extensionStatus == 'installed' && !isBuiltinExtension"), Some("config.extensions.autoUpdate == 'off'")),
+    (MenuId::ExtensionContext, None, "workbench.extensions.action.installUnsigned", "Install", "0_install", 1., Some("extensionStatus == 'uninstalled' && isGalleryExtension && !extensionDisallowInstall && extensionIsUnsigned && (galleryAllPublicRepositorySigned && !extensionIsPrivate || galleryAllPrivateRepositorySigned && extensionIsPrivate)"), None),
     (MenuId::ExtensionContext, None, "workbench.extensions.action.switchToPreRlease", "Switch to Pre-Release Version", "0_install", 2., Some("hasGallery && galleryExtensionHasPreReleaseVersion && isPreReleaseExtensionAllowed && !installedExtensionIsOptedToPreRelease && !inExtensionEditor && extensionStatus == 'installed' && !isBuiltinExtension"), None),
     (MenuId::ExtensionContext, None, "workbench.extensions.action.switchToRelease", "Switch to Release Version", "0_install", 2., Some("hasGallery && galleryExtensionHasPreReleaseVersion && isExtensionAllowed && installedExtensionIsOptedToPreRelease && !inExtensionEditor && extensionStatus == 'installed' && !isBuiltinExtension"), None),
     (MenuId::ExtensionContext, None, "workbench.extensions.action.install.anotherVersion", "Install Specific Version...", "0_install", 3., Some("extensionStatus == 'uninstalled' && isGalleryExtension && isExtensionAllowed && !extensionDisallowInstall"), None),
@@ -549,6 +551,9 @@ const WORKBENCH_MENUS: &[Row] = &[
     (MenuId::ExtensionContext, None, "workbench.extensions.action.configureKeybindings", "Keyboard Shortcuts", "2_configure", 2., Some("extensionStatus == 'installed' && extensionHasKeybindings"), None),
     (MenuId::ExtensionContext, None, "workbench.extensions.action.ignoreRecommendation", "Ignore Recommendation", "3_recommendations", 1., Some("isExtensionRecommended"), None),
     (MenuId::ExtensionContext, None, "workbench.extensions.action.undoIgnoredRecommendation", "Undo Ignored Recommendation", "3_recommendations", 1., Some("isUserIgnoredRecommendation"), None),
+    (MenuId::ExtensionContext, None, "workbench.extensions.action.addExtensionToWorkspaceRecommendations", "Add to Workspace Recommendations", "3_recommendations", 2., Some("workbenchState != 'empty' && !isBuiltinExtension && !isExtensionWorkspaceRecommended && !isUserIgnoredRecommendation && extensionSource != 'resource'"), None),
+    (MenuId::ExtensionContext, None, "workbench.extensions.action.downloadSpecificVersion", "Download Specific Version VSIX...", "", 2., Some("!extensionDisallowInstall && isGalleryExtension"), None),
+    (MenuId::ExtensionContext, None, "workbench.extensions.action.removeExtensionFromWorkspaceRecommendations", "Remove from Workspace Recommendations", "3_recommendations", 2., Some("workbenchState != 'empty' && !isBuiltinExtension && isExtensionWorkspaceRecommended"), None),
     (MenuId::ViewContainerTitle, None, "workbench.action.debug.selectandstart", "Start Additional Session", "", 10., Some("viewContainer == 'workbench.view.debug' && debugState != 'inactive' && (config.debug.toolBarLocation == 'docked' || config.debug.hideLauncherWhileDebugging)"), None),
     // debug.contribution.ts `registerDebugViewMenuItem(MenuId.DebugVariablesContext/DebugHoverContext/DebugWatchContext, ...)`.
     // shortcut: the `inline` View Binary Data items wait for the rows' action bars (ledger debug row).
@@ -889,6 +894,16 @@ pub fn workbench_menus() -> Vec<MenuItem> {
         let entry = Entry::Command { id: "update.showUpdateReleaseNotes".into(), precondition: None, toggled: None, alt: None };
         let when = Expr::deserialize("updateState == 'ready' && majorMinorUpdateAvailable");
         items.push(MenuItem { menu: MenuId::GlobalActivity, entry, title: "Show Update Release Notes".into(), group: "7_update".into(), order: 1., when });
+    }
+    // extensions.contribution.ts: Download VSIX comes first on a stable build, Download Pre-Release VSIX elsewhere.
+    let stable = crate::product::is_stable();
+    let downloads = [
+        ("workbench.extensions.action.download", "Download VSIX", if stable { 0. } else { 1. }, "!extensionDisallowInstall && isGalleryExtension"),
+        ("workbench.extensions.action.downloadPreRelease", "Download Pre-Release VSIX", if stable { 1. } else { 0. }, "!extensionDisallowInstall && isGalleryExtension && extensionHasPreReleaseVersion"),
+    ];
+    for (id, title, order, when) in downloads {
+        let entry = Entry::Command { id: id.into(), precondition: None, toggled: None, alt: None };
+        items.push(MenuItem { menu: MenuId::ExtensionContext, entry, title: title.into(), group: String::new(), order, when: Expr::deserialize(when) });
     }
     // stickyScrollActions.ts and breadcrumbsControl.ts: the toggles' checked titles, the only ones the menu shows while it is open.
     for (id, setting, title) in [("breadcrumbs.toggle", "breadcrumbs.enabled", "Breadcrumbs"), ("editor.action.toggleStickyScroll", "editor.stickyScroll.enabled", "Sticky Scroll")] {

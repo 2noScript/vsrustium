@@ -385,7 +385,7 @@ impl Workbench {
         let foreground = self.foreground_or("sideBar.foreground");
         let time = format!("{}ms", activation.code_loading + activation.activate_call);
         let selector = format!("activation-time {} {time}", extension.identifier().id);
-        Some(div().debug_selector(move || selector).ml(px(2.)).flex().items_center().text_size(px(11.)).child(self.icon("history", 16., 16., foreground)).child(time))
+        Some(div().debug_selector(move || selector).ml(px(2.)).flex().items_center().text_size(px(11.)).child(self.icon("history", 16., 16., foreground).mr(px(2.))).child(time))
     }
 
     /// `RatingsWidget` small: one star and the rating rounded to halves, when someone rated it.
@@ -578,6 +578,16 @@ impl Workbench {
         context.insert("isPreReleaseExtensionAllowed".into(), json!(true));
         context.insert("extensionDisallowInstall".into(), json!(false));
         context.insert("isWorkspaceScopedExtension".into(), json!(false));
+        if let Some(local) = &extension.local {
+            context.insert("extensionSource".into(), local.description["__metadata"]["source"].clone());
+        }
+        // extensionGalleryManifestService.ts gives the product's gallery `signing.allPublicRepositorySigned: true`.
+        context.insert("galleryAllPublicRepositorySigned".into(), json!(true));
+        context.insert("galleryAllPrivateRepositorySigned".into(), json!(false));
+        context.insert("extensionIsUnsigned".into(), json!(extension.gallery.as_ref().is_some_and(|gallery| !gallery.is_signed)));
+        context.insert("extensionIsPrivate".into(), json!(extension.gallery.as_ref().is_some_and(|gallery| gallery.private)));
+        let local_has_pre_release = extension.local.as_ref().is_some_and(|local| local.description["__metadata"]["hasPreReleaseVersion"] == true);
+        context.insert("extensionHasPreReleaseVersion".into(), json!(extension.gallery.as_ref().is_some_and(|gallery| gallery.has_pre_release_version) || local_has_pre_release));
         // Workspace recommendations are the only recommendations the port has (`getAllRecommendationsWithReason`).
         let lower = id.to_lowercase();
         let workspace_recommended = self.workspace_recommendations().contains(&lower);
@@ -631,7 +641,8 @@ impl Workbench {
             let another_version = !extension.is_builtin() && identifier.uuid.is_some();
             install.push(action("workbench.extensions.action.install.anotherVersion", "Install Specific Version...", another_version));
             install.push(action("extensions.uninstall", "Uninstall", !extension.is_builtin()));
-        } else if extension.state == ExtensionState::Uninstalled && gallery {
+        } else if extension.state == ExtensionState::Uninstalled && gallery && context["extensionIsUnsigned"] == false {
+            // The unsigned extension's `installUnsigned` item is its Install.
             install.insert(0, command("extensions.install", "Install"));
         }
         update.extend(menu(&|group| group == UPDATE_ACTIONS_GROUP));

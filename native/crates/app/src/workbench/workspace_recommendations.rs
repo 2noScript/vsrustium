@@ -204,6 +204,51 @@ impl Workbench {
         Outcome::done()
     }
 
+    /// workspaceExtensionsConfig.ts `toggleRecommendation`: removes the extension from the folders and workspace file
+    /// recommending it, else adds it to the picked ones (`pickWorkspaceOrFolders` asks only when there is a choice).
+    pub(super) fn toggle_workspace_recommendation(&mut self, id: &str, window: &mut Window, cx: &mut Context<Self>) {
+        let id = id.to_lowercase();
+        let Some(workspace) = self.settings.lock().unwrap().workspace.clone() else { return };
+        let recommends = |config: &recommendations::ExtensionsConfig| config.recommendations.iter().flatten().any(|recommended| recommended.eq_ignore_ascii_case(&id));
+        let workspace_recommended = workspace.file.as_deref().and_then(recommendations::read_workspace_file_config).is_some_and(|config| recommends(&config));
+        let recommended_folders: Vec<_> = workspace.folders.iter().filter(|folder| recommends(&recommendations::read_folder_config(&folder.path))).collect();
+        let add = !workspace_recommended && recommended_folders.is_empty();
+        let (folders, workspace_file, placeholder) = match add {
+            true => (workspace.folders.iter().collect(), workspace.file.clone(), "Add extension recommendation to"),
+            false => (recommended_folders, workspace.file.clone().filter(|_| workspace_recommended), "Remove extension recommendation from"),
+        };
+        let mut targets: Vec<(PathBuf, &'static [&'static str])> = folders.iter().map(|folder| (folder_extensions_file(&folder.path), &[][..])).collect();
+        targets.extend(workspace_file.map(|file| (file, &["extensions"][..])));
+        if targets.len() == 1 {
+            let (file, prefix) = &targets[0];
+            return self.notify_recommendation_write(write_recommendation(file, prefix, &id, add), cx);
+        }
+        let mut items: Vec<Entry> = folders.iter().enumerate().map(|(handle, folder)| Entry::Item(Item { handle: handle as i64, label: folder.name.clone(), description: Some("Workspace Folder".into()), ..Item::default() })).collect();
+        if targets.len() > folders.len() {
+            items.push(Entry::Separator(None));
+            items.push(Entry::Item(Item { handle: folders.len() as i64, label: "Workspace".into(), ..Item::default() }));
+        }
+        let mut input = QuickInput::new(0, Kind::QuickPick);
+        input.placeholder = Some(placeholder.into());
+        input.can_select_many = true;
+        input.set_items(items);
+        let picked = self.choose(input, window, cx);
+        cx.spawn(async move |workbench, cx| {
+            let Some(picked) = picked.await.ok().and_then(Result::ok) else { return };
+            let handles: Vec<usize> = picked.as_array().into_iter().flatten().filter_map(Value::as_u64).map(|handle| handle as usize).collect();
+            let written = handles.iter().try_for_each(|&handle| write_recommendation(&targets[handle].0, targets[handle].1, &id, add));
+            drop(workbench.update(cx, |workbench, cx| workbench.notify_recommendation_write(written, cx)));
+        })
+        .detach();
+    }
+
+    fn notify_recommendation_write(&mut self, written: std::io::Result<()>, cx: &mut Context<Self>) {
+        if let Err(error) = written {
+            self.notify_error(error.to_string());
+        }
+        cx.notify();
+    }
+
     /// `getSelectionPosition`: after the last entry of the array at `path`, else just inside its bracket.
     fn open_at_recommendations(&mut self, path: PathBuf, json_path: &[Segment], pinned: bool, window: &mut Window, cx: &mut Context<Self>) {
         let text = std::fs::read_to_string(&path).unwrap_or_default();
@@ -225,4 +270,41 @@ impl Workbench {
         self.host.send_selection(self.editors.active().expect("just opened"), "api");
         cx.notify();
     }
+}
+
+/// The folder's extensions.json whose `recommendations` count (`.vsrustium/` wins per key), else where a new one goes.
+fn folder_extensions_file(folder: &Path) -> PathBuf {
+    let has_recommendations = |file: &PathBuf| recommendations::read_json(file).is_some_and(|value| value.get("recommendations").is_some());
+    let mut files = config::service::FOLDER_CONFIG_DIRS.iter().rev().map(|dir| folder.join(dir).join("extensions.json"));
+    files.find(has_recommendations).unwrap_or_else(|| config::service::folder_config_dir(folder).join("extensions.json"))
+}
+
+/// `addOrRemoveWorkspaceFolderRecommendation` and `addOrRemoveWorkspaceRecommendation` (`prefix` `extensions`):
+/// adding appends to `recommendations` and drops it from `unwantedRecommendations`; JSONEditingService creates a
+/// missing file.
+fn write_recommendation(file: &Path, prefix: &[&str], id: &str, add: bool) -> std::io::Result<()> {
+    let mut text = std::fs::read_to_string(file).unwrap_or_else(|_| "{}".into());
+    let value = recommendations::read_json(file).unwrap_or_default();
+    let config = prefix.iter().fold(&value, |value, key| &value[*key]);
+    let path = |key: &str, index: usize| prefix.iter().map(|key| Segment::Key((*key).into())).chain([Segment::Key(key.into()), Segment::Index(index)]).collect::<Vec<_>>();
+    let index_in = |key: &str| config[key].as_array().and_then(|ids| ids.iter().position(|entry| entry.as_str().is_some_and(|entry| entry.eq_ignore_ascii_case(id))));
+    let mut writes = Vec::new();
+    if add {
+        writes.push((path("recommendations", usize::MAX), Some(json!(id))));
+        writes.extend(index_in("unwantedRecommendations").map(|index| (path("unwantedRecommendations", index), None)));
+    } else {
+        writes.extend(index_in("recommendations").map(|index| (path("recommendations", index), None)));
+    }
+    if writes.is_empty() {
+        return Ok(());
+    }
+    let options = FormattingOptions { tab_size: 4, insert_spaces: false, eol: "\n".into() };
+    for (path, value) in writes {
+        let edits = set_property(&text, &path, value.as_ref(), &options);
+        text = apply_edits(&text, &edits);
+    }
+    if let Some(parent) = file.parent() {
+        std::fs::create_dir_all(parent)?;
+    }
+    std::fs::write(file, text)
 }

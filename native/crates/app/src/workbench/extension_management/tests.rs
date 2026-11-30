@@ -150,6 +150,29 @@ fn install_specific_version_installs_the_picked_version(cx: &mut TestAppContext)
     assert_eq!(sent_jobs(&fixture.messages), ["a.yaml"]);
 }
 
+/// extensionsWorkbenchService.ts `downloadVSIX` with `any`: every version of the gallery extension is offered, then the
+/// folder to save the VSIX in is asked for.
+#[gpui::test]
+fn download_specific_version_picks_a_version_then_a_folder(cx: &mut TestAppContext) {
+    let (_fixture, workbench, cx) = workbench_on_gallery("download-version", &[("a.yaml", &[], &[])], cx);
+    workbench.update(cx, |workbench, _| workbench.load_keybindings(crate::keybindings::default_keybindings(&[]), "/nonexistent/User/keybindings.json".into()));
+    workbench.update_in(cx, |workbench, window, cx| drop(workbench.execute_command("workbench.extensions.action.downloadSpecificVersion", vec![json!("a.yaml")], window, cx)));
+    cx.run_until_parked();
+    let picks = workbench.read_with(cx, |workbench, _| {
+        let input = workbench.quick_inputs.current().expect("the version pick");
+        let labels = input.order.iter().map(|row| input.rows[*row].item.label.clone());
+        (input.placeholder.clone().unwrap_or_default(), labels.collect::<Vec<_>>())
+    });
+    assert_eq!(picks, ("Select Version to Download".to_string(), vec!["2.1.2026112008".to_string(), "2.0.0".to_string()]));
+    cx.simulate_keystrokes("down enter");
+    cx.run_until_parked();
+    assert!(cx.did_prompt_for_paths(), "the folder dialog opens");
+    cx.simulate_path_prompt_response(|options| {
+        assert!(options.directories && !options.files);
+        None
+    });
+}
+
 /// The deltas sent to the host: the ids started and the ids stopped.
 fn sent_deltas(messages: &Receiver<HostMessage>) -> Vec<(Vec<String>, Vec<String>)> {
     let mut deltas = Vec::new();

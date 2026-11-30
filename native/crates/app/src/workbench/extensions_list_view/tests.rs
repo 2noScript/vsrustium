@@ -70,7 +70,7 @@ fn the_manage_menu_lists_the_extension_context_menu(cx: &mut TestAppContext) {
     };
     let enablement = ["Enable (disabled)", "Enable (Workspace) (disabled)", "---", "Disable", "Disable (Workspace) (disabled)", "---"];
     let context = ["---", "Copy", "Copy Extension ID", "---", "Settings"];
-    assert_eq!(menu(&configured), [&enablement[..], &["Auto Update", "---", "Install Specific Version... (disabled)", "Uninstall"], &context[..], &["---", "Report Extension"]].concat());
+    assert_eq!(menu(&configured), [&enablement[..], &["Auto Update", "Auto Update (Publisher) (disabled)", "---", "Install Specific Version... (disabled)", "Uninstall"], &context[..], &["---", "Report Extension"]].concat());
     assert_eq!(menu(&builtin), [&enablement[..], &["Install Specific Version... (disabled)", "Uninstall (disabled)", "---", "Copy", "Copy Extension ID"]].concat());
 }
 
@@ -116,30 +116,34 @@ fn the_manage_menu_sets_a_theme_of_the_extension(cx: &mut TestAppContext) {
     assert_eq!(picks(cx), ("Select File Icon Theme".to_string(), vec!["Seti (Visual Studio Code)".to_string()]));
 }
 
-/// extensions.contribution.ts: an uninstalled gallery extension offers Install Specific Version..., and the Ignore
-/// Recommendation pair toggles the profile's globally ignored recommendations.
+/// extensions.contribution.ts: an uninstalled gallery extension offers Install (unsigned when its gallery entry has no
+/// signature), Install Specific Version... and the Download VSIX items, and the Ignore Recommendation pair toggles the
+/// profile's globally ignored recommendations.
 #[gpui::test]
 fn the_manage_menu_installs_a_version_and_toggles_an_ignored_recommendation(cx: &mut TestAppContext) {
     let app_root = Path::new(env!("VSCODE_SRC")).to_path_buf();
     let themes = scan_extension(&app_root.join("extensions/theme-defaults"), true).unwrap();
     let theme = load_theme(&[themes], "Dark Modern").unwrap();
     let (workbench, cx) = cx.add_window_view(|_, cx| Workbench::new(theme, app_root.clone(), None, Languages::new(&[]), crate::default_settings(), HostSync::new(std::sync::mpsc::channel().0), cx));
-    let gallery = exthost::gallery::GalleryExtension { id: "pub.ext".into(), uuid: "uuid-pub.ext".into(), ..Default::default() };
+    let gallery = exthost::gallery::GalleryExtension { id: "pub.ext".into(), uuid: "uuid-pub.ext".into(), is_signed: true, ..Default::default() };
     let extension = Extension { local: None, gallery: Some(gallery), state: ExtensionState::Uninstalled, enablement: EnablementState::EnabledGlobally, running: false, restart_required: false };
-    let titles = |cx: &mut gpui::VisualTestContext| {
-        let actions = workbench.update_in(cx, |workbench, window, _| workbench.manage_extension_actions(&extension, false, window));
+    let ids = |extension: &Extension, cx: &mut gpui::VisualTestContext| {
+        let actions = workbench.update_in(cx, |workbench, window, _| workbench.manage_extension_actions(extension, false, window));
         actions.into_iter().filter_map(|action| match action {
-            MenuAction::Command { title, .. } => Some(title),
+            MenuAction::Command { id, .. } => Some(id.trim_start_matches("workbench.extensions.action.").to_owned()),
             _ => None,
         }).collect::<Vec<_>>()
     };
-    assert_eq!(titles(cx), ["Install", "Install Specific Version...", "Copy", "Copy Extension ID", "Copy Link"]);
+    assert_eq!(ids(&extension, cx), ["extensions.install", "install.anotherVersion", "copyExtension", "copyExtensionId", "copyLink", "download", "downloadSpecificVersion"]);
+    let unsigned_gallery = exthost::gallery::GalleryExtension { is_signed: false, ..extension.gallery.clone().unwrap() };
+    let unsigned = Extension { gallery: Some(unsigned_gallery), ..extension.clone() };
+    assert_eq!(ids(&unsigned, cx)[..2], ["installUnsigned", "install.anotherVersion"]);
     workbench.update_in(cx, |workbench, window, cx| drop(workbench.execute_command("workbench.extensions.action.ignoreRecommendation", vec![json!("Pub.Ext")], window, cx)));
     let stored = workbench.read_with(cx, |workbench, _| workbench.profile_storage.lock().unwrap().get(crate::extension_recommendations::IGNORED_RECOMMENDATIONS_KEY).map(str::to_owned));
     assert_eq!(stored.as_deref(), Some(r#"["pub.ext"]"#));
-    assert_eq!(titles(cx).last().map(String::as_str), Some("Undo Ignored Recommendation"));
+    assert!(ids(&extension, cx).contains(&"undoIgnoredRecommendation".to_owned()));
     workbench.update_in(cx, |workbench, window, cx| drop(workbench.execute_command("workbench.extensions.action.undoIgnoredRecommendation", vec![json!("pub.ext")], window, cx)));
-    assert_eq!(titles(cx).last().map(String::as_str), Some("Copy Link"));
+    assert!(!ids(&extension, cx).contains(&"undoIgnoredRecommendation".to_owned()));
 
     let gallery = exthost::gallery::GalleryExtension { id: "pub.ext".into(), uuid: "uuid-pub.ext".into(), has_pre_release_version: true, ..Default::default() };
     let switch = |pre_release: bool, cx: &mut gpui::VisualTestContext| {
@@ -174,4 +178,53 @@ fn an_activated_extensions_row_shows_its_activation_time(cx: &mut TestAppContext
     workbench.update_in(cx, |workbench, window, cx| drop(workbench.execute_command("workbench.extensions.search", vec![json!("@installed")], window, cx)));
     cx.run_until_parked();
     assert!(cx.debug_bounds("activation-time test.timed 33ms").is_some());
+}
+
+/// extensions.contribution.ts: with auto update off, Auto Update (Publisher) selects the publisher in
+/// `extensions.autoUpdate`'s storage; in a folder workspace, Add to and Remove from Workspace Recommendations write the
+/// folder's extensions.json (workspaceExtensionsConfig.ts `toggleRecommendation`).
+#[gpui::test]
+fn the_manage_menu_auto_updates_a_publisher_and_toggles_a_workspace_recommendation(cx: &mut TestAppContext) {
+    let app_root = Path::new(env!("VSCODE_SRC")).to_path_buf();
+    let theme = load_theme(&[scan_extension(&app_root.join("extensions/theme-defaults"), true).unwrap()], "Dark Modern").unwrap();
+    let dir = std::env::temp_dir().join(format!("vsrustium-workspace-recommendation-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(&dir).unwrap();
+    let folder = config::workspace::Workspace::folder(dir.clone());
+    let settings = config::service::Settings::load(config::registry::Registry::with_extensions(&[]), dir.join("User"), Some(folder.clone()));
+    let settings = std::sync::Arc::new(std::sync::Mutex::new(settings));
+    let (workbench, cx) = cx.add_window_view(|_, cx| Workbench::new(theme, app_root.clone(), Some(folder), Languages::new(&[]), settings, HostSync::new(std::sync::mpsc::channel().0), cx));
+    let local = ScannedExtension { id: "pub.ext".into(), location: app_root.clone(), description: json!({ "publisher": "Pub" }) };
+    workbench.update(cx, |workbench, _| {
+        workbench.extensions_viewlet.installed = vec![local];
+        workbench.update_setting("extensions.autoUpdate", json!("off"));
+    });
+    let menu = |cx: &mut gpui::VisualTestContext| {
+        let extension = workbench.read_with(cx, |workbench, _| workbench.find_extension("pub.ext").unwrap());
+        let actions = workbench.update_in(cx, |workbench, window, _| workbench.manage_extension_actions(&extension, false, window));
+        actions.into_iter().filter_map(|action| match action {
+            MenuAction::Command { id, enabled: true, .. } => Some(id.trim_start_matches("workbench.extensions.action.").to_owned()),
+            _ => None,
+        }).collect::<Vec<_>>()
+    };
+    let run = |command: &str, cx: &mut gpui::VisualTestContext| {
+        workbench.update_in(cx, |workbench, window, cx| drop(workbench.execute_command(&format!("workbench.extensions.action.{command}"), vec![json!("pub.ext")], window, cx)));
+        cx.run_until_parked();
+    };
+    assert!(menu(cx).contains(&"toggleAutoUpdatesForPublisher".to_owned()));
+    run("toggleAutoUpdatesForPublisher", cx);
+    let auto_updated = |cx: &mut gpui::VisualTestContext| workbench.read_with(cx, |workbench, _| workbench.is_auto_update_enabled_for(&workbench.find_extension("pub.ext").unwrap()));
+    assert!(auto_updated(cx));
+    run("toggleAutoUpdatesForPublisher", cx);
+    assert!(!auto_updated(cx));
+
+    let recommendations = || serde_json::from_str::<serde_json::Value>(&std::fs::read_to_string(dir.join(".vscode/extensions.json")).unwrap()).unwrap()["recommendations"].clone();
+    assert!(!menu(cx).contains(&"removeExtensionFromWorkspaceRecommendations".to_owned()));
+    run("addExtensionToWorkspaceRecommendations", cx);
+    assert_eq!(recommendations(), json!(["pub.ext"]));
+    assert!(menu(cx).contains(&"removeExtensionFromWorkspaceRecommendations".to_owned()));
+    assert!(!menu(cx).contains(&"addExtensionToWorkspaceRecommendations".to_owned()));
+    run("removeExtensionFromWorkspaceRecommendations", cx);
+    assert_eq!(recommendations(), json!([]));
+    std::fs::remove_dir_all(&dir).unwrap();
 }

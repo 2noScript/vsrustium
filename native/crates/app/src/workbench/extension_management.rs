@@ -9,7 +9,8 @@ use files::watcher::{Change, Watcher};
 use futures::StreamExt;
 use futures::channel::mpsc;
 use exthost::extension_management::Job;
-use exthost::gallery::{ExtensionInfo, Gallery, Operation};
+use anyhow::Context as _;
+use exthost::gallery::{ExtensionInfo, Gallery, GalleryVersion, Operation};
 use exthost::scan::ScannedExtension;
 use futures::channel::oneshot;
 use gpui::{Context, PromptLevel, Task, Window};
@@ -21,6 +22,7 @@ use crate::commands::Outcome;
 use crate::file_dialog::FileDialog;
 use exthost::main_thread::serialized_error;
 use crate::notifications::{Notification, Progress, Severity};
+use crate::quick_input::{Entry, Item, Kind, QuickInput};
 
 /// `SELECT_INSTALL_VSIX_EXTENSION_COMMAND_ID`.
 const SELECT_INSTALL_VSIX: &str = "workbench.extensions.action.installVSIX";
@@ -202,10 +204,16 @@ impl Workbench {
     /// `extensionsWorkbenchService.install(id)`: the gallery lookup and the download run off the UI thread, then the
     /// host installs the VSIX and starts the extension. A built-in cannot be installed from the gallery.
     pub(crate) fn install_from_gallery(&mut self, id: String, version: Option<String>, pre_release: bool, cx: &mut Context<Self>) -> Outcome {
+        self.install_from_gallery_verifying(id, version, pre_release, true, cx)
+    }
+
+    /// `install_from_gallery` with `donotVerifySignature` as `!verify`.
+    fn install_from_gallery_verifying(&mut self, id: String, version: Option<String>, pre_release: bool, verify: bool, cx: &mut Context<Self>) -> Outcome {
         let installed = self.extensions.iter().find(|extension| extension.id.eq_ignore_ascii_case(&id));
         let builtin = installed.is_some_and(|extension| extension.description["isBuiltin"] == true);
         let operation = if installed.is_some() { Operation::Update } else { Operation::Install };
-        let (downloads, verify_signature) = self.download_settings();
+        let (downloads, verify_setting) = self.download_settings();
+        let verify_signature = verify_setting && verify;
         let lower = id.to_lowercase();
         if !self.extensions_viewlet.installing.contains(&lower) {
             self.extensions_viewlet.installing.push(lower.clone());
@@ -304,24 +312,7 @@ impl Workbench {
             if versions.is_empty() {
                 return cx.update(|window, cx| drop(crate::dialog::show_message_box(window, crate::dialog::InTests::Refuse, PromptLevel::Info, "This extension has no other versions.", None, &["OK"], None, cx)));
             }
-            let now = chrono::Utc::now().timestamp_millis();
-            let mut items = Vec::new();
-            for (handle, version) in versions.iter().enumerate() {
-                let date = chrono::DateTime::parse_from_rfc3339(&version.date).map_or(now, |date| date.timestamp_millis());
-                let mut description = crate::timeline::from_now_ago(date, now);
-                if version.is_pre_release_version {
-                    description.push_str(" (pre-release)");
-                }
-                if current.as_deref() == Some(version.version.as_str()) {
-                    description.push_str(" (current)");
-                }
-                let item = crate::quick_input::Item { handle: handle as i64, id: Some(version.version.clone()), label: version.version.clone(), description: Some(description), pickable: true, ..Default::default() };
-                items.push(crate::quick_input::Entry::Item(item));
-            }
-            let mut input = crate::quick_input::QuickInput::new(0, crate::quick_input::Kind::QuickPick);
-            input.placeholder = Some("Select Version to Install".into());
-            input.match_on_detail = true;
-            input.set_items(items);
+            let input = version_pick(&versions, current.as_deref(), "Select Version to Install");
             let picked = workbench.update_in(cx, |workbench, window, cx| workbench.choose(input, window, cx))?;
             let Some(picked) = picked.await.ok().and_then(Result::ok).and_then(|picked| picked.as_i64()) else { return Ok(()) };
             let version = &versions[picked as usize];
@@ -330,6 +321,110 @@ impl Workbench {
             }
             let (number, pre_release) = (version.version.clone(), version.is_pre_release_version);
             workbench.update(cx, |workbench, cx| drop(workbench.install_from_gallery(id, Some(number), pre_release, cx)))
+        })
+        .detach();
+    }
+
+    /// `InstallAction.run` for an unsigned gallery extension of a gallery whose repository is all signed: "Install
+    /// Anyway" installs it with `donotVerifySignature`.
+    pub(super) fn install_unsigned(&mut self, extension: &crate::extensions_model::Extension, window: &mut Window, cx: &mut Context<Self>) {
+        let id = extension.identifier().id;
+        let message = format!("'{}' is an extension from an unknown source. Are you sure you want to install?", extension.display_name());
+        let answer = crate::dialog::show_message_box(window, crate::dialog::InTests::Refuse, PromptLevel::Warning, &message, Some("Extension is not signed."), &["Install Anyway", "Cancel"], None, cx);
+        cx.spawn(async move |workbench, cx| {
+            if matches!(answer.await, Ok((0, _))) {
+                let _ = workbench.update(cx, |workbench, cx| drop(workbench.install_from_gallery_verifying(id, None, false, false, cx)));
+            }
+        })
+        .detach();
+    }
+
+    /// extensionsWorkbenchService.ts `downloadVSIX`: `any` picks the version first (`pickVersionToDownload`), more
+    /// than one platform asks for one, then the VSIX goes into the picked folder with the progress in a notification.
+    pub(super) fn download_vsix(&mut self, id: String, version_kind: VersionKind, window: &mut Window, cx: &mut Context<Self>) {
+        let gallery = self.gallery();
+        cx.spawn_in(window, async move |workbench, cx| {
+            let mut version = None;
+            if version_kind == VersionKind::Any {
+                let (all_gallery, all_id) = (gallery.clone(), id.clone());
+                let versions = match cx.background_executor().spawn(async move { all_gallery.get_all_versions(&all_id) }).await {
+                    Ok(versions) => versions,
+                    Err(error) => return workbench.update(cx, |workbench, cx| notify_failure(workbench, format!("{error:#}"), cx)),
+                };
+                if versions.is_empty() {
+                    return cx.update(|window, cx| drop(crate::dialog::show_message_box(window, crate::dialog::InTests::Refuse, PromptLevel::Info, "This extension has no other versions.", None, &["OK"], None, cx)));
+                }
+                let input = version_pick(&versions, None, "Select Version to Download");
+                let picked = workbench.update_in(cx, |workbench, window, cx| workbench.choose(input, window, cx))?;
+                let Some(picked) = picked.await.ok().and_then(Result::ok).and_then(|picked| picked.as_i64()) else { return Ok(()) };
+                version = Some(versions[picked as usize].clone());
+            }
+            let info = ExtensionInfo { id: id.clone(), version: version.as_ref().map(|version| version.version.clone()), pre_release: version_kind == VersionKind::Prerelease, ..ExtensionInfo::default() };
+            let compatible = version.is_none();
+            let executor = cx.background_executor().clone();
+            let lookup = |target_platform| {
+                let (gallery, info) = (gallery.clone(), info.clone());
+                executor.spawn(async move {
+                    let found = gallery.get_extensions_for_platform(std::slice::from_ref(&info), compatible, target_platform)?;
+                    found.into_iter().next().with_context(|| format!("Extension '{}' not found.", info.id))
+                })
+            };
+            let found = match lookup(exthost::gallery::CURRENT_TARGET_PLATFORM).await {
+                Ok(found) => found,
+                Err(error) => return workbench.update(cx, |workbench, cx| notify_failure(workbench, format!("{error:#}"), cx)),
+            };
+            let platforms = version.as_ref().map_or(&found.all_target_platforms, |version| &version.target_platforms);
+            let mut options: Vec<(&'static str, &str)> = Vec::new();
+            for &platform in platforms {
+                if platform != exthost::gallery::UNKNOWN && platform != exthost::gallery::UNIVERSAL {
+                    options.push((platform, if platform == exthost::gallery::UNDEFINED { "All Platforms" } else { exthost::gallery::target_platform_label(platform) }));
+                }
+            }
+            let mut target_platform = found.target_platform;
+            if options.len() > 1 {
+                options.sort_by_key(|(_, label)| label.to_lowercase());
+                let items = options.iter().enumerate().map(|(handle, (_, label))| Entry::Item(Item { handle: handle as i64, label: (*label).into(), pickable: true, ..Item::default() })).collect();
+                let mut input = QuickInput::new(0, Kind::QuickPick);
+                input.placeholder = Some("Please select the platform for which you want to download the VSIX".into());
+                input.set_items(items);
+                let picked = workbench.update_in(cx, |workbench, window, cx| workbench.choose(input, window, cx))?;
+                let Some(picked) = picked.await.ok().and_then(Result::ok).and_then(|picked| picked.as_i64()) else { return Ok(()) };
+                target_platform = options[picked as usize].0;
+            }
+            let found = match target_platform == found.target_platform {
+                true => found,
+                false => match lookup(target_platform).await {
+                    Ok(found) => found,
+                    Err(error) => return workbench.update(cx, |workbench, cx| notify_failure(workbench, format!("{error:#}"), cx)),
+                },
+            };
+            let dialog = FileDialog { title: Some("Select folder to download the VSIX".into()), button_label: Some("Download".into()), folders: true, ..FileDialog::default() };
+            let picked = workbench.update(cx, |workbench, cx| workbench.show_open_dialog(dialog, cx))?;
+            let Some(folder) = picked.await.unwrap_or_default().into_iter().next() else { return Ok(()) };
+            let suffix = match target_platform {
+                exthost::gallery::UNDEFINED | exthost::gallery::UNIVERSAL | exthost::gallery::UNKNOWN => String::new(),
+                platform => format!("-{platform}"),
+            };
+            let location = folder.join(format!("{}-{}{suffix}.vsix", found.id, found.version));
+            let mut progress = Notification::new(Severity::Info, "Downloading VSIX...");
+            progress.progress = Some(Progress { infinite: true, ..Progress::default() });
+            let key = workbench.update(cx, |workbench, cx| {
+                cx.notify();
+                workbench.notify(progress)
+            })?;
+            let downloaded = cx.background_executor().spawn(async move { gallery.download_to(&found, &location) }).await;
+            workbench.update_in(cx, |workbench, window, cx| {
+                if let Some(key) = key {
+                    workbench.close_notification(key, window, cx);
+                }
+                match downloaded {
+                    Ok(()) => {
+                        workbench.notify(Notification::new(Severity::Info, "Successfully downloaded the VSIX"));
+                    }
+                    Err(error) => workbench.notify_error(format!("Error while downloading the VSIX: {error:#}")),
+                }
+                cx.notify();
+            })
         })
         .detach();
     }
@@ -597,6 +692,42 @@ pub(crate) fn id_and_version(arg: &str) -> (String, Option<String>) {
         Some((id, version)) => (id.to_lowercase(), Some(version.to_owned())),
         None => (arg.to_lowercase(), None),
     }
+}
+
+/// The `versionKind` of `downloadVSIX`.
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub(super) enum VersionKind {
+    Release,
+    Prerelease,
+    Any,
+}
+
+/// The version pick of `InstallAnotherVersionAction` and `pickVersionToDownload`: each version with how long ago it
+/// shipped, `(pre-release)` and `(current)` after it.
+fn version_pick(versions: &[GalleryVersion], current: Option<&str>, placeholder: &str) -> QuickInput {
+    let now = chrono::Utc::now().timestamp_millis();
+    let mut items = Vec::new();
+    for (handle, version) in versions.iter().enumerate() {
+        let date = chrono::DateTime::parse_from_rfc3339(&version.date).map_or(now, |date| date.timestamp_millis());
+        let mut description = crate::timeline::from_now_ago(date, now);
+        if version.is_pre_release_version {
+            description.push_str(" (pre-release)");
+        }
+        if current == Some(version.version.as_str()) {
+            description.push_str(" (current)");
+        }
+        items.push(Entry::Item(Item { handle: handle as i64, id: Some(version.version.clone()), label: version.version.clone(), description: Some(description), pickable: true, ..Item::default() }));
+    }
+    let mut input = QuickInput::new(0, Kind::QuickPick);
+    input.placeholder = Some(placeholder.into());
+    input.match_on_detail = true;
+    input.set_items(items);
+    input
+}
+
+fn notify_failure(workbench: &mut Workbench, message: String, cx: &mut Context<Workbench>) {
+    workbench.notify_error(message);
+    cx.notify();
 }
 
 /// The prompt of `installExtension` with a justification: its message, its detail and the install button's label.

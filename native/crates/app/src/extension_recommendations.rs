@@ -42,7 +42,7 @@ pub fn read_workspace_file_config(file: &Path) -> Option<ExtensionsConfig> {
     read_json(file)?.get("extensions").map(config_from)
 }
 
-fn read_json(path: &Path) -> Option<Value> {
+pub(crate) fn read_json(path: &Path) -> Option<Value> {
     let text = std::fs::read_to_string(path).ok()?;
     json::parse(&text, &mut Vec::new(), ParseOptions { allow_trailing_comma: true, allow_empty_content: true, ..ParseOptions::default() })
 }

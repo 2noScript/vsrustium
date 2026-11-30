@@ -15,6 +15,7 @@ use serde_json::{Value, json};
 
 use super::Workbench;
 use super::extension_bisect::BisectState;
+use super::extension_management::VersionKind;
 use super::themes::ThemeType;
 use super::input_box_view::InputView;
 use super::view_panes::{MINIMUM_BODY_SIZE, PaneContainer};
@@ -564,6 +565,24 @@ impl Workbench {
             }
             Outcome::done()
         });
+        self.commands.register("workbench.extensions.action.installUnsigned", |workbench, args, window, cx| {
+            if let Some(extension) = args.first().and_then(Value::as_str).and_then(|id| workbench.find_extension(id)) {
+                workbench.install_unsigned(&extension, window, cx);
+            }
+            Outcome::done()
+        });
+        let downloads = [
+            ("workbench.extensions.action.download", VersionKind::Release),
+            ("workbench.extensions.action.downloadPreRelease", VersionKind::Prerelease),
+            ("workbench.extensions.action.downloadSpecificVersion", VersionKind::Any),
+        ];
+        for (command, version_kind) in downloads {
+            self.commands.register(command, move |workbench, args, window, cx| {
+                let Some(id) = args.first().and_then(Value::as_str) else { return Outcome::error("Extension id required.") };
+                workbench.download_vsix(id.to_owned(), version_kind, window, cx);
+                Outcome::done()
+            });
+        }
         // `TogglePreReleaseExtensionAction.run`: opens the extension and installs it with the other kind.
         for (command, pre_release) in [("workbench.extensions.action.switchToPreRlease", true), ("workbench.extensions.action.switchToRelease", false)] {
             self.commands.register(command, move |workbench, args, window, cx| {
@@ -577,6 +596,13 @@ impl Workbench {
             self.commands.register(command, move |workbench, args, window, cx| {
                 let id = args.first().and_then(Value::as_str).unwrap_or_default();
                 workbench.toggle_global_ignored_recommendation(id, ignore, window, cx);
+                Outcome::done()
+            });
+        }
+        for command in ["workbench.extensions.action.addExtensionToWorkspaceRecommendations", "workbench.extensions.action.removeExtensionFromWorkspaceRecommendations"] {
+            self.commands.register(command, |workbench, args, window, cx| {
+                let id = args.first().and_then(Value::as_str).unwrap_or_default();
+                workbench.toggle_workspace_recommendation(id, window, cx);
                 Outcome::done()
             });
         }
@@ -623,8 +649,17 @@ impl Workbench {
             });
         }
         self.commands.register("workbench.extensions.action.toggleAutoUpdateForExtension", |workbench, args, _, cx| {
-            let id = args.first().and_then(Value::as_str).unwrap_or_default().to_lowercase();
-            workbench.toggle_auto_update_for(&id, cx);
+            let id = args.first().and_then(Value::as_str).unwrap_or_default();
+            if let Some(extension) = workbench.local_extensions().into_iter().find(|extension| extension.identifier().id.eq_ignore_ascii_case(id)) {
+                workbench.toggle_auto_update_for(&extension, cx);
+            }
+            Outcome::done()
+        });
+        self.commands.register("workbench.extensions.action.toggleAutoUpdatesForPublisher", |workbench, args, _, cx| {
+            let id = args.first().and_then(Value::as_str).unwrap_or_default();
+            if let Some(extension) = workbench.local_extensions().into_iter().find(|extension| extension.identifier().id.eq_ignore_ascii_case(id)) {
+                workbench.toggle_auto_update_for_publisher(extension.publisher(), cx);
+            }
             Outcome::done()
         });
         // The list commands act on the focused list: the extensions list here, else whoever registered before.
@@ -1186,7 +1221,7 @@ impl Workbench {
             let id = extension.identifier().id.to_lowercase();
             let wanted = match on {
                 true => !selected.contains(&format!("-{id}")) && !matches!(extension.enablement, EnablementState::DisabledGlobally | EnablementState::DisabledWorkspace),
-                false => selected.contains(&id),
+                false => auto_updated_while_off(&selected, &extension),
             };
             let published = extension.gallery.as_ref().and_then(|gallery| iso_millis(&gallery.last_updated)).unwrap_or(0.);
             let delayed = published > 0. && now - published < delay_hours * 3_600_000.;
@@ -1202,15 +1237,44 @@ impl Workbench {
         storage.get("extensions.autoUpdate").and_then(|text| serde_json::from_str::<Vec<String>>(text).ok()).unwrap_or_default()
     }
 
-    /// `ToggleAutoUpdateForExtensionAction`: with auto update on, `-id` marks it skipped; off, `id` marks it updated.
-    fn toggle_auto_update_for(&mut self, id: &str, cx: &mut Context<Self>) {
+    /// `ToggleAutoUpdateForExtensionAction` (`updateAutoUpdateEnablementFor(extension)`): with auto update on, `-id`
+    /// marks it skipped; off, `id` marks it updated and `-id` skips it while its publisher is auto updated.
+    fn toggle_auto_update_for(&mut self, extension: &Extension, cx: &mut Context<Self>) {
         let mut selected = self.auto_update_selection();
-        let on = self.auto_update_on();
-        let entry = if on { format!("-{id}") } else { id.to_owned() };
-        match selected.iter().position(|selected| *selected == entry) {
-            Some(index) => drop(selected.remove(index)),
-            None => selected.push(entry),
+        let id = extension.identifier().id.to_lowercase();
+        let skip = format!("-{id}");
+        let remove = |selected: &mut Vec<String>, entry: &str| selected.retain(|selected| selected != entry);
+        if self.auto_update_on() {
+            match selected.contains(&skip) {
+                true => remove(&mut selected, &skip),
+                false => selected.push(skip),
+            }
+        } else {
+            let enable = !auto_updated_while_off(&selected, extension);
+            let publisher = selected.contains(&extension.publisher().to_lowercase());
+            remove(&mut selected, &id);
+            remove(&mut selected, &skip);
+            match (enable, publisher) {
+                (true, false) => selected.push(id),
+                (false, true) => selected.push(skip),
+                _ => {}
+            }
         }
+        self.write_auto_update_selection(selected, cx);
+    }
+
+    /// `ToggleAutoUpdatesForPublisherAction` (`updateAutoUpdateEnablementFor(publisher)`), run while auto update is off.
+    fn toggle_auto_update_for_publisher(&mut self, publisher: &str, cx: &mut Context<Self>) {
+        let mut selected = self.auto_update_selection();
+        let publisher = publisher.to_lowercase();
+        match selected.contains(&publisher) {
+            true => selected.retain(|selected| *selected != publisher),
+            false => selected.push(publisher),
+        }
+        self.write_auto_update_selection(selected, cx);
+    }
+
+    fn write_auto_update_selection(&mut self, selected: Vec<String>, cx: &mut Context<Self>) {
         let mut storage = self.profile_storage.lock().unwrap();
         match selected.is_empty() {
             true => storage.delete("extensions.autoUpdate"),
@@ -1228,12 +1292,11 @@ impl Workbench {
 
     /// `isAutoUpdateEnabledFor(extension)`.
     pub(super) fn is_auto_update_enabled_for(&self, extension: &Extension) -> bool {
-        let on = self.auto_update_on();
         let id = extension.identifier().id.to_lowercase();
         let selected = self.auto_update_selection();
-        match on {
+        match self.auto_update_on() {
             true => !selected.contains(&format!("-{id}")),
-            false => selected.contains(&id),
+            false => auto_updated_while_off(&selected, extension),
         }
     }
 
@@ -1312,6 +1375,12 @@ fn image_format(bytes: &[u8]) -> Option<ImageFormat> {
         _ if String::from_utf8_lossy(&bytes[..bytes.len().min(512)]).contains("<svg") => Some(ImageFormat::Svg),
         _ => None,
     }
+}
+
+/// `shouldAutoUpdateExtension` with auto update off: the extension is selected, or its publisher is and it is not skipped.
+fn auto_updated_while_off(selected: &[String], extension: &Extension) -> bool {
+    let id = extension.identifier().id.to_lowercase();
+    selected.contains(&id) || (selected.contains(&extension.publisher().to_lowercase()) && !selected.contains(&format!("-{id}")))
 }
 
 /// `Date.parse` of the gallery's ISO 8601 UTC dates (`2024-01-31T12:00:00.000Z`), in milliseconds.
