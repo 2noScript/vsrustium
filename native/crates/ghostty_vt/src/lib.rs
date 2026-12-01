@@ -1,15 +1,24 @@
-//! libghostty-vt behind safe types: the terminal screen the integrated terminal draws, in the shape the port
-//! used from alacritty_terminal (lines relative to the active area's top, negative into the scrollback).
-//! Every `unsafe` of the crate is in this file, each one a call into the C API with the pointers it documents.
+//! libghostty-vt, through the libghostty-vt crate's safe bindings, as the terminal screen the integrated terminal
+//! draws, in the shape the port used from alacritty_terminal (lines relative to the active area's top, negative into
+//! the scrollback). The crate has no `unsafe`.
 
 mod selection;
-#[allow(clippy::all)]
-mod sys;
 
-use std::ffi::c_void;
+use std::cell::RefCell;
 use std::ops::{Add, AddAssign, Index, Sub, SubAssign};
-use std::ptr;
 
+use libghostty_vt::effect::{self, ConformanceLevel, DeviceAttributeFeature, DeviceAttributes, DeviceType, PrimaryDeviceAttributes, SecondaryDeviceAttributes, TertiaryDeviceAttributes};
+use libghostty_vt::grid_ref::{GridRef, TrackedGridRef};
+use libghostty_vt::mode::{Kind, Mode};
+use libghostty_vt::point::{Coordinate, Point as GhosttyPoint, Space};
+use libghostty_vt::render::{CellIterator, RowIterator};
+use libghostty_vt::report::SizeReportSize;
+use libghostty_vt::screen::{self, CellContentTag, CellWide, Screen, cell};
+use libghostty_vt::style::{Style, StyleColor, Underline};
+use libghostty_vt::terminal::{CursorStyle as GhosttyCursorStyle, ScrollViewport};
+use libghostty_vt::{RenderState, Terminal};
+
+pub use libghostty_vt::color::Rgb;
 pub use selection::{SelectionRange, SelectionType};
 
 #[derive(Clone, Copy, Debug, Default, Eq, Hash, Ord, PartialEq, PartialOrd)]
@@ -87,13 +96,6 @@ impl SubAssign<usize> for Column {
 pub enum Side {
     Left,
     Right,
-}
-
-#[derive(Clone, Copy, Debug, Default, Eq, Hash, PartialEq)]
-pub struct Rgb {
-    pub r: u8,
-    pub g: u8,
-    pub b: u8,
 }
 
 /// A cell's color as SGR set it: the default foreground or background, a palette index or a true color.
@@ -209,6 +211,7 @@ impl Cell {
 }
 
 /// A line's cells, read from the terminal at one moment.
+#[derive(Debug, PartialEq)]
 pub struct Row(Vec<Cell>);
 
 impl Row {
@@ -360,78 +363,96 @@ pub struct Effects {
     pub title: Option<String>,
 }
 
-/// The callbacks' state, boxed so its address stays the userdata the terminal holds.
-struct Callbacks {
+/// The effect callbacks' state, the userdata the terminal hands them.
+struct Handler {
     effects: Effects,
-    size: sys::GhosttySizeReportSize,
+    size: SizeReportSize,
+}
+
+impl effect::OnPtyWrite for Handler {
+    fn on_pty_write<'t>(&mut self, _: &'t Terminal<'_>, data: &'t [u8]) {
+        self.effects.pty_write.extend_from_slice(data);
+    }
+}
+
+impl effect::OnBell for Handler {
+    fn on_bell(&mut self, _: &Terminal<'_>) {
+        self.effects.bell = true;
+    }
+}
+
+impl effect::OnTitleChanged for Handler {
+    fn on_title_changed(&mut self, terminal: &Terminal<'_>) {
+        // A panic here would unwind into Zig, so a failed read leaves the title as it was.
+        if let Ok(title) = terminal.title() {
+            self.effects.title = Some(String::from_utf8_lossy(title).into_owned());
+        }
+    }
+}
+
+impl effect::OnSize for Handler {
+    fn on_size(&mut self, _: &Terminal<'_>) -> Option<SizeReportSize> {
+        Some(self.size)
+    }
+}
+
+/// xterm.js `CSI c` (`?1;2c`) and `CSI > c` (`>0;276;0c`).
+impl effect::OnDeviceAttributes for Handler {
+    fn on_device_attributes(&mut self, _: &Terminal<'_>) -> Option<DeviceAttributes> {
+        Some(DeviceAttributes {
+            primary: PrimaryDeviceAttributes::new(ConformanceLevel(1), &[DeviceAttributeFeature(2)]),
+            secondary: SecondaryDeviceAttributes { device_type: DeviceType(0), firmware_version: 276, rom_cartridge: 0 },
+            tertiary: TertiaryDeviceAttributes { unit_id: 0 },
+        })
+    }
+}
+
+impl effect::OnXtversion for Handler {
+    fn on_xtversion<'t>(&mut self, _: &'t Terminal<'_>) -> Option<&'t [u8]> {
+        Some(XTVERSION.as_bytes())
+    }
 }
 
 /// xterm.js 6.1's replies (`CSI c`, `CSI > c`, `CSI > q`), the ones VS Code's terminal gives.
 const XTVERSION: &str = "xterm.js(6.1.0-beta.337)";
 
+/// The viewport copy the paint path and the cursor style read, with the iterators reused across frames.
+struct Render {
+    state: RenderState<'static>,
+    rows: RowIterator<'static>,
+    cells: CellIterator<'static>,
+}
+
 pub struct Term {
-    raw: sys::GhosttyTerminal,
-    render: sys::GhosttyRenderState,
-    callbacks: Box<Callbacks>,
+    selection: Option<selection::Selection>,
+    render: RefCell<Render>,
+    raw: Terminal<'static>,
     config: Config,
     default_colors: Option<DefaultColors>,
-    selection: Option<selection::Selection>,
-}
-
-impl Drop for Term {
-    fn drop(&mut self) {
-        self.selection = None;
-        // SAFETY: both were created in `new` and are freed once, the terminal last as the selection's refs need it.
-        unsafe {
-            sys::ghostty_render_state_free(self.render);
-            sys::ghostty_terminal_free(self.raw);
-        }
-    }
-}
-
-fn check(result: sys::GhosttyResult, call: &str) {
-    assert!(result == sys::GHOSTTY_SUCCESS, "{call} failed: {result}");
 }
 
 impl Term {
     pub fn new(cols: u16, rows: u16, config: Config) -> Term {
-        let mut raw = ptr::null_mut();
-        let mut render = ptr::null_mut();
-        // SAFETY: a null allocator is the library's default; the out pointers are valid locals.
-        unsafe {
-            check(sys::ghostty_terminal_new(ptr::null(), &mut raw, cols.max(1), rows.max(1)), "ghostty_terminal_new");
-            check(sys::ghostty_render_state_new(ptr::null(), &mut render), "ghostty_render_state_new");
-        }
-        let size = sys::GhosttySizeReportSize { rows, columns: cols, cell_width: 0, cell_height: 0 };
-        let mut term = Term { raw, render, callbacks: Box::new(Callbacks { effects: Effects::default(), size }), config: Config::default(), default_colors: None, selection: None };
-        term.install_callbacks();
-        let unlimited = usize::MAX;
-        term.set(sys::GHOSTTY_TERMINAL_OPT_SCROLLBACK_MAX_BYTES, &unlimited as *const usize as *const c_void);
+        let mut raw = Terminal::new(cols.max(1), rows.max(1)).unwrap();
+        let size = SizeReportSize { rows, columns: cols, cell_width: 0, cell_height: 0 };
+        raw.register_effects(Handler { effects: Effects::default(), size })
+            .and_then(|effects| effects.with_on_pty_write())
+            .and_then(|effects| effects.with_on_bell())
+            .and_then(|effects| effects.with_on_title_changed())
+            .and_then(|effects| effects.with_on_size())
+            .and_then(|effects| effects.with_on_device_attributes())
+            .and_then(|effects| effects.with_on_xtversion())
+            .unwrap();
+        raw.set_scrollback_max_bytes(Some(usize::MAX)).unwrap();
+        let render = Render { state: RenderState::new().unwrap(), rows: RowIterator::new().unwrap(), cells: CellIterator::new().unwrap() };
+        let mut term = Term { selection: None, render: RefCell::new(render), raw, config: Config::default(), default_colors: None };
         term.apply_config(&config);
         term.config = config;
         term
     }
 
-    fn set(&mut self, option: sys::GhosttyTerminalOption, value: *const c_void) {
-        // SAFETY: each caller passes the input type `terminal.h` documents for `option`, valid for the call.
-        check(unsafe { sys::ghostty_terminal_set(self.raw, option, value) }, "ghostty_terminal_set");
-    }
-
-    fn install_callbacks(&mut self) {
-        let userdata: *mut Callbacks = &mut *self.callbacks;
-        self.set(sys::GHOSTTY_TERMINAL_OPT_USERDATA, userdata as *const c_void);
-        let write_pty: unsafe extern "C" fn(sys::GhosttyTerminal, *mut c_void, *const u8, usize) = write_pty;
-        let bell: unsafe extern "C" fn(sys::GhosttyTerminal, *mut c_void) = bell;
-        let title: unsafe extern "C" fn(sys::GhosttyTerminal, *mut c_void) = title_changed;
-        let size: unsafe extern "C" fn(sys::GhosttyTerminal, *mut c_void, *mut sys::GhosttySizeReportSize) -> bool = size;
-        let attributes: unsafe extern "C" fn(sys::GhosttyTerminal, *mut c_void, *mut sys::GhosttyDeviceAttributes) -> bool = device_attributes;
-        let xtversion: unsafe extern "C" fn(sys::GhosttyTerminal, *mut c_void) -> sys::GhosttyString = xtversion;
-        self.set(sys::GHOSTTY_TERMINAL_OPT_WRITE_PTY, write_pty as *const c_void);
-        self.set(sys::GHOSTTY_TERMINAL_OPT_BELL, bell as *const c_void);
-        self.set(sys::GHOSTTY_TERMINAL_OPT_TITLE_CHANGED, title as *const c_void);
-        self.set(sys::GHOSTTY_TERMINAL_OPT_SIZE, size as *const c_void);
-        self.set(sys::GHOSTTY_TERMINAL_OPT_DEVICE_ATTRIBUTES, attributes as *const c_void);
-        self.set(sys::GHOSTTY_TERMINAL_OPT_XTVERSION, xtversion as *const c_void);
+    fn handler(&mut self) -> &mut Handler {
+        self.raw.effect_handler_mut::<Handler>().unwrap()
     }
 
     /// Applies changed options: the scrollback limit, the word separators and the default cursor.
@@ -444,17 +465,15 @@ impl Term {
 
     fn apply_config(&mut self, config: &Config) {
         // Ghostty prunes whole pages, so it keeps more lines than this; `history_size` hides the rest.
-        let lines = config.scrolling_history;
-        self.set(sys::GHOSTTY_TERMINAL_OPT_SCROLLBACK_MAX_LINES, &lines as *const usize as *const c_void);
+        self.raw.set_scrollback_max_lines(Some(config.scrolling_history)).unwrap();
         let style = match config.default_cursor_style.shape {
-            CursorShape::Beam => sys::GHOSTTY_CURSOR_STYLE_BAR,
-            CursorShape::Underline => sys::GHOSTTY_CURSOR_STYLE_UNDERLINE,
-            CursorShape::HollowBlock => sys::GHOSTTY_CURSOR_STYLE_BLOCK_HOLLOW,
-            CursorShape::Block | CursorShape::Hidden => sys::GHOSTTY_CURSOR_STYLE_BLOCK,
+            CursorShape::Beam => GhosttyCursorStyle::Bar,
+            CursorShape::Underline => GhosttyCursorStyle::Underline,
+            CursorShape::HollowBlock => GhosttyCursorStyle::BlockHollow,
+            CursorShape::Block | CursorShape::Hidden => GhosttyCursorStyle::Block,
         };
-        let blink = config.default_cursor_style.blinking;
-        self.set(sys::GHOSTTY_TERMINAL_OPT_DEFAULT_CURSOR_STYLE, &style as *const _ as *const c_void);
-        self.set(sys::GHOSTTY_TERMINAL_OPT_DEFAULT_CURSOR_BLINK, &blink as *const bool as *const c_void);
+        self.raw.set_default_cursor_style(Some(style)).unwrap();
+        self.raw.set_default_cursor_blink(Some(config.default_cursor_style.blinking)).unwrap();
     }
 
     pub fn semantic_escape_chars(&self) -> &str {
@@ -466,39 +485,32 @@ impl Term {
         if self.default_colors.as_ref() == Some(&colors) {
             return;
         }
-        let rgb = |color: Rgb| sys::GhosttyColorRgb { r: color.r, g: color.g, b: color.b };
-        let palette: Vec<sys::GhosttyColorRgb> = colors.palette.iter().map(|&color| rgb(color)).collect();
-        let (foreground, background, cursor) = (rgb(colors.foreground), rgb(colors.background), rgb(colors.cursor));
-        self.set(sys::GHOSTTY_TERMINAL_OPT_COLOR_PALETTE, palette.as_ptr() as *const c_void);
-        self.set(sys::GHOSTTY_TERMINAL_OPT_COLOR_FOREGROUND, &foreground as *const _ as *const c_void);
-        self.set(sys::GHOSTTY_TERMINAL_OPT_COLOR_BACKGROUND, &background as *const _ as *const c_void);
-        self.set(sys::GHOSTTY_TERMINAL_OPT_COLOR_CURSOR, &cursor as *const _ as *const c_void);
+        self.raw.set_default_color_palette(Some(libghostty_vt::color::Palette(colors.palette))).unwrap();
+        self.raw.set_default_fg_color(Some(colors.foreground)).unwrap();
+        self.raw.set_default_bg_color(Some(colors.background)).unwrap();
+        self.raw.set_default_cursor_color(Some(colors.cursor)).unwrap();
         self.default_colors = Some(colors);
     }
 
     /// The colors OSC 4, 10, 11 and 12 changed from the defaults `set_default_colors` gave.
     pub fn color_overrides(&self) -> ColorOverrides {
         let mut overrides = vec![None; 259];
-        let mut palette = [sys::GhosttyColorRgb::default(); 256];
-        let mut defaults = [sys::GhosttyColorRgb::default(); 256];
-        self.get(sys::GHOSTTY_TERMINAL_DATA_COLOR_PALETTE, &mut palette);
-        self.get(sys::GHOSTTY_TERMINAL_DATA_COLOR_PALETTE_DEFAULT, &mut defaults);
-        let rgb = |color: sys::GhosttyColorRgb| Rgb { r: color.r, g: color.g, b: color.b };
-        let same = |a: sys::GhosttyColorRgb, b: sys::GhosttyColorRgb| (a.r, a.g, a.b) == (b.r, b.g, b.b);
+        let (palette, defaults) = (self.raw.color_palette().unwrap(), self.raw.default_color_palette().unwrap());
         for index in 0..256 {
-            if !same(palette[index], defaults[index]) {
-                overrides[index] = Some(rgb(palette[index]));
+            if palette.0[index] != defaults.0[index] {
+                overrides[index] = Some(palette.0[index]);
             }
         }
         let pairs = [
-            (sys::GHOSTTY_TERMINAL_DATA_COLOR_FOREGROUND, sys::GHOSTTY_TERMINAL_DATA_COLOR_FOREGROUND_DEFAULT),
-            (sys::GHOSTTY_TERMINAL_DATA_COLOR_BACKGROUND, sys::GHOSTTY_TERMINAL_DATA_COLOR_BACKGROUND_DEFAULT),
-            (sys::GHOSTTY_TERMINAL_DATA_COLOR_CURSOR, sys::GHOSTTY_TERMINAL_DATA_COLOR_CURSOR_DEFAULT),
+            (self.raw.fg_color(), self.raw.default_fg_color()),
+            (self.raw.bg_color(), self.raw.default_bg_color()),
+            (self.raw.cursor_color(), self.raw.default_cursor_color()),
         ];
         for (offset, (current, default)) in pairs.into_iter().enumerate() {
-            let (mut value, mut fallback) = (sys::GhosttyColorRgb::default(), sys::GhosttyColorRgb::default());
-            if self.try_get(current, &mut value) && (!self.try_get(default, &mut fallback) || !same(value, fallback)) {
-                overrides[256 + offset] = Some(rgb(value));
+            if let Some(value) = current.unwrap()
+                && default.unwrap() != Some(value)
+            {
+                overrides[256 + offset] = Some(value);
             }
         }
         ColorOverrides(overrides)
@@ -507,71 +519,52 @@ impl Term {
     /// Parses the program's output.
     pub fn advance(&mut self, bytes: &[u8]) {
         let screen = self.active_screen();
-        // SAFETY: `bytes` is valid for its length; the callbacks write into `self.callbacks`, which outlives the call.
-        unsafe { sys::ghostty_terminal_vt_write(self.raw, bytes.as_ptr(), bytes.len()) };
+        self.raw.vt_write(bytes);
         // xterm.js clears the selection when the other buffer activates.
         if self.active_screen() != screen {
             self.selection = None;
         }
     }
 
-    fn active_screen(&self) -> sys::GhosttyTerminalScreen {
-        let mut screen: sys::GhosttyTerminalScreen = 0;
-        self.get(sys::GHOSTTY_TERMINAL_DATA_ACTIVE_SCREEN, &mut screen);
-        screen
+    fn active_screen(&self) -> Screen {
+        self.raw.active_screen().unwrap()
     }
 
     pub fn take_effects(&mut self) -> Effects {
-        std::mem::take(&mut self.callbacks.effects)
+        std::mem::take(&mut self.handler().effects)
     }
 
     /// RIS: the screens, modes and colors back to their defaults.
     pub fn reset(&mut self) {
-        // SAFETY: `raw` is a live terminal.
-        unsafe { sys::ghostty_terminal_reset(self.raw) };
+        self.raw.reset();
     }
 
     pub fn resize(&mut self, cols: u16, rows: u16) {
         self.selection = None;
-        let size = &self.callbacks.size;
-        let (width, height) = (size.cell_width, size.cell_height);
-        // SAFETY: `raw` is a live terminal.
-        check(unsafe { sys::ghostty_terminal_resize(self.raw, cols.max(1), rows.max(1), width, height) }, "ghostty_terminal_resize");
-        self.callbacks.size.rows = rows;
-        self.callbacks.size.columns = cols;
+        let size = self.handler().size;
+        self.raw.resize(cols.max(1), rows.max(1), size.cell_width, size.cell_height).unwrap();
+        let size = &mut self.handler().size;
+        size.rows = rows;
+        size.columns = cols;
     }
 
     /// The cell size in pixels, for `CSI 14 t` and `CSI 16 t`.
     pub fn set_cell_size(&mut self, width: u32, height: u32) {
-        self.callbacks.size.cell_width = width;
-        self.callbacks.size.cell_height = height;
-    }
-
-    fn get<T>(&self, data: sys::GhosttyTerminalData, out: &mut T) {
-        assert!(self.try_get(data, out), "ghostty_terminal_get({data}) failed");
-    }
-
-    fn try_get<T>(&self, data: sys::GhosttyTerminalData, out: &mut T) -> bool {
-        // SAFETY: each caller passes the output type `terminal.h` documents for `data`.
-        unsafe { sys::ghostty_terminal_get(self.raw, data, out as *mut T as *mut c_void) == sys::GHOSTTY_SUCCESS }
+        let size = &mut self.handler().size;
+        size.cell_width = width;
+        size.cell_height = height;
     }
 
     pub fn columns(&self) -> usize {
-        let mut cols = 0u16;
-        self.get(sys::GHOSTTY_TERMINAL_DATA_COLS, &mut cols);
-        cols as usize
+        self.raw.cols().unwrap() as usize
     }
 
     pub fn screen_lines(&self) -> usize {
-        let mut rows = 0u16;
-        self.get(sys::GHOSTTY_TERMINAL_DATA_ROWS, &mut rows);
-        rows as usize
+        self.raw.rows().unwrap() as usize
     }
 
     fn scrollback_rows(&self) -> usize {
-        let mut rows = 0usize;
-        self.get(sys::GHOSTTY_TERMINAL_DATA_SCROLLBACK_ROWS, &mut rows);
-        rows
+        self.raw.scrollback_rows().unwrap()
     }
 
     /// The scrollback's lines, at most `scrolling_history` as xterm.js's `scrollback`.
@@ -611,50 +604,38 @@ impl Term {
         ];
         let mut mode = TermMode::default();
         for (number, flag) in modes {
-            let mut config = sys::GhosttyTerminalModeConfig { mode: number, value: false };
-            self.get(sys::GHOSTTY_TERMINAL_DATA_MODE, &mut config);
-            if config.value {
+            if self.raw.mode(Mode::new(number, Kind::Dec)).unwrap() {
                 mode = mode | flag;
             }
         }
-        if self.active_screen() == sys::GHOSTTY_TERMINAL_SCREEN_ALTERNATE {
+        if self.active_screen() == Screen::Alternate {
             mode = mode | TermMode::ALT_SCREEN;
         }
         mode
     }
 
     pub fn cursor(&self) -> Cursor {
-        let (mut x, mut y, mut pending_wrap) = (0u16, 0u16, false);
-        self.get(sys::GHOSTTY_TERMINAL_DATA_CURSOR_X, &mut x);
-        self.get(sys::GHOSTTY_TERMINAL_DATA_CURSOR_Y, &mut y);
-        self.get(sys::GHOSTTY_TERMINAL_DATA_CURSOR_PENDING_WRAP, &mut pending_wrap);
-        Cursor { point: Point::new(Line(y as i32), Column(x as usize)), input_needs_wrap: pending_wrap }
+        let (x, y) = (self.raw.cursor_x().unwrap(), self.raw.cursor_y().unwrap());
+        Cursor { point: Point::new(Line(y as i32), Column(x as usize)), input_needs_wrap: self.raw.is_cursor_pending_wrap().unwrap() }
     }
 
     /// The pen the next printed character takes (SGR state), as a blank cell.
     pub fn cursor_template(&self) -> Cell {
-        let mut style = sys::GhosttyStyle::default();
-        self.get(sys::GHOSTTY_TERMINAL_DATA_CURSOR_SGR_STYLE, &mut style);
         let mut cell = Cell::default();
-        apply_style(&mut cell, &style);
+        apply_style(&mut cell, &self.raw.cursor_style().unwrap());
         cell
     }
 
     /// The cursor's shape and blinking as DECSCUSR and the defaults set it; `Hidden` while DECTCEM hides it.
     pub fn cursor_style(&self) -> CursorStyle {
-        let (mut style, mut visible, mut blinking): (sys::GhosttyCursorStyle, bool, bool) = (0, false, false);
-        // SAFETY: the render state and terminal are live; the outputs have the types `render.h` documents.
-        unsafe {
-            check(sys::ghostty_render_state_update(self.render, self.raw), "ghostty_render_state_update");
-            check(sys::ghostty_render_state_get(self.render, sys::GHOSTTY_RENDER_STATE_DATA_CURSOR_VISUAL_STYLE, &mut style as *mut _ as *mut c_void), "cursor style");
-            check(sys::ghostty_render_state_get(self.render, sys::GHOSTTY_RENDER_STATE_DATA_CURSOR_VISIBLE, &mut visible as *mut bool as *mut c_void), "cursor visible");
-            check(sys::ghostty_render_state_get(self.render, sys::GHOSTTY_RENDER_STATE_DATA_CURSOR_BLINKING, &mut blinking as *mut bool as *mut c_void), "cursor blinking");
-        }
-        let shape = match style {
-            _ if !visible => CursorShape::Hidden,
-            sys::GHOSTTY_CURSOR_STYLE_BAR => CursorShape::Beam,
-            sys::GHOSTTY_CURSOR_STYLE_UNDERLINE => CursorShape::Underline,
-            sys::GHOSTTY_CURSOR_STYLE_BLOCK_HOLLOW => CursorShape::HollowBlock,
+        let mut render = self.render.borrow_mut();
+        let snapshot = render.state.update(&self.raw).unwrap();
+        let blinking = snapshot.cursor_blinking().unwrap();
+        let shape = match snapshot.cursor_visual_style().unwrap() {
+            _ if !snapshot.cursor_visible().unwrap() => CursorShape::Hidden,
+            GhosttyCursorStyle::Bar => CursorShape::Beam,
+            GhosttyCursorStyle::Underline => CursorShape::Underline,
+            GhosttyCursorStyle::BlockHollow => CursorShape::HollowBlock,
             _ => CursorShape::Block,
         };
         CursorStyle { shape, blinking }
@@ -662,30 +643,24 @@ impl Term {
 
     /// The viewport's distance from the bottom, in lines.
     pub fn display_offset(&self) -> usize {
-        let mut scrollbar = sys::GhosttyTerminalScrollbar::default();
-        self.get(sys::GHOSTTY_TERMINAL_DATA_SCROLLBAR, &mut scrollbar);
+        let scrollbar = self.raw.scrollbar().unwrap();
         (scrollbar.total - scrollbar.offset - scrollbar.len) as usize
     }
 
     pub fn scroll_display(&mut self, scroll: Scroll) {
         let page = self.screen_lines() as isize;
-        let (tag, value) = match scroll {
-            Scroll::Delta(lines) => (sys::GHOSTTY_TERMINAL_SCROLL_VIEWPORT_DELTA, sys::GhosttyTerminalScrollViewportValue { delta: -(lines as isize) }),
-            Scroll::PageUp => (sys::GHOSTTY_TERMINAL_SCROLL_VIEWPORT_DELTA, sys::GhosttyTerminalScrollViewportValue { delta: -page }),
-            Scroll::PageDown => (sys::GHOSTTY_TERMINAL_SCROLL_VIEWPORT_DELTA, sys::GhosttyTerminalScrollViewportValue { delta: page }),
-            Scroll::Top => (sys::GHOSTTY_TERMINAL_SCROLL_VIEWPORT_ROW, sys::GhosttyTerminalScrollViewportValue { row: self.hidden_rows() }),
-            Scroll::Bottom => (sys::GHOSTTY_TERMINAL_SCROLL_VIEWPORT_BOTTOM, sys::GhosttyTerminalScrollViewportValue::default()),
+        let viewport = match scroll {
+            Scroll::Delta(lines) => ScrollViewport::Delta(-(lines as isize)),
+            Scroll::PageUp => ScrollViewport::Delta(-page),
+            Scroll::PageDown => ScrollViewport::Delta(page),
+            Scroll::Top => ScrollViewport::Row(self.hidden_rows()),
+            Scroll::Bottom => ScrollViewport::Bottom,
         };
-        self.scroll_viewport(tag, value);
+        self.raw.scroll_viewport(viewport).unwrap();
         let hidden = self.hidden_rows();
         if hidden > 0 && self.display_offset() > self.history_size() {
-            self.scroll_viewport(sys::GHOSTTY_TERMINAL_SCROLL_VIEWPORT_ROW, sys::GhosttyTerminalScrollViewportValue { row: hidden });
+            self.raw.scroll_viewport(ScrollViewport::Row(hidden)).unwrap();
         }
-    }
-
-    fn scroll_viewport(&mut self, tag: sys::GhosttyTerminalScrollViewportTag, value: sys::GhosttyTerminalScrollViewportValue) {
-        // SAFETY: `raw` is a live terminal and `value` holds the field `tag` names.
-        check(unsafe { sys::ghostty_terminal_scroll_viewport(self.raw, sys::GhosttyTerminalScrollViewport { tag, value }) }, "ghostty_terminal_scroll_viewport");
     }
 
     /// Scrolls so `point` is in the viewport, as little as needed.
@@ -701,227 +676,192 @@ impl Term {
 
     /// The point as Ghostty addresses it. Active lines use the active tag, which Ghostty resolves from the bottom;
     /// scrollback lines count from the oldest row it keeps.
-    fn screen_point(&self, point: Point) -> sys::GhosttyPoint {
+    fn screen_point(&self, point: Point) -> GhosttyPoint {
         assert!(point.line >= self.topmost_line() && point.line <= self.bottommost_line(), "line {} is outside the terminal", point.line.0);
-        let (tag, y) = match point.line.0 {
-            line if line >= 0 => (sys::GHOSTTY_POINT_TAG_ACTIVE, line as usize),
-            line => (sys::GHOSTTY_POINT_TAG_SCREEN, (self.scrollback_rows() as i64 + line as i64) as usize),
-        };
-        sys::GhosttyPoint { tag, value: sys::GhosttyPointValue { coordinate: sys::GhosttyPointCoordinate { x: point.column.0 as u16, y: y as u32 } } }
+        let x = point.column.0 as u16;
+        match point.line.0 {
+            line if line >= 0 => GhosttyPoint::Active(Coordinate { x, y: line as u32 }),
+            line => GhosttyPoint::Screen(Coordinate { x, y: (self.scrollback_rows() as i64 + line as i64) as u32 }),
+        }
     }
 
-    fn grid_ref(&self, point: Point) -> sys::GhosttyGridRef {
-        let mut grid_ref = sys::GhosttyGridRef { node: ptr::null_mut(), x: 0, y: 0 };
-        // SAFETY: `raw` is a live terminal; the ref is used before the terminal changes, as `&self` holds it still.
-        check(unsafe { sys::ghostty_terminal_grid_ref(self.raw, self.screen_point(point), &mut grid_ref) }, "ghostty_terminal_grid_ref");
-        grid_ref
+    fn grid_ref(&self, point: Point) -> GridRef<'_> {
+        self.raw.grid_ref(self.screen_point(point)).unwrap()
     }
 
     /// Whether `line` continues on the next one.
     pub fn wraps(&self, line: Line) -> bool {
-        let grid_ref = self.grid_ref(Point::new(line, Column(0)));
-        let (mut row, mut wrap): (sys::GhosttyRow, bool) = (0, false);
-        // SAFETY: `grid_ref` is fresh; the outputs have the documented types.
-        unsafe {
-            check(sys::ghostty_grid_ref_row(&grid_ref, &mut row), "ghostty_grid_ref_row");
-            check(sys::ghostty_row_get(row, sys::GHOSTTY_ROW_DATA_WRAP, &mut wrap as *mut bool as *mut c_void), "ghostty_row_get");
-        }
-        wrap
+        self.grid_ref(Point::new(line, Column(0))).row().unwrap().is_wrapped().unwrap()
     }
 
     pub fn cell(&self, point: Point) -> Cell {
-        let grid_ref = self.grid_ref(point);
-        let mut cell = self.read_cell(&grid_ref);
+        let mut cell = read_cell(&self.grid_ref(point));
         if point.column.0 + 1 == self.columns() && self.wraps(point.line) {
             cell.flags.insert(Flags::WRAPLINE);
         }
         cell
     }
 
+    /// Any line's cells, one grid reference per cell; `viewport_rows` reads the visible lines faster.
     pub fn row(&self, line: Line) -> Row {
         let columns = self.columns();
-        let mut cells: Vec<Cell> = (0..columns).map(|column| self.read_cell(&self.grid_ref(Point::new(line, Column(column))))).collect();
+        let mut cells: Vec<Cell> = (0..columns).map(|column| read_cell(&self.grid_ref(Point::new(line, Column(column))))).collect();
         if self.wraps(line) {
             cells[columns - 1].flags.insert(Flags::WRAPLINE);
         }
         Row(cells)
     }
 
-    fn read_cell(&self, grid_ref: &sys::GhosttyGridRef) -> Cell {
-        let mut raw: sys::GhosttyCell = 0;
-        let (mut codepoint, mut tag, mut wide): (u32, sys::GhosttyCellContentTag, sys::GhosttyCellWide) = (0, 0, 0);
-        let mut style = sys::GhosttyStyle::default();
-        // SAFETY: `grid_ref` came from this terminal with no change since; the outputs have the documented types.
-        unsafe {
-            check(sys::ghostty_grid_ref_cell(grid_ref, &mut raw), "ghostty_grid_ref_cell");
-            check(sys::ghostty_cell_get(raw, sys::GHOSTTY_CELL_DATA_CODEPOINT, &mut codepoint as *mut u32 as *mut c_void), "codepoint");
-            check(sys::ghostty_cell_get(raw, sys::GHOSTTY_CELL_DATA_CONTENT_TAG, &mut tag as *mut _ as *mut c_void), "content tag");
-            check(sys::ghostty_cell_get(raw, sys::GHOSTTY_CELL_DATA_WIDE, &mut wide as *mut _ as *mut c_void), "wide");
-            check(sys::ghostty_grid_ref_style(grid_ref, &mut style), "ghostty_grid_ref_style");
-        }
-        let mut cell = Cell { c: char::from_u32(codepoint).filter(|&c| c != '\0').unwrap_or(' '), ..Cell::default() };
-        apply_style(&mut cell, &style);
-        match tag {
-            sys::GHOSTTY_CELL_CONTENT_CODEPOINT_GRAPHEME => cell.zerowidth = self.graphemes(grid_ref).into_iter().skip(1).collect(),
-            sys::GHOSTTY_CELL_CONTENT_BG_COLOR_PALETTE => {
-                let mut index: u8 = 0;
-                // SAFETY: the tag says the cell holds a palette background.
-                check(unsafe { sys::ghostty_cell_get(raw, sys::GHOSTTY_CELL_DATA_COLOR_PALETTE, &mut index as *mut u8 as *mut c_void) }, "palette");
-                cell.bg = Color::Indexed(index);
+    /// The viewport's rows, top to bottom, from the render state: one call reads a row's raw cells, where `row`
+    /// resolves a grid reference per cell.
+    pub fn viewport_rows(&self) -> Vec<Row> {
+        let mut render = self.render.borrow_mut();
+        let Render { state, rows, cells } = &mut *render;
+        let snapshot = state.update(&self.raw).unwrap();
+        let mut iteration = rows.update(&snapshot).unwrap();
+        let mut viewport = Vec::with_capacity(self.screen_lines());
+        while let Some(row) = iteration.next() {
+            let mut cell_iteration = cells.update(row).unwrap();
+            // Style ids index the row's page, so they are cached per row.
+            let mut styles: Vec<(libghostty_vt::style::Id, Style)> = Vec::new();
+            let mut line = Vec::with_capacity(self.columns());
+            for (x, raw) in row.cells_raw().unwrap().enumerate() {
+                let fields = cell_fields(raw);
+                let style = match fields.style {
+                    Some(id) => match styles.iter().find(|(cached, _)| *cached == id) {
+                        Some((_, style)) => *style,
+                        None => {
+                            cell_iteration.select(x as u16).unwrap();
+                            let style = cell_iteration.style().unwrap();
+                            styles.push((id, style));
+                            style
+                        }
+                    },
+                    None => Style::default(),
+                };
+                let graphemes = match fields.tag {
+                    CellContentTag::CodepointGrapheme => {
+                        cell_iteration.select(x as u16).unwrap();
+                        cell_iteration.graphemes().unwrap()
+                    }
+                    _ => Vec::new(),
+                };
+                line.push(make_cell(raw, &fields, &style, graphemes));
             }
-            sys::GHOSTTY_CELL_CONTENT_BG_COLOR_RGB => {
-                let mut rgb = sys::GhosttyColorRgb::default();
-                // SAFETY: the tag says the cell holds an RGB background.
-                check(unsafe { sys::ghostty_cell_get(raw, sys::GHOSTTY_CELL_DATA_COLOR_RGB, &mut rgb as *mut _ as *mut c_void) }, "rgb");
-                cell.bg = Color::Spec(Rgb { r: rgb.r, g: rgb.g, b: rgb.b });
+            if row.raw_row().unwrap().is_wrapped().unwrap()
+                && let Some(last) = line.last_mut()
+            {
+                last.flags.insert(Flags::WRAPLINE);
             }
-            _ => {}
+            viewport.push(Row(line));
         }
-        match wide {
-            sys::GHOSTTY_CELL_WIDE_WIDE => cell.flags.insert(Flags::WIDE_CHAR),
-            sys::GHOSTTY_CELL_WIDE_SPACER_TAIL => cell.flags.insert(Flags::WIDE_CHAR_SPACER),
-            sys::GHOSTTY_CELL_WIDE_SPACER_HEAD => cell.flags.insert(Flags::LEADING_WIDE_CHAR_SPACER),
-            _ => {}
-        }
-        cell
-    }
-
-    fn graphemes(&self, grid_ref: &sys::GhosttyGridRef) -> Vec<char> {
-        let mut buffer = [0u32; 16];
-        let mut written = 0usize;
-        // SAFETY: `buffer` holds `buffer.len()` codepoints; on OUT_OF_SPACE the heap buffer is sized to `written`.
-        let mut result = unsafe { sys::ghostty_grid_ref_graphemes(grid_ref, buffer.as_mut_ptr(), buffer.len(), &mut written) };
-        let mut heap = Vec::new();
-        if result == sys::GHOSTTY_OUT_OF_SPACE {
-            heap = vec![0u32; written];
-            // SAFETY: as above, with the heap buffer of `written` codepoints.
-            result = unsafe { sys::ghostty_grid_ref_graphemes(grid_ref, heap.as_mut_ptr(), heap.len(), &mut written) };
-        }
-        check(result, "ghostty_grid_ref_graphemes");
-        let codepoints = if heap.is_empty() { &buffer[..written] } else { &heap[..written] };
-        codepoints.iter().filter_map(|&codepoint| char::from_u32(codepoint)).collect()
+        viewport
     }
 
     /// A ref that follows `point`'s cell as output scrolls it up; `None` once the scrollback drops the cell.
     fn track(&self, point: Point) -> TrackedPoint {
-        let mut tracked = ptr::null_mut();
-        // SAFETY: `raw` is a live terminal; the ref is freed by `TrackedPoint`'s drop before the terminal's.
-        check(unsafe { sys::ghostty_terminal_grid_ref_track(self.raw, self.screen_point(point), &mut tracked) }, "ghostty_terminal_grid_ref_track");
-        TrackedPoint(tracked)
+        self.raw.track_grid_ref(self.screen_point(point)).unwrap()
     }
 
     fn tracked_point(&self, tracked: &TrackedPoint) -> Option<Point> {
-        let mut coordinate = sys::GhosttyPointCoordinate::default();
-        // SAFETY: the ref belongs to this terminal, which is live.
-        let found = unsafe { sys::ghostty_tracked_grid_ref_has_value(tracked.0) && sys::ghostty_tracked_grid_ref_point(tracked.0, sys::GHOSTTY_POINT_TAG_SCREEN, &mut coordinate) == sys::GHOSTTY_SUCCESS };
+        if !tracked.has_value() {
+            return None;
+        }
+        let coordinate = tracked.point(Space::Screen).unwrap()?;
         let line = coordinate.y as i64 - self.scrollback_rows() as i64;
-        (found && line >= -(self.history_size() as i64)).then(|| Point::new(Line(line as i32), Column(coordinate.x as usize)))
+        (line >= -(self.history_size() as i64)).then(|| Point::new(Line(line as i32), Column(coordinate.x as usize)))
     }
 
     pub fn title(&self) -> String {
-        let mut title = sys::GhosttyString { ptr: ptr::null(), len: 0 };
-        self.get(sys::GHOSTTY_TERMINAL_DATA_TITLE, &mut title);
-        borrowed_string(title)
+        String::from_utf8_lossy(self.raw.title().unwrap()).into_owned()
     }
 }
 
-struct TrackedPoint(sys::GhosttyTrackedGridRef);
+use TrackedGridRef as TrackedPoint;
 
-impl Drop for TrackedPoint {
-    fn drop(&mut self) {
-        // SAFETY: created by `ghostty_terminal_grid_ref_track` and freed once; `Term` drops its selection first.
-        unsafe { sys::ghostty_tracked_grid_ref_free(self.0) };
-    }
+/// The fields of a raw cell the port reads, in one call.
+struct CellFields {
+    codepoint: char,
+    tag: CellContentTag,
+    wide: CellWide,
+    /// The cell's style id, `None` for the default style.
+    style: Option<libghostty_vt::style::Id>,
 }
 
-fn borrowed_string(string: sys::GhosttyString) -> String {
-    if string.ptr.is_null() || string.len == 0 {
-        return String::new();
-    }
-    // SAFETY: the library returned `len` bytes at `ptr`, valid until the terminal changes; they are copied now.
-    String::from_utf8_lossy(unsafe { std::slice::from_raw_parts(string.ptr, string.len) }).into_owned()
+fn cell_fields(raw: screen::Cell) -> CellFields {
+    let (codepoint, tag, wide, styled, style) = raw.get_multi((cell::Codepoint, cell::ContentTag, cell::Wide, cell::HasStyling, cell::StyleId)).unwrap();
+    CellFields { codepoint, tag, wide, style: styled.then_some(style) }
 }
 
-fn style_color(color: &sys::GhosttyStyleColor) -> Option<Color> {
-    // SAFETY: the tag names the union field the library wrote.
-    match color.tag as sys::GhosttyStyleColorTag {
-        sys::GHOSTTY_STYLE_COLOR_PALETTE => Some(Color::Indexed(unsafe { color.value.palette })),
-        sys::GHOSTTY_STYLE_COLOR_RGB => {
-            let rgb = unsafe { color.value.rgb };
-            Some(Color::Spec(Rgb { r: rgb.r, g: rgb.g, b: rgb.b }))
+fn read_cell(grid_ref: &GridRef<'_>) -> Cell {
+    let raw = grid_ref.cell().unwrap();
+    let fields = cell_fields(raw);
+    let style = grid_ref.style().unwrap();
+    let graphemes = match fields.tag {
+        CellContentTag::CodepointGrapheme => grid_ref_graphemes(grid_ref),
+        _ => Vec::new(),
+    };
+    make_cell(raw, &fields, &style, graphemes)
+}
+
+/// The cell's grapheme cluster, its base codepoint first.
+fn grid_ref_graphemes(grid_ref: &GridRef<'_>) -> Vec<char> {
+    let mut buffer = vec!['\0'; 16];
+    let written = match grid_ref.graphemes(&mut buffer) {
+        Err(libghostty_vt::Error::OutOfSpace { required }) => {
+            buffer.resize(required, '\0');
+            grid_ref.graphemes(&mut buffer).unwrap()
         }
-        _ => None,
+        written => written.unwrap(),
+    };
+    buffer.truncate(written);
+    buffer
+}
+
+fn make_cell(raw: screen::Cell, fields: &CellFields, style: &Style, graphemes: Vec<char>) -> Cell {
+    let mut cell = Cell { c: if fields.codepoint == '\0' { ' ' } else { fields.codepoint }, ..Cell::default() };
+    apply_style(&mut cell, style);
+    match fields.tag {
+        CellContentTag::CodepointGrapheme => cell.zerowidth = graphemes.into_iter().skip(1).collect(),
+        CellContentTag::BgColorPalette => cell.bg = Color::Indexed(raw.bg_color_palette().unwrap().0),
+        CellContentTag::BgColorRgb => cell.bg = Color::Spec(raw.bg_color_rgb().unwrap()),
+        CellContentTag::Codepoint => {}
+    }
+    match fields.wide {
+        CellWide::Wide => cell.flags.insert(Flags::WIDE_CHAR),
+        CellWide::SpacerTail => cell.flags.insert(Flags::WIDE_CHAR_SPACER),
+        CellWide::SpacerHead => cell.flags.insert(Flags::LEADING_WIDE_CHAR_SPACER),
+        CellWide::Narrow => {}
+    }
+    cell
+}
+
+fn style_color(color: StyleColor) -> Option<Color> {
+    match color {
+        StyleColor::None => None,
+        StyleColor::Palette(index) => Some(Color::Indexed(index.0)),
+        StyleColor::Rgb(rgb) => Some(Color::Spec(rgb)),
     }
 }
 
-fn apply_style(cell: &mut Cell, style: &sys::GhosttyStyle) {
-    cell.fg = style_color(&style.fg_color).unwrap_or(Color::Foreground);
-    cell.bg = style_color(&style.bg_color).unwrap_or(Color::Background);
-    cell.underline_color = style_color(&style.underline_color);
-    let attributes = [(0, Flags::BOLD), (1, Flags::ITALIC), (2, Flags::DIM), (4, Flags::INVERSE), (5, Flags::HIDDEN), (6, Flags::STRIKEOUT)];
-    for (bit, flag) in attributes {
-        if style.flags & (1 << bit) != 0 {
+fn apply_style(cell: &mut Cell, style: &Style) {
+    cell.fg = style_color(style.fg_color).unwrap_or(Color::Foreground);
+    cell.bg = style_color(style.bg_color).unwrap_or(Color::Background);
+    cell.underline_color = style_color(style.underline_color);
+    let attributes = [(style.bold, Flags::BOLD), (style.italic, Flags::ITALIC), (style.faint, Flags::DIM), (style.inverse, Flags::INVERSE), (style.invisible, Flags::HIDDEN), (style.strikethrough, Flags::STRIKEOUT)];
+    for (set, flag) in attributes {
+        if set {
             cell.flags.insert(flag);
         }
     }
-    let underline = match (style.flags >> 8) & 0x7 {
-        1 => Flags::UNDERLINE,
-        2 => Flags::DOUBLE_UNDERLINE,
-        3 => Flags::UNDERCURL,
-        4 => Flags::DOTTED_UNDERLINE,
-        5 => Flags::DASHED_UNDERLINE,
+    cell.flags.insert(match style.underline {
+        Underline::Single => Flags::UNDERLINE,
+        Underline::Double => Flags::DOUBLE_UNDERLINE,
+        Underline::Curly => Flags::UNDERCURL,
+        Underline::Dotted => Flags::DOTTED_UNDERLINE,
+        Underline::Dashed => Flags::DASHED_UNDERLINE,
         _ => Flags::empty(),
-    };
-    cell.flags.insert(underline);
-}
-
-/// # Safety
-/// Ghostty calls it with the userdata `install_callbacks` set, a live `Callbacks`, and `len` bytes at `data`.
-unsafe extern "C" fn write_pty(_: sys::GhosttyTerminal, userdata: *mut c_void, data: *const u8, len: usize) {
-    let callbacks = unsafe { &mut *(userdata as *mut Callbacks) };
-    callbacks.effects.pty_write.extend_from_slice(unsafe { std::slice::from_raw_parts(data, len) });
-}
-
-/// # Safety
-/// As `write_pty`.
-unsafe extern "C" fn bell(_: sys::GhosttyTerminal, userdata: *mut c_void) {
-    unsafe { &mut *(userdata as *mut Callbacks) }.effects.bell = true;
-}
-
-/// # Safety
-/// As `write_pty`; the terminal is live and not being written to from Rust.
-unsafe extern "C" fn title_changed(terminal: sys::GhosttyTerminal, userdata: *mut c_void) {
-    let mut title = sys::GhosttyString { ptr: ptr::null(), len: 0 };
-    if unsafe { sys::ghostty_terminal_get(terminal, sys::GHOSTTY_TERMINAL_DATA_TITLE, &mut title as *mut _ as *mut c_void) } == sys::GHOSTTY_SUCCESS {
-        unsafe { &mut *(userdata as *mut Callbacks) }.effects.title = Some(borrowed_string(title));
-    }
-}
-
-/// # Safety
-/// As `write_pty`, with `out` valid for one write.
-unsafe extern "C" fn size(_: sys::GhosttyTerminal, userdata: *mut c_void, out: *mut sys::GhosttySizeReportSize) -> bool {
-    unsafe { *out = (*(userdata as *mut Callbacks)).size };
-    true
-}
-
-/// xterm.js `CSI c` (`?1;2c`) and `CSI > c` (`>0;276;0c`).
-///
-/// # Safety
-/// `out` is valid for one write.
-unsafe extern "C" fn device_attributes(_: sys::GhosttyTerminal, _: *mut c_void, out: *mut sys::GhosttyDeviceAttributes) -> bool {
-    let mut attributes = sys::GhosttyDeviceAttributes::default();
-    attributes.primary.conformance_level = 1;
-    attributes.primary.features[0] = 2;
-    attributes.primary.num_features = 1;
-    attributes.secondary = sys::GhosttyDeviceAttributesSecondary { device_type: 0, firmware_version: 276, rom_cartridge: 0 };
-    unsafe { *out = attributes };
-    true
-}
-
-/// # Safety
-/// Returns a pointer to a static string, which Ghostty copies.
-unsafe extern "C" fn xtversion(_: sys::GhosttyTerminal, _: *mut c_void) -> sys::GhosttyString {
-    sys::GhosttyString { ptr: XTVERSION.as_ptr(), len: XTVERSION.len() }
+    });
 }
 
 #[cfg(test)]

@@ -149,12 +149,10 @@ pub fn paint(bounds: Bounds<Pixels>, instance: &TerminalInstance, look: &Look, w
 
     let (top, bottom) = (-offset, rows as i32 - 1 - offset);
     let visible_matches: Vec<(usize, &crate::terminal::search::Match)> = look.find_matches.iter().enumerate().filter(|(_, found)| found.end().line.0 >= top && found.start().line.0 <= bottom).collect();
-    for (row, column, line_cells) in (0..rows).flat_map(|row| {
-        let line_cells = std::rc::Rc::new(term.row(Line(row as i32 - offset)));
-        (0..cols).map(move |column| (row, column, line_cells.clone()))
-    }) {
+    let viewport = term.viewport_rows();
+    for (row, column) in (0..rows).flat_map(|row| (0..cols).map(move |column| (row, column))) {
         let point = Point::new(Line(row as i32 - offset), Column(column));
-        let content = &line_cells[Column(column)];
+        let content = &viewport[row][Column(column)];
         let flags = content.flags;
         if flags.intersects(Flags::WIDE_CHAR_SPACER | Flags::LEADING_WIDE_CHAR_SPACER) {
             continue;

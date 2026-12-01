@@ -34,6 +34,19 @@ fn wide_characters_and_combining_marks_keep_their_cells() {
 }
 
 #[test]
+fn the_viewport_rows_match_the_rows_read_one_cell_at_a_time() {
+    let mut term = term(10, 4);
+    for _ in 0..6 {
+        term.advance(b"\x1b[4:3;58;5;9mscroll\x1b[0m\r\n");
+    }
+    term.advance("\x1b[1;31ma\x1b[32mb\x1b[1;31mc\x1b[0m 界e\u{301}\r\n\x1b[44m\x1b[K\x1b[48;2;1;2;3mx\x1b[K\x1b[0m\r\n0123456789wrap\r\n".as_bytes());
+    term.scroll_display(Scroll::Delta(2));
+    let rows: Vec<Row> = (0..4).map(|line| term.row(Line(line - 2))).collect();
+    assert!(rows[3][Column(9)].flags.contains(Flags::WRAPLINE));
+    assert_eq!(term.viewport_rows(), rows);
+}
+
+#[test]
 fn a_variation_selector_stays_with_its_emoji() {
     let mut term = term(10, 2);
     term.advance("✌\u{fe0f}👍".as_bytes());
