@@ -1046,6 +1046,16 @@ impl VisualTestContext {
         self.update(|window, _| window.rendered_frame.debug_bounds.get(selector).copied())
     }
 
+    /// The bounds of every element drawn with a debug selector in the last frame.
+    pub fn all_debug_bounds(&mut self) -> Vec<(String, Bounds<Pixels>)> {
+        self.update(|window, _| window.rendered_frame.debug_bounds.iter().map(|(selector, bounds)| (selector.clone(), *bounds)).collect())
+    }
+
+    /// Reads the scene and the hitboxes of the last frame.
+    pub fn read_rendered_frame<R>(&mut self, read: impl FnOnce(&crate::Scene, &[crate::Hitbox]) -> R) -> R {
+        self.update(|window, _| read(&window.rendered_frame.scene, &window.rendered_frame.hitboxes))
+    }
+
     /// Draw an element to the window. Useful for simulating events or actions
     pub fn draw<E>(
         &mut self,
