@@ -927,11 +927,6 @@ impl Workbench {
             .group("test-results-tree")
             .track_focus(&focus)
             .capture_any_mouse_down(move |_, window, cx| window.focus(&focus, cx))
-            .flex_1()
-            .min_w_0()
-            .overflow_y_scroll()
-            .border_l_1()
-            .border_color(self.color("panelSection.border"))
             .text_color(self.color("editor.foreground"))
             .flex()
             .flex_col();
@@ -939,7 +934,7 @@ impl Workbench {
             let row = self.results_row(row, selected.contains(&index), tree_focused, window, cx);
             tree = tree.child(div().relative().child(row).children(guides.row(index, inset)));
         }
-        tree
+        self.scrollable("test-results-tree", None, tree, cx).flex_1().border_l_1().border_color(self.color("panelSection.border"))
     }
 
     /// `TestRunElementRenderer.doRenderInner`: twistie, state icon, label with its description, and the primary
@@ -1059,7 +1054,7 @@ impl Workbench {
         }
         let viewport = crate::editor::Viewport { top_whitespace: 0., ..self.editors.viewport };
         let content_height = |editor: &OpenEditor| editor.line_top(editor.view_line_count(), viewport);
-        let mut list = div().id("test-results-call-stack").flex_1().min_w_0().overflow_y_scroll().flex().flex_col();
+        let mut list = div().id("test-results-call-stack").flex().flex_col();
         for (index, row) in self.results_call_stack_rows().into_iter().enumerate() {
             let collapsible = index == 0 || self.testing_view.call_stack[index - 1].source.is_some();
             let collapsed = self.testing_view.call_stack_collapsed.contains(&index);
@@ -1079,7 +1074,7 @@ impl Workbench {
                 list = list.child(frame.child(self.embedded_code_editor(editor, window, cx)));
             }
         }
-        list
+        self.scrollable("test-results-call-stack", None, list, cx).flex_1()
     }
 
     /// callStackWidget.ts `makeFrameElements` header: the collapse button (the title toggles too), the
@@ -1194,12 +1189,13 @@ impl Workbench {
             let style = MarkdownStyle { font_size: 13., line_height: 15., foreground: self.color("foreground"), action_handler: None, code_foreground: None, code_background: None, selectable: true };
             // testing.css `.preview-text`: 8px 12px 8px 20px of padding; paragraphs 1em apart, none at the ends.
             let text = self.selectable_markdown_blocks("test-results-markdown", &blocks, style, cx).gap(px(13.)).pt(px(8.)).pr(px(12.)).pb(px(8.)).pl(px(20.));
-            return div().id("test-results-output").flex_1().min_w_0().relative().overflow_y_scroll().px(px(self.pane_row_inset())).child(text).children(self.results_floating_button(window, cx));
+            let output = div().id("test-results-output").px(px(self.pane_row_inset())).child(text);
+            return self.scrollable("test-results-output", None, output, cx).flex_1().children(self.results_floating_button(window, cx));
         }
-        let content = div().id("test-results-output").flex_1().min_w_0().relative().overflow_y_scroll().p(px(8.)).font_family("Menlo").text_size(px(12.)).flex().flex_col();
+        let content = div().id("test-results-output").p(px(8.)).font_family("Menlo").text_size(px(12.)).flex().flex_col();
         let text = self.testing_view.results_subject.as_ref().and_then(|subject| self.subject_text(subject));
         let lines = super::debug_console::strip_ansi(&text.unwrap_or_default()).lines().map(|line| div().whitespace_nowrap().child(line.to_owned())).collect::<Vec<_>>();
-        content.children(lines).children(self.results_floating_button(window, cx))
+        self.scrollable("test-results-output", None, content.children(lines), cx).flex_1().children(self.results_floating_button(window, cx))
     }
 
     pub(super) fn subject_text(&self, subject: &InspectSubject) -> Option<String> {

@@ -592,7 +592,7 @@ impl Workbench {
             .aria_label("Notifications List")
             .track_focus(&self.notifications.focus)
             .child(header)
-            .child(div().id("notifications-center-list").h(px(list_height)).overflow_y_scroll().children(rows))
+            .child(self.scrollable("notifications-center-list", None, div().id("notifications-center-list").children(rows), cx).h(px(list_height)))
     }
 
     /// `NotificationsListDelegate.getHeight`: a row, plus the message's extra lines and the details row when expanded.

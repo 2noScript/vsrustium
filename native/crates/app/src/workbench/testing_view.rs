@@ -371,7 +371,7 @@ impl Workbench {
             actions = actions.child(self.search_action("terminal", "testing.showMostRecentOutput", !self.testing.results.is_empty(), cx));
             actions = actions.child(self.testing_more_actions(cx));
         }
-        let mut body = div().id("testing-tree").debug_selector(|| "testing-tree".into()).flex_1().min_h_0().overflow_y_scroll().track_scroll(&self.testing_view.scroll).track_focus(&self.testing_view.tree_focus).flex().flex_col();
+        let mut body = div().id("testing-tree").debug_selector(|| "testing-tree".into()).track_focus(&self.testing_view.tree_focus).flex().flex_col();
         if !has_tests {
             // testing.contribution.ts `registerViewWelcomeContent` of the Test Explorer.
             body = body.child(div().px(px(20.)).py(px(13.)).text_size(px(13.)).child("No tests have been found in this workspace yet."));
@@ -387,7 +387,7 @@ impl Workbench {
         }
         let filter = has_tests.then(|| self.testing_filter_box(window, cx));
         let summary = has_tests.then(|| self.result_summary()).flatten();
-        let body = div().flex_1().min_h_0().flex().flex_col().children(filter).children(summary).child(body).into_any_element();
+        let body = div().flex_1().min_h_0().flex().flex_col().children(filter).children(summary).child(self.scrollable("testing-tree", Some(&self.testing_view.scroll), body, cx).flex_1()).into_any_element();
         super::view_panes::ViewPane { id: TESTING_VIEW, title: "Test Explorer".into(), description: None, actions: has_tests.then(|| actions.into_any_element()), draws_more: has_tests, show_actions: false, body }
     }
 

@@ -410,9 +410,6 @@ impl Workbench {
             .debug_selector(|| "comments-tree".into())
             .track_focus(&self.comments.view.tree_focus)
             .on_key_down(cx.listener(|workbench, event: &KeyDownEvent, window, cx| workbench.comments_tree_key_down(event, window, cx)))
-            .flex_1()
-            .min_h_0()
-            .overflow_y_scroll()
             .flex()
             .flex_col()
             .text_size(px(13.));
@@ -422,7 +419,7 @@ impl Workbench {
                 false => "There are no comments in this workspace yet.",
             };
             let message = div().pl(px(20.)).line_height(px(22.)).child(message);
-            return div().flex_1().min_h_0().flex().flex_col().child(list.child(message));
+            return div().flex_1().min_h_0().flex().flex_col().child(self.scrollable("comments-tree", None, list.child(message), cx).flex_1());
         }
         let selected = self.comments.view.selected.as_ref();
         let mut rows = Vec::new();
@@ -441,7 +438,7 @@ impl Workbench {
         let guides = self.tree_guides_in_group(group.clone(), depths, &active);
         let inset = self.pane_row_inset();
         let rows = rows.into_iter().enumerate().map(|(index, (row, _, _))| div().relative().flex_none().child(row).children(guides.row(index, inset)));
-        div().flex_1().min_h_0().flex().flex_col().child(list.group(group).children(rows))
+        div().flex_1().min_h_0().flex().flex_col().child(self.scrollable("comments-tree", None, list.group(group).children(rows), cx).flex_1())
     }
 
     /// listWidget.ts `style`: the selected row's background and, in the focused tree, the focused row's outline

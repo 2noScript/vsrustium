@@ -446,7 +446,7 @@ impl Workbench {
         let font_size = 12.;
         let line_height = (font_size * 1.4_f32).round();
         let padding = if self.debug_console.find.open { FIND_PADDING } else { 0. };
-        let mut rows = div().id("repl-tree").debug_selector(|| "repl-tree".into()).size_full().overflow_y_scroll().px(px(10.)).pt(px(4. + padding)).pb(px(4.)).flex().flex_col();
+        let mut rows = div().id("repl-tree").debug_selector(|| "repl-tree".into()).px(px(10.)).pt(px(4. + padding)).pb(px(4.)).flex().flex_col();
         let shown = self.shown_repl_session();
         let mut shown_elements = Vec::new();
         for (index, element) in self.debug.repl.iter().enumerate() {
@@ -458,7 +458,7 @@ impl Workbench {
                 rows = rows.child(self.repl_element(index, element, line_height, cx));
             }
         }
-        let tree = div().relative().flex_1().min_h_0().child(rows).children(self.repl_find_widget(&shown_elements, window, cx));
+        let tree = div().relative().flex_1().min_h_0().child(self.scrollable("repl-tree", None, rows, cx).size_full()).children(self.repl_find_widget(&shown_elements, window, cx));
         let focused = self.debug_console.input_focus.is_focused(window);
         let prompt_color = self.color("debugConsoleInputIcon.foreground");
         let input = div()

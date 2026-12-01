@@ -691,11 +691,8 @@ impl Workbench {
             .id("timeline-tree")
             .track_focus(&self.timeline.focus)
             .on_key_down(cx.listener(Self::timeline_key_down))
-            .flex_1()
-            .min_h_0()
-            .overflow_y_scroll()
-            .track_scroll(&self.timeline.scroll)
             .children(rows);
+        let tree = self.scrollable("timeline-tree", Some(&self.timeline.scroll), tree, cx).flex_1();
         let body = div().relative().size_full().flex().flex_col().children(message).child(tree).children(self.high_contrast_list_outline(tree_focused, self.timeline.focused.is_some()));
         super::view_panes::ViewPane {
             id: TIMELINE_VIEW_ID,

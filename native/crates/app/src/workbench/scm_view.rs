@@ -678,7 +678,7 @@ impl Workbench {
                 let inset = self.pane_row_inset();
                 // modernUI padding.css: the rows sit `pane_row_inset` in from the pane's edges, the guides from the row.
                 let rows = rows.into_iter().enumerate().map(|(index, row)| div().relative().mx(px(inset)).child(row.element).children(guides.row(index, 0.)));
-                div().id("scm-list").debug_selector(|| "scm-list".into()).group(group).flex_1().min_h_0().overflow_y_scroll().track_focus(&self.scm.list_focus).children(rows).into_any_element()
+                self.scrollable("scm-list", None, div().id("scm-list").debug_selector(|| "scm-list".into()).group(group).track_focus(&self.scm.list_focus).children(rows), cx).flex_1().into_any_element()
             }
         };
         ViewPane { id: SCM_CHANGES_VIEW, title: "Changes".into(), description: None, actions: Some(actions.into_any_element()), draws_more: true, show_actions, body }

@@ -264,7 +264,8 @@ impl Workbench {
             // modernUI padding.css: the rows sit `pane_row_inset` in from the pane's edges, the guides from the row.
             rows.push(div().relative().mx(px(inset)).child(row).children(guides.row(index, 0.)));
         }
-        let body = div().id("scm-repositories").debug_selector(|| "scm-repositories".into()).group(group).flex_1().min_h_0().overflow_y_scroll().track_scroll(&self.scm.repositories.scroll).track_focus(&self.scm.repositories.focus).children(rows).into_any_element();
+        let list = div().id("scm-repositories").debug_selector(|| "scm-repositories".into()).group(group).track_focus(&self.scm.repositories.focus).children(rows);
+        let body = self.scrollable("scm-repositories", Some(&self.scm.repositories.scroll), list, cx).flex_1().into_any_element();
         ViewPane { id: SCM_REPOSITORIES_VIEW, title: "Repositories".into(), description: None, actions: Some(actions.into_any_element()), draws_more: true, show_actions: focused, body }
     }
 

@@ -166,3 +166,42 @@ fn the_explorer_paints_only_the_rows_in_view(cx: &mut TestAppContext) {
     assert!(painted(150, cx) && !painted(1, cx));
     std::fs::remove_dir_all(dir).unwrap();
 }
+
+/// markersView.ts puts the Problems tree in a ScrollableElement: the wheel scrolls it and the pointer over it
+/// shows its scrollbar (`Workbench::scrollable`).
+#[gpui::test]
+fn the_problems_tree_scrolls_with_a_scrollbar(cx: &mut TestAppContext) {
+    let (dir, workbench, cx) = explorer("problems", cx);
+    let problems = ListId::Scrollable("problems-tree");
+    workbench.update_in(cx, |workbench, window, cx| {
+        let markers: Vec<_> = (1..=100).map(|line| json!({ "severity": 8, "message": "bad", "startLineNumber": line, "startColumn": 1, "endLineNumber": line, "endColumn": 2 })).collect();
+        workbench.diagnostics.service.change_one("test", "file:///w/a.ts", &markers, false);
+        drop(workbench.execute_command("workbench.panel.markers.view.focus", Vec::new(), window, cx));
+    });
+    cx.run_until_parked();
+    let bounds = workbench.read_with(cx, |workbench, _| workbench.list_scroller(problems).bounds());
+    cx.simulate_mouse_move(bounds.center(), None, Modifiers::none());
+    assert_eq!(workbench.read_with(cx, |workbench, _| workbench.list_hover(problems).map(|(over, _)| over)), Some(true));
+    cx.simulate_event(ScrollWheelEvent { position: bounds.center(), delta: ScrollDelta::Lines(point(0., -1.)), ..Default::default() });
+    cx.run_until_parked();
+    assert_eq!(workbench.read_with(cx, |workbench, _| workbench.list_scroller(problems).position().y), 50.);
+    std::fs::remove_dir_all(dir).unwrap();
+}
+
+/// Each panel whose upstream body sits in a ScrollableElement draws it through `Workbench::scrollable`.
+#[gpui::test]
+fn the_panels_draw_their_bodies_in_a_scrollable(cx: &mut TestAppContext) {
+    let (dir, workbench, cx) = explorer("panels", cx);
+    let views = [
+        ("workbench.panel.markers.view.focus", "problems-tree"),
+        ("workbench.debug.action.toggleRepl", "repl-tree"),
+        ("workbench.view.testing", "testing-tree"),
+        ("notifications.showList", "notifications-center-list"),
+    ];
+    for (command, id) in views {
+        run(&workbench, command, cx);
+        let drawn = workbench.read_with(cx, |workbench, _| workbench.list_scrolls.handles.borrow().contains_key(id));
+        assert!(drawn, "{command} draws {id} in a scrollable");
+    }
+    std::fs::remove_dir_all(dir).unwrap();
+}

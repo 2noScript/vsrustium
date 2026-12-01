@@ -130,7 +130,7 @@ impl Workbench {
             }))
             .child(bounds_tracker(self.problems.table_view.bounds.clone()))
             .child(header)
-            .child(list.children(rows))
+            .child(self.scrollable("problems-tree", None, list.children(rows), cx).flex_1())
             .children(sashes)
             .when(self.problems.table_view.columns.dragged_sash().is_some(), |table| table.child(self.problems_column_sash_drag(cx)))
     }
