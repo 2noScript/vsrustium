@@ -18,7 +18,8 @@ mod brackets;
 mod bulk_edit_preview;
 mod clipboard;
 mod codicons;
-#[cfg(test)]
+// wu's gpui_platform `current_headless_renderer` is Metal only, None elsewhere.
+#[cfg(all(test, target_os = "macos"))]
 mod corner_lab;
 mod command_palette;
 mod commands;
