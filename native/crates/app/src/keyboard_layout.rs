@@ -97,6 +97,17 @@ mod tests {
         assert_eq!(mapping["Space"]["value"], " ");
     }
 
+    /// libtest runs tests on many threads: without the lock, the first TIS calls of the process aborted it with
+    /// no message (macOS 26 and 27) about 1 run in 5 with 2 threads and every run with 8.
+    #[cfg(target_os = "macos")]
+    #[test]
+    fn layout_reads_from_many_threads_at_once_do_not_abort() {
+        let threads: Vec<_> = (0..8).map(|_| std::thread::spawn(|| (current_layout_info(), current_raw_mapping()))).collect();
+        for thread in threads {
+            assert_eq!(thread.join().unwrap().1["Space"]["value"], " ");
+        }
+    }
+
     /// Without an X display native-keymap gives no layout and an empty map; Xvfb starts with the `evdev` rules and
     /// the `us` layout.
     #[cfg(target_os = "linux")]

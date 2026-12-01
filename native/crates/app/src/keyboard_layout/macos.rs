@@ -1,6 +1,7 @@
 //! native-keymap's keyboard_mac.mm: Carbon's current input source and UCKeyTranslate, and AppKit's current event.
 
 use std::ffi::c_void;
+use std::sync::Mutex;
 
 use objc2_foundation::{NSArray, NSString};
 use serde_json::{Map, Value};
@@ -41,9 +42,14 @@ unsafe extern "C" {
     fn CFRelease(object: *const c_void);
 }
 
+/// Concurrent first TIS calls of a process abort it with no message (macOS 26 and 27); tests read the layout on
+/// libtest's threads.
+static TIS: Mutex<()> = Mutex::new(());
+
 /// `getCurrentKeyboardLayout()`: `{ id, localizedName, lang }` of the current input source (IMacKeyboardLayoutInfo).
 pub fn current_layout_info() -> Value {
     let mut info = Map::new();
+    let _tis = TIS.lock().unwrap();
     // SAFETY: TIS calls on the copied input source, released once below; each property is null or the type it is cast to (TextInputSources.h).
     unsafe {
         let source = TISCopyCurrentKeyboardInputSource();
@@ -67,6 +73,7 @@ pub fn current_layout_info() -> Value {
 /// has no Unicode layout data.
 pub fn current_raw_mapping() -> Value {
     let mut mapping = Map::new();
+    let _tis = TIS.lock().unwrap();
     // SAFETY: as above; `layout` points into the layout data, which `source` keeps alive until its release below.
     unsafe {
         let mut source = TISCopyCurrentKeyboardInputSource();
