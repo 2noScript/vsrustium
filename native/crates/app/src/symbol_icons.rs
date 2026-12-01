@@ -1,7 +1,7 @@
 //! symbolIcons.ts and symbolIcons.css: the codicon and color of each `CompletionItemKind` and `SymbolKind`, and
 //! the registry defaults of the suggest widget's colors (suggestWidget.ts).
 
-use crate::theme::ColorValue::{self, Hex, Key, Transparent};
+use crate::theme::ColorValue::{self, Hex, IfDefinedThenElse, Key, Transparent};
 
 /// `CompletionItemKinds.toIcon`: the codicon's SVG of a completion kind and the color key its CSS class takes.
 pub fn completion_kind_icon(kind: u64) -> (&'static str, Option<&'static str>) {
@@ -170,6 +170,7 @@ pub(crate) fn color_default(key: &str) -> Option<[ColorValue; 4]> {
     const PURPLE: [ColorValue; 4] = [Hex("#B180D7"), Hex("#652D90"), Hex("#B180D7"), Hex("#652D90")];
     const BLUE: [ColorValue; 4] = [Hex("#75BEFF"), Hex("#007ACC"), Hex("#75BEFF"), Hex("#007ACC")];
     const SUGGEST_FOREGROUND: ColorValue = Key("editorSuggestWidget.foreground");
+    const FOCUS_HIGHLIGHT: ColorValue = IfDefinedThenElse("editorSuggestWidget.selectedBackground", &Key("list.focusHighlightForeground"), &Key("quickInputList.focusHighlightForeground"));
     let same = |value: ColorValue| Some([value, value, value, value]);
     match key {
         "symbolIcon.classForeground" | "symbolIcon.enumeratorForeground" | "symbolIcon.eventForeground" => Some(ORANGE),
@@ -191,7 +192,7 @@ pub(crate) fn color_default(key: &str) -> Option<[ColorValue; 4]> {
         "editorSuggestWidget.selectedBackground" => Some([Key("quickInputList.focusBackground"), Key("quickInputList.focusBackground"), Key("editorSuggestWidget.foreground"), Key("editorSuggestWidget.foreground")]),
         "editorSuggestWidget.focusOutline" => same(Key("contrastActiveBorder")),
         "editorSuggestWidget.highlightForeground" => same(Key("list.highlightForeground")),
-        "editorSuggestWidget.focusHighlightForeground" => Some([Key("list.focusHighlightForeground"), Key("list.focusHighlightForeground"), Key("editorSuggestWidget.selectedForeground"), Key("editorSuggestWidget.selectedForeground")]),
+        "editorSuggestWidget.focusHighlightForeground" => Some([FOCUS_HIGHLIGHT, FOCUS_HIGHLIGHT, Key("editorSuggestWidget.selectedForeground"), Key("editorSuggestWidget.selectedForeground")]),
         "editorSuggestWidgetStatus.foreground" => same(Transparent(&SUGGEST_FOREGROUND, 0.5)),
         "quickInputList.focusIconForeground" => same(Key("list.activeSelectionIconForeground")),
         // editorColors.ts, for snippetSession.css.

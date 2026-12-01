@@ -406,6 +406,7 @@ impl Theme {
                 };
                 Some(less_prominent(color, background, *factor, *transparency))
             }
+            ColorValue::IfDefinedThenElse(key, then, otherwise) => self.evaluate(if self.defines(key) { then } else { otherwise }),
         }
     }
 }
@@ -561,6 +562,8 @@ pub(crate) enum ColorValue {
     Opaque(&'static ColorValue, &'static ColorValue),
     /// The color, the background, the factor and the transparency.
     LessProminent(&'static ColorValue, &'static ColorValue, f32, f32),
+    /// `ifDefinedThenElse`: the first color when the theme defines the key, else the second.
+    IfDefinedThenElse(&'static str, &'static ColorValue, &'static ColorValue),
 }
 
 const MINIMAP_FIND_MATCH: ColorValue = ColorValue::Opacity(&ColorValue::Key("editorOverviewRuler.findMatchForeground"), 0.8);
@@ -1392,7 +1395,6 @@ fn quick_input_default(key: &str) -> (ColorValue, ColorValue, ColorValue) {
         "editorSuggestWidget.selectedForeground" => (Key("quickInputList.focusForeground"), Key("quickInputList.focusForeground"), Key("editorSuggestWidget.background")),
         "editorSuggestWidget.selectedBackground" => (Key("quickInputList.focusBackground"), Key("quickInputList.focusBackground"), Key("editorSuggestWidget.foreground")),
         "editorSuggestWidget.highlightForeground" => (Key("list.highlightForeground"), Key("list.highlightForeground"), Key("list.highlightForeground")),
-        "editorSuggestWidget.focusHighlightForeground" => (Key("list.focusHighlightForeground"), Key("list.focusHighlightForeground"), Key("editorSuggestWidget.selectedForeground")),
         "editorSuggestWidgetStatus.foreground" => (SUGGEST_STATUS_FOREGROUND, SUGGEST_STATUS_FOREGROUND, SUGGEST_STATUS_FOREGROUND),
         _ => (None, None, None),
     }
@@ -1511,7 +1513,6 @@ fn quick_input_default_hc_light(key: &str) -> ColorValue {
         "editorSuggestWidget.selectedForeground" => Key("editorSuggestWidget.background"),
         "editorSuggestWidget.selectedBackground" => Key("editorSuggestWidget.foreground"),
         "editorSuggestWidget.highlightForeground" => Key("list.highlightForeground"),
-        "editorSuggestWidget.focusHighlightForeground" => Key("editorSuggestWidget.selectedForeground"),
         "editorSuggestWidgetStatus.foreground" => SUGGEST_STATUS_FOREGROUND,
         "settings.focusedRowBorder" => Key("focusBorder"),
         "settings.checkboxBackground" => Key("checkbox.background"),
@@ -1903,6 +1904,15 @@ mod tests {
         assert_eq!(resolve(json!({})), ["#cececeff", "#cececeff"]);
         assert_eq!(resolve(json!({ "tab.border": "#ff0000" })), ["#ff0000ff", "#cececeff"]);
         assert_eq!(resolve(json!({ "tab.border": "#ff0000", "tab.divider": "#00ff00" })), ["#00ff00ff", "#00ff00ff"]);
+    }
+
+    /// suggestWidgetColors.test.ts "focused match highlights follow the source of the focused row background".
+    #[test]
+    fn focused_match_highlights_follow_the_source_of_the_focused_row_background() {
+        let mut theme = builtin_theme("Light Modern");
+        assert_eq!(theme.color("editorSuggestWidget.focusHighlightForeground").map(hex).as_deref(), Some("#ffffffff"));
+        theme.set_customizations(&json!({ "editorSuggestWidget.selectedBackground": "#00000025" }), &json!({}));
+        assert_eq!(theme.color("editorSuggestWidget.focusHighlightForeground").map(hex).as_deref(), Some("#0066bfff"));
     }
 
     /// modernTabColorCustomizations.ts `--modern-ui-editor-tab-custom-border`: `tab.border`, else
