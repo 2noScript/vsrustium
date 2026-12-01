@@ -206,6 +206,47 @@ fn the_minimap_marks_covered_and_missed_lines_until_the_setting_turns_off(cx: &m
     assert!(off.is_empty(), "the setting turns the marks off");
 }
 
+/// codeCoverageDecorations.ts: the editor title's `...` of a file with coverage holds Show Test Coverage Toolbar,
+/// unchecked by default, and Go to Next and Previous Uncovered Line, which move the cursor to the start of the
+/// nearest missed statement range after or before its line, wrapping around (`navigateToMissedLine`).
+#[gpui::test]
+fn the_editor_title_goes_to_the_next_and_previous_uncovered_line(cx: &mut TestAppContext) {
+    let (workbench, cx, _host) = workbench_with_tests("coverage-missed-lines", TESTS, cx);
+    workbench.update_in(cx, |workbench, window, cx| {
+        add_result(workbench);
+        let uri = workbench.editors.active().expect("the test file").document().uri();
+        let coverage = json!({ "id": "f1", "uri": uri, "statement": { "covered": 1, "total": 3 } });
+        drop(workbench.handle_testing_request(request("$appendCoverage", vec![json!("r1"), json!("t1"), coverage]), window, cx));
+        workbench.open_coverage("r1", 0, false, cx);
+        let range = |line: u32| json!({ "startLineNumber": line, "startColumn": 1, "endLineNumber": line, "endColumn": 10 });
+        let empty = json!({ "startLineNumber": 2, "startColumn": 3, "endLineNumber": 2, "endColumn": 3 });
+        let details = vec![json!({ "type": 1, "count": 0, "location": range(1) }), json!({ "type": 1, "count": 0, "location": empty }), json!({ "type": 0, "name": "f", "count": 0, "location": range(2) }), json!({ "type": 1, "count": 0, "location": range(3) })];
+        let file = workbench.selected_coverage().expect("open").2.file(&crate::testing_coverage::CoverageUri::from_value(&uri)).expect("the file").clone();
+        let details = details.iter().filter_map(crate::testing_coverage::CoverageDetail::from_value).collect();
+        workbench.testing.results[0].tasks[0].coverage.as_mut().expect("coverage").details.insert((file.uri, None), Some(details));
+        workbench.show_editor_title_menu(gpui::Bounds::default(), false, window, cx);
+    });
+    let titles = workbench.read_with(cx, |workbench, _| {
+        let menu = workbench.context_menu.as_ref().expect("the title menu");
+        let titles: Vec<_> = menu.levels[0].actions.iter().filter_map(|action| match action {
+            crate::menus::MenuAction::Command { title, checked, .. } => Some((title.clone(), *checked)),
+            _ => None,
+        }).collect();
+        titles
+    });
+    assert!(titles.ends_with(&[("Show Test Coverage Toolbar".into(), false), ("Go to Next Uncovered Line".into(), false), ("Go to Previous Uncovered Line".into(), false)]), "{titles:?}");
+    cx.simulate_keystrokes("escape");
+    let mut cursor_lines = Vec::new();
+    for command in ["testing.coverage.goToNextMissedLine", "testing.coverage.goToNextMissedLine", "testing.coverage.goToPreviousMissedLine", "testing.coverage.goToPreviousMissedLine"] {
+        let line = workbench.update_in(cx, |workbench, window, cx| {
+            drop(workbench.execute_command(command, Vec::new(), window, cx));
+            workbench.editors.active().expect("the test file").selections[0].head
+        });
+        cursor_lines.push((line.line, line.column));
+    }
+    assert_eq!(cursor_lines, vec![(2, 0), (0, 0), (2, 0), (0, 0)]);
+}
+
 /// testing.css `.hc-black .coverage-deco-gutter::before`: in high contrast a covered or missed line number is outlined
 /// 3px above and below and 5px on the left, without a fill.
 #[gpui::test]

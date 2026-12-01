@@ -650,6 +650,9 @@ const WORKBENCH_MENUS: &[Row] = &[
     (MenuId::EditorTitle, None, "workbench.action.toggleMaximizeEditorGroup", "Maximize Group", "8_group_operations", 5., Some("!editorPartMaximizedEditorGroup && editorPartMultipleEditorGroups"), None),
     (MenuId::EditorTitle, None, "workbench.action.toggleMaximizeEditorGroup", "Unmaximize Group", "8_group_operations", 5., Some("editorPartMaximizedEditorGroup"), None),
     (MenuId::EditorTitle, None, "workbench.action.configureEditor", "Configure Editors", "9_configure", 10., Some("!editorPartModal"), None),
+    // codeCoverageDecorations.ts: GoToNextMissedCoverageLine and GoToPreviousMissedCoverageLine.
+    (MenuId::EditorTitle, None, "testing.coverage.goToNextMissedLine", "Go to Next Uncovered Line", "coverage", 2., Some("testing.hasCoverageInFile"), Some("testing.hasCoverageInFile")),
+    (MenuId::EditorTitle, None, "testing.coverage.goToPreviousMissedLine", "Go to Previous Uncovered Line", "coverage", 3., Some("testing.hasCoverageInFile"), Some("testing.hasCoverageInFile")),
     // fileActions.contribution.ts and editor.contribution.ts: the empty editor group's context menu.
     (MenuId::EmptyEditorGroupContext, None, "workbench.action.files.newUntitledFile", "New Text File", "1_file", 10., None, None),
     (MenuId::EmptyEditorGroupContext, None, "workbench.action.quickOpen", "Open File...", "1_file", 20., None, None),
@@ -928,6 +931,9 @@ pub fn workbench_menus() -> Vec<MenuItem> {
         (MenuId::EditorTitle, "workbench.action.toggleKeepEditors", "Enable Preview Editors", "7_settings", 10., "config.workbench.editor.enablePreview", "!editorPartModal"),
         (MenuId::EditorTitle, "workbench.action.toggleEditorGroupLock", "Lock Group", "8_group_operations", 10., "activeEditorGroupLocked", "!isAuxiliaryWindow && !editorPartModal"),
         (MenuId::EmptyEditorGroupContext, "workbench.action.toggleEditorGroupLock", "Lock Group", "4_lock", 10., "activeEditorGroupLocked", "!isAuxiliaryWindow"),
+        // codeCoverageDecorations.ts ToggleCoverageToolbar.
+        (MenuId::EditorTitle, "testing.coverageToggleToolbar", "Show Test Coverage Toolbar", "coverage", 1., "testing.coverageToolbarEnabled", "testing.hasCoverageInFile"),
+        (MenuId::StickyScrollContext, "testing.coverageToggleToolbar", "Show Test Coverage Toolbar", "", 0., "testing.coverageToolbarEnabled", "testing.isTestCoverageOpen"),
     ];
     for (menu, id, title, group, order, toggled, when) in toggles {
         let entry = Entry::Command { id: id.into(), precondition: None, toggled: Toggled::when(Some(Expr::has(toggled))), alt: None };

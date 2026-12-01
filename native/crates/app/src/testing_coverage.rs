@@ -486,8 +486,14 @@ pub struct DetailRange {
 }
 
 impl DetailRange {
-    pub fn kind(&self) -> DetailType {
-        if self.branch.is_some() { DetailType::Branch } else { DetailType::Statement }
+    /// codeCoverageDecorations.ts `apply`'s `CLASS_HIT` or `CLASS_MISS`: a branch's count, else a statement's. A
+    /// declaration's range has no decoration.
+    pub fn hit(&self, details: &[CoverageDetail]) -> Option<bool> {
+        let detail = &details[self.detail];
+        match self.branch {
+            Some(branch) => Some(detail.branches[branch].count.is_hit()),
+            None => (detail.kind == DetailType::Statement).then(|| detail.count.is_hit()),
+        }
     }
 }
 

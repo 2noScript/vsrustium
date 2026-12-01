@@ -102,6 +102,18 @@ impl Workbench {
             cx.notify();
             Outcome::done()
         });
+        self.commands.register("testing.coverageToggleToolbar", |workbench, _, _, cx| {
+            let enabled = workbench.setting("testing.coverageToolbarEnabled") != false;
+            workbench.update_setting("testing.coverageToolbarEnabled", json!(!enabled));
+            cx.notify();
+            Outcome::done()
+        });
+        for (id, next) in [("testing.coverage.goToNextMissedLine", true), ("testing.coverage.goToPreviousMissedLine", false)] {
+            self.commands.register(id, move |workbench, _, _, cx| {
+                workbench.go_to_missed_line(next, cx);
+                Outcome::done()
+            });
+        }
         self.commands.register("testing.coverageViewCollapseAll", |workbench, _, _, cx| {
             let expanded: Vec<String> = workbench.coverage_rows().into_iter().filter(|row| row.collapsible && !row.collapsed).map(|row| row.id).collect();
             for id in expanded {
@@ -476,12 +488,7 @@ impl Workbench {
         let Some(file) = self.file_coverage(uri) else { return lines };
         let Some(details) = self.coverage_details(&file, cx) else { return lines };
         for range in detail_ranges(details) {
-            let detail = &details[range.detail];
-            let hit = match (range.kind(), range.branch) {
-                (DetailType::Branch, Some(branch)) => detail.branches[branch].count.is_hit(),
-                (DetailType::Statement, _) => detail.count.is_hit(),
-                _ => continue,
-            };
+            let Some(hit) = range.hit(details) else { continue };
             // A report's lines are the extension's: the model's line range bounds them (`validateRange`).
             let start = (range.range.start.line as usize).max(1);
             let end = (range.range.end.line as usize).min(line_count);
@@ -503,6 +510,34 @@ impl Workbench {
         let mut lines: Vec<_> = self.coverage_lines(uri, line_count, cx).into_iter().map(|(line, marks)| (line, line, if marks.miss { miss } else { hit })).collect();
         lines.sort_by_key(|(line, ..)| *line);
         lines
+    }
+
+    /// `navigateToMissedLine`: the cursor to the first column of the nearest missed range's start line after (`next`)
+    /// or before the cursor's line, else the first or last one, revealed in the center. Empty ranges do not count.
+    fn go_to_missed_line(&mut self, next: bool, cx: &mut Context<Self>) {
+        let Some(editor) = self.editors.active() else { return };
+        let (current, line_count) = (editor.selections[0].head.line, editor.document().lines.len());
+        let Some(file) = self.file_coverage(&editor.document().uri()) else { return };
+        let Some(details) = self.cached_coverage_details(&file) else { return };
+        let mut missed = Vec::new();
+        for range in detail_ranges(details) {
+            if range.hit(details) == Some(false) && !range.range.is_empty() {
+                missed.push((range.range.start.line as usize).clamp(1, line_count) - 1);
+            }
+        }
+        let target = match next {
+            true => missed.iter().filter(|line| **line > current).min().or(missed.iter().min()),
+            false => missed.iter().filter(|line| **line < current).max().or(missed.iter().max()),
+        };
+        let Some(&line) = target else { return };
+        let position = crate::editor::Position::new(line, 0);
+        let viewport = self.editors.viewport;
+        let editor = self.editors.active_mut().expect("checked above");
+        editor.set_selections(vec![crate::editor::Selection { anchor: position, head: position }]);
+        editor.reveal_range(position, position, crate::editor::VerticalReveal::Center, viewport);
+        self.host.send_selection(editor, "api");
+        self.editor_scrolled(cx);
+        cx.notify();
     }
 
     /// The opened coverage's details of a file for the test filter, loaded on first ask.
