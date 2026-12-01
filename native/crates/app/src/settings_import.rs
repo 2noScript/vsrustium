@@ -49,6 +49,8 @@ pub struct Import {
     pub extensions: Vec<String>,
     /// The ones of `extensions` disabled there.
     pub disabled_extensions: Vec<String>,
+    /// The global storage entries a profile export carries as its UI state (view locations, pinned and hidden views).
+    pub ui_state: Map<String, Value>,
 }
 
 /// Setting prefixes of removed features.
@@ -128,7 +130,27 @@ pub fn read(source: &Source) -> Import {
         let ids: Vec<String> = disabled.iter().filter_map(|identifier| identifier["id"].as_str().map(str::to_lowercase)).collect();
         import.disabled_extensions = import.extensions.iter().filter(|id| ids.contains(id)).cloned().collect();
     }
+    import.ui_state = ui_state(&source.user_dir.join("globalStorage/state.vscdb"));
     import
+}
+
+/// The layout part of globalStateResource.ts `getGlobalState` (the keys stored with `StorageTarget.USER`): view
+/// locations, pinned and hidden views. Its other keys, such as `extensions.trustedPublishers` or a sign-in's account
+/// access, would skip the trust and sign-in this import leaves to the user.
+fn ui_state(database: &Path) -> Map<String, Value> {
+    const LAYOUT_KEYS: [&str; 6] = ["views.customizations", "workbench.activity.pinnedViewlets2", "workbench.auxiliarybar.pinnedPanels", "workbench.panel.pinnedPanels", "workbench.panel.alignment", "workbench.statusbar.hidden"];
+    let targets = storage::read_item(database, "__$__targetStorageMarker").and_then(|targets| serde_json::from_str::<Map<String, Value>>(&targets).ok());
+    let mut state = Map::new();
+    for (key, target) in targets.unwrap_or_default() {
+        let layout = LAYOUT_KEYS.contains(&key.as_str()) || key.ends_with(".hidden");
+        if target != 0 || !layout || is_removed_setting(&key) {
+            continue;
+        }
+        if let Some(value) = storage::read_item(database, &key) {
+            state.insert(key, Value::String(value));
+        }
+    }
+    state
 }
 
 /// The ids of `extensions.json`, else of the folder names (`<publisher>.<name>-<version>`).

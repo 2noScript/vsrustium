@@ -117,18 +117,22 @@ pub fn apply_template(template: &Value, profile: &Profile, registry: &Registry, 
         }
     }
     if let Some(content) = resource("globalState") {
-        let storage = content["storage"].as_object().cloned().unwrap_or_default();
-        let mut targets: Map<String, Value> = global_state.get(TARGET_KEY).and_then(|targets| serde_json::from_str(targets).ok()).unwrap_or_default();
-        for (key, value) in &storage {
-            global_state.set(key, value.as_str().map_or_else(|| value.to_string(), str::to_owned));
-            targets.insert(key.clone(), json!(0));
-        }
-        if !storage.is_empty() {
-            global_state.set(TARGET_KEY, Value::Object(targets).to_string());
-        }
+        store_user_state(global_state, &content["storage"].as_object().cloned().unwrap_or_default());
     }
     let extensions = template["extensions"].as_str().map(|content| serde_json::from_str::<Vec<Value>>(content).unwrap_or_default());
     Ok(extensions.unwrap_or_default())
+}
+
+/// `GlobalStateResource.writeGlobalState`: each entry stored for the user (`StorageTarget.USER`).
+pub fn store_user_state(global_state: &mut Storage, storage: &Map<String, Value>) {
+    let mut targets: Map<String, Value> = global_state.get(TARGET_KEY).and_then(|targets| serde_json::from_str(targets).ok()).unwrap_or_default();
+    for (key, value) in storage {
+        global_state.set(key, value.as_str().map_or_else(|| value.to_string(), str::to_owned));
+        targets.insert(key.clone(), json!(0));
+    }
+    if !storage.is_empty() {
+        global_state.set(TARGET_KEY, Value::Object(targets).to_string());
+    }
 }
 
 /// `SettingsResource.getIgnoredSettings`: machine scoped settings stay with the machine.

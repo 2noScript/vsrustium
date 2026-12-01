@@ -72,6 +72,7 @@ impl Workbench {
             ("Keyboard Shortcuts", import.keybindings.len()),
             ("Snippets", import.snippets.len()),
             ("Extensions", import.extensions.len()),
+            ("UI State", import.ui_state.len()),
         ];
         let mut input = QuickInput::new(0, Kind::QuickPick);
         input.title = Some(format!("Import from {}", source.name));
@@ -99,6 +100,7 @@ impl Workbench {
                 keybindings_text: import.keybindings_text,
                 extensions: if chosen.contains(&3) { import.extensions } else { Vec::new() },
                 disabled_extensions: if chosen.contains(&3) { import.disabled_extensions } else { Vec::new() },
+                ui_state: if chosen.contains(&4) { import.ui_state } else { Default::default() },
             };
             let _ = workbench.update_in(cx, |workbench, window, cx| workbench.write_settings_import(&source, import, window, cx));
         })
@@ -116,6 +118,7 @@ impl Workbench {
             Err(error) => return self.notify_error(error),
         };
         self.reload_changed_settings_files(cx);
+        crate::profile_template::store_user_state(&mut self.profile_storage.lock().unwrap(), &import.ui_state);
         let installed: Vec<String> = self.extensions.iter().map(|extension| extension.id.to_lowercase()).collect();
         let missing: Vec<String> = import.extensions.into_iter().filter(|id| !installed.contains(id)).collect();
         // extensionsResource.ts: an extension disabled there is disabled here before it is installed and started.
@@ -128,10 +131,11 @@ impl Workbench {
             }
         }
         let message = format!(
-            "Imported from {name}: {} settings, {} keyboard shortcuts, {} snippet files; installing {} extensions from Open VSX, else from {name}'s extensions folder.",
+            "Imported from {name}: {} settings, {} keyboard shortcuts, {} snippet files, {} UI state entries; installing {} extensions from Open VSX, else from {name}'s extensions folder.",
             written.settings,
             written.keybindings,
             written.snippets,
+            import.ui_state.len(),
             missing.len()
         );
         drop(self.prompt_notification(Severity::Info, message, &[]));
@@ -182,7 +186,9 @@ pub(super) mod tests {
     use crate::host_sync::HostSync;
     use crate::languages::Languages;
 
-    /// Enter on the contents pick imports every part, as they all start checked.
+    /// Enter on the contents pick imports every part, as they all start checked. The UI state is what a VS Code profile
+    /// export carries (globalStateResource.ts: the `StorageTarget.USER` keys), so Source Control moved to the secondary
+    /// side bar comes along, and neither the side bar's size, a machine key, nor the trusted publishers do.
     #[gpui::test]
     fn accepting_the_contents_pick_imports_every_part(cx: &mut TestAppContext) {
         let app_root = Path::new(env!("VSCODE_SRC")).to_path_buf();
@@ -194,6 +200,13 @@ pub(super) mod tests {
         std::fs::create_dir_all(&source.user_dir).unwrap();
         std::fs::write(source.user_dir.join("settings.json"), r#"{ "editor.fontSize": 17 }"#).unwrap();
         std::fs::write(source.user_dir.join("keybindings.json"), r#"[{ "key": "cmd+alt+7", "command": "workbench.action.files.save" }]"#).unwrap();
+        std::fs::create_dir_all(source.user_dir.join("globalStorage")).unwrap();
+        let mut state = storage::Storage::open(&source.user_dir.join("globalStorage/state.vscdb"));
+        state.set("views.customizations", r#"{"viewContainerLocations":{"workbench.view.scm":2},"viewLocations":{},"viewContainerBadgeEnablementStates":{}}"#.into());
+        state.set("workbench.sideBar.size", "300".into());
+        state.set("extensions.trustedPublishers", r#"{"ms-azuretools":{}}"#.into());
+        state.set("__$__targetStorageMarker", r#"{"views.customizations":0,"workbench.sideBar.size":1,"extensions.trustedPublishers":0}"#.into());
+        drop(state);
         let user = dir.join("data/User");
         std::fs::create_dir_all(&user).unwrap();
         let settings = std::sync::Arc::new(std::sync::Mutex::new(config::service::Settings::load(config::registry::Registry::with_extensions(&[]), user.clone(), None)));
@@ -212,6 +225,11 @@ pub(super) mod tests {
         let keybindings = workbench.read_with(cx, |workbench, _| workbench.user_data_profiles.state.as_ref().unwrap().current.keybindings_resource.clone());
         assert!(std::fs::read_to_string(user.join("settings.json")).unwrap().contains(r#""editor.fontSize": 17"#));
         assert!(std::fs::read_to_string(keybindings).unwrap().contains("cmd+alt+7"));
+        workbench.read_with(cx, |workbench, _| {
+            assert_eq!(workbench.container_location("workbench.view.scm"), super::super::layout::Part::AuxiliaryBar);
+            let storage = workbench.profile_storage.lock().unwrap();
+            assert_eq!((storage.get("workbench.sideBar.size"), storage.get("extensions.trustedPublishers")), (None, None));
+        });
         std::fs::remove_dir_all(dir).unwrap();
     }
 
