@@ -116,6 +116,7 @@ mod syntax;
 mod tasks;
 mod terminal;
 mod testing;
+mod testing_coverage;
 mod tf_idf;
 mod theme;
 mod timeline;

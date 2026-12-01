@@ -1,6 +1,7 @@
 // Each `test('name', ...)` line of a *.test.js file is one test; a test whose line says `fail` fails, with a
 // diffable message when the line also has `expected "..." actual "..."` (JSON strings), a markdown one when it has
 // `markdown "..."`, and a call stack when it has `stack`: a frame at the test's line and one without a source.
+// The Coverage profile reports each run file's test lines as statements, covered unless the line says `fail`.
 const vscode = require('vscode');
 
 exports.activate = async function (context) {
@@ -42,7 +43,8 @@ exports.activate = async function (context) {
 			}
 		});
 	};
-	const runHandler = debug => async (request, token) => {
+	const statements = new Map();
+	const runHandler = (debug, coverage) => async (request, token) => {
 		const run = controller.createTestRun(request);
 		const queue = [];
 		const collect = item => item.children.size ? item.children.forEach(collect) : queue.push(item);
@@ -62,8 +64,23 @@ exports.activate = async function (context) {
 		if (debug) {
 			run.appendOutput('debug profile\r\n');
 		}
+		if (coverage) {
+			for (const uri of new Map(queue.map(test => [test.uri.toString(), test.uri])).values()) {
+				const lines = (await vscode.workspace.fs.readFile(uri)).toString().split('\n');
+				const covered = [];
+				lines.forEach((line, index) => {
+					if (/test\('/.test(line)) {
+						covered.push(new vscode.StatementCoverage(line.includes('fail') ? 0 : 1, new vscode.Range(index, 0, index, line.length)));
+					}
+				});
+				statements.set(uri.toString(), covered);
+				run.addCoverage(new vscode.FileCoverage(uri, new vscode.TestCoverageCount(covered.filter(statement => statement.executed).length, covered.length)));
+			}
+		}
 		run.end();
 	};
-	controller.createRunProfile('Run', vscode.TestRunProfileKind.Run, runHandler(false), true);
-	controller.createRunProfile('Debug', vscode.TestRunProfileKind.Debug, runHandler(true), true);
+	controller.createRunProfile('Run', vscode.TestRunProfileKind.Run, runHandler(false, false), true);
+	controller.createRunProfile('Debug', vscode.TestRunProfileKind.Debug, runHandler(true, false), true);
+	const coverage = controller.createRunProfile('Coverage', vscode.TestRunProfileKind.Coverage, runHandler(false, true), true);
+	coverage.loadDetailedCoverage = async (_run, file) => statements.get(file.uri.toString()) ?? [];
 };

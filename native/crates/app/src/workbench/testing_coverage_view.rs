@@ -1,0 +1,488 @@
+//! Test coverage in the workbench: testCoverageService.ts (the opened coverage and its test filter),
+//! testCoverageView.ts with testCoverageBars.ts (the Test Coverage view), the gutter of codeCoverageDecorations.ts and
+//! mainThreadTesting.ts `$appendCoverage`.
+
+use std::collections::{HashMap, HashSet};
+
+use gpui::{ClickEvent, Context, Div, InteractiveElement, IntoElement, ParentElement, Rgba, StatefulInteractiveElement, Styled, Window, div, prelude::FluentBuilder, px};
+use serde_json::{Value, json};
+
+use super::Workbench;
+use crate::commands::Outcome;
+use crate::main_thread_quick_open::Owner;
+use crate::quick_input::{Entry, Item, Kind, QuickInput};
+use crate::testing::{RunTask, TestResult, parent_id};
+use crate::testing_coverage::{CoverageNode, CoverageUri, DetailType, FileCoverage, SerializedFileCoverage, TestCoverage, coverage_color, detail_ranges, display_percent, displayed_stat};
+
+#[cfg(test)]
+mod tests;
+
+/// constants.ts `Testing.CoverageViewId`.
+pub(super) const TEST_COVERAGE_VIEW: &str = "workbench.view.testCoverage";
+const ROW_HEIGHT: f32 = 22.;
+
+/// `ITestCoverageService` with the Test Coverage view's tree state.
+#[derive(Default)]
+pub struct CoverageService {
+    /// `selected`: the opened coverage's result id and `fromTaskId`.
+    pub selected: Option<(String, String)>,
+    /// `filterToTest`.
+    pub filter_to_test: Option<String>,
+    /// The view's `CoverageSortOrder`, stored as `testing.coverageSortOrder`.
+    pub sort_order: SortOrder,
+    /// The view's rows flipped from their default collapse state, and its selected row, by URI.
+    pub toggled: HashSet<String>,
+    pub selected_row: Option<String>,
+}
+
+/// testCoverageView.ts `CoverageSortOrder`.
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
+pub enum SortOrder {
+    Coverage,
+    #[default]
+    Location,
+    Name,
+}
+
+/// A drawn row of the Test Coverage view: `CurrentlyFilteredTo`, or a file or folder node, folders with one folder
+/// child compressed into one row as `WorkbenchCompressibleObjectTree` does.
+#[derive(Clone, Debug, PartialEq)]
+pub struct CoverageRow {
+    pub label: String,
+    pub file: Option<FileCoverage>,
+    pub depth: usize,
+    pub folder: bool,
+    pub collapsed: bool,
+}
+
+/// codeCoverageDecorations.ts `CLASS_HIT` and `CLASS_MISS` of a line's `lineNumberClassName`s.
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
+pub struct LineCoverage {
+    pub hit: bool,
+    pub miss: bool,
+}
+
+impl Workbench {
+    pub(super) fn register_testing_coverage_commands(&mut self) {
+        self.commands.register("testing.coverage.close", |workbench, _, _, cx| {
+            workbench.testing.coverage.selected = None;
+            cx.notify();
+            Outcome::done()
+        });
+        self.commands.register("testing.openCoverage", |workbench, _, _, cx| {
+            let task = workbench.testing.results.first().and_then(|result| result.tasks.iter().position(|task| task.coverage.is_some()).map(|task| (result.id.clone(), task)));
+            match task {
+                Some((result, task)) => workbench.open_coverage(&result, task, true, cx),
+                None => drop(workbench.notify(crate::notifications::Notification::new(crate::notifications::Severity::Info, "No coverage information available on the last test run."))),
+            }
+            cx.notify();
+            Outcome::done()
+        });
+        self.commands.register("testing.coverageFilterToTest", |workbench, _, window, cx| {
+            workbench.pick_coverage_test(window, cx);
+            Outcome::done()
+        });
+        self.commands.register("testing.coverageViewChangeSorting", |workbench, _, window, cx| {
+            workbench.pick_coverage_sort_order(window, cx);
+            Outcome::done()
+        });
+        self.commands.register("testing.coverageViewCollapseAll", |workbench, _, _, cx| {
+            let folders: Vec<String> = workbench.coverage_rows().into_iter().filter(|row| row.folder && !row.collapsed).filter_map(|row| row.file.map(|file| file.uri.to_uri_string())).collect();
+            for id in folders {
+                workbench.toggle_coverage_row(&id);
+            }
+            cx.notify();
+            Outcome::done()
+        });
+    }
+
+    /// mainThreadTesting.ts `$appendCoverage`: the task's coverage, made by its first report.
+    pub(super) fn append_coverage(&mut self, run: &str, task_id: &str, coverage: &Value, cx: &mut Context<Self>) {
+        let Some(file) = SerializedFileCoverage::from_value(coverage) else { return };
+        let Some(result) = self.testing.result_mut(run) else { return };
+        let completed = result.completed_at.is_some();
+        let Some(task) = result.tasks.iter_mut().find(|task| task.id == task_id) else { return };
+        let first = task.coverage.is_none();
+        task.coverage.get_or_insert_with(TestCoverage::default).append(&file);
+        // The `$runControllerTests` reply can complete the run before this queued report reaches the workbench.
+        if completed && first && self.testing.coverage.selected.is_none() {
+            self.coverage_result_completed(run, cx);
+        }
+    }
+
+    /// `selected`, gone with its result (testCoverageService.ts closes it on `removed`).
+    pub(super) fn selected_coverage(&self) -> Option<(&TestResult, &RunTask, &TestCoverage)> {
+        let (result_id, task_id) = self.testing.coverage.selected.as_ref()?;
+        let result = self.testing.results.iter().find(|result| &result.id == result_id)?;
+        let task = result.tasks.iter().find(|task| &task.id == task_id)?;
+        Some((result, task, task.coverage.as_ref()?))
+    }
+
+    /// `openCoverage`: the task's coverage unfiltered, and the Test Coverage view with `focus`.
+    pub(super) fn open_coverage(&mut self, result: &str, task: usize, focus: bool, cx: &mut Context<Self>) {
+        let Some(result) = self.testing.results.iter().find(|candidate| candidate.id == result) else { return };
+        if result.tasks[task].coverage.is_none() {
+            return;
+        }
+        self.testing.coverage.selected = Some((result.id.clone(), result.tasks[task].id.clone()));
+        self.testing.coverage.filter_to_test = None;
+        if focus {
+            self.show_view_container(super::view_locations::TESTING_CONTAINER, cx);
+        }
+    }
+
+    /// `onResultsChanged` with `completed`: the first task with coverage opens without focus, else coverage closes.
+    pub(super) fn coverage_result_completed(&mut self, run: &str, cx: &mut Context<Self>) {
+        let task = self.testing.results.iter().find(|result| result.id == run).and_then(|result| result.tasks.iter().position(|task| task.coverage.is_some()));
+        match task {
+            Some(task) => self.open_coverage(run, task, false, cx),
+            None => self.testing.coverage.selected = None,
+        }
+    }
+
+    /// The service's and codeCoverageDecorations.ts's testingContextKeys.ts keys.
+    pub(super) fn testing_coverage_context(&self, context: &mut HashMap<String, Value>) {
+        let selected = self.selected_coverage();
+        let file = self.editors.active().and_then(|editor| self.file_coverage(&editor.document().uri()));
+        let per_test = match &file {
+            Some(file) => !file.per_test.is_empty(),
+            None => selected.is_some_and(|(_, _, coverage)| !coverage.all_per_test_ids().is_empty()),
+        };
+        for (key, value) in [
+            ("testing.isTestCoverageOpen", selected.is_some()),
+            ("testing.hasPerTestCoverage", per_test),
+            ("testing.isCoverageFilteredToTest", self.testing.coverage.filter_to_test.is_some()),
+            ("testing.hasCoverageInFile", file.is_some()),
+            ("testing.inlineCoverageEnabled", false),
+            ("testing.coverageToolbarEnabled", self.setting("testing.coverageToolbarEnabled") != false),
+        ] {
+            context.insert(key.to_owned(), json!(value));
+        }
+    }
+
+    /// `report.getUri` of the opened coverage for an editor's document URI.
+    fn file_coverage(&self, uri: &Value) -> Option<FileCoverage> {
+        let (_, _, coverage) = self.selected_coverage()?;
+        coverage.file(&CoverageUri::from_value(uri)).cloned()
+    }
+
+    /// `TestCoverageChangePerTestFilterAction`: "Entire run", then each test with per-test data.
+    fn pick_coverage_test(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let Some((result, _, coverage)) = self.selected_coverage() else { return };
+        let tests = coverage.all_per_test_ids();
+        let common_prefix = common_prefix_length(&tests);
+        let mut entries = vec![Entry::Item(Item { handle: 0, label: "Entire run".into(), ..Item::default() }), Entry::Separator(None)];
+        for (index, test) in tests.iter().enumerate() {
+            let (label, description) = label_for_item(result, test, common_prefix);
+            entries.push(Entry::Item(Item { handle: index as i64 + 1, label, description, ..Item::default() }));
+        }
+        let previous = self.testing.coverage.filter_to_test.as_ref().and_then(|test| tests.iter().position(|id| id == test)).map(|index| index as i64 + 1);
+        let (sender, receiver) = futures::channel::oneshot::channel();
+        let mut input = QuickInput::new(0, Kind::QuickPick);
+        input.placeholder = Some("Pick a test to show coverage for".into());
+        input.set_items(entries);
+        input.set_active_items(&previous.into_iter().collect::<Vec<_>>());
+        let id = self.quick_inputs.add(input, Owner::Debug(Some(sender)));
+        self.show_quick_input(id, window, cx);
+        self.flush_quick_input_events(window, cx);
+        cx.spawn(async move |this, cx| {
+            let Some(handle) = receiver.await.ok().flatten().and_then(|handle| handle.parse::<usize>().ok()) else { return };
+            let _ = this.update(cx, |workbench, cx| {
+                workbench.testing.coverage.filter_to_test = handle.checked_sub(1).map(|index| tests[index].clone());
+                cx.notify();
+            });
+        })
+        .detach();
+    }
+
+    /// `TestCoverageChangeSortingAction`.
+    fn pick_coverage_sort_order(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let orders = [
+            (SortOrder::Location, "Sort by Location", "Files are sorted alphabetically, declarations are sorted by position"),
+            (SortOrder::Coverage, "Sort by Coverage", "Files and declarations are sorted by total coverage"),
+            (SortOrder::Name, "Sort by Name", "Files and declarations are sorted alphabetically"),
+        ];
+        let entries = orders.iter().enumerate().map(|(handle, (_, label, description))| Entry::Item(Item { handle: handle as i64, label: (*label).into(), description: Some((*description).into()), ..Item::default() })).collect();
+        let (sender, receiver) = futures::channel::oneshot::channel();
+        let mut input = QuickInput::new(0, Kind::QuickPick);
+        input.placeholder = Some("Sort the Test Coverage view...".into());
+        input.set_items(entries);
+        let id = self.quick_inputs.add(input, Owner::Debug(Some(sender)));
+        self.show_quick_input(id, window, cx);
+        self.flush_quick_input_events(window, cx);
+        cx.spawn(async move |this, cx| {
+            let Some(handle) = receiver.await.ok().flatten().and_then(|handle| handle.parse::<usize>().ok()) else { return };
+            let _ = this.update(cx, |workbench, cx| {
+                workbench.testing.coverage.sort_order = orders[handle].0;
+                cx.notify();
+            });
+        })
+        .detach();
+    }
+
+    fn toggle_coverage_row(&mut self, id: &str) {
+        let toggled = &mut self.testing.coverage.toggled;
+        if !toggled.remove(id) {
+            toggled.insert(id.to_owned());
+        }
+    }
+
+    /// `TestCoverageTree.setInput`: `CurrentlyFilteredTo`, then from each top node the first file or node with
+    /// several children, folders expanded and files collapsed.
+    pub(super) fn coverage_rows(&self) -> Vec<CoverageRow> {
+        let Some((result, _, coverage)) = self.selected_coverage() else { return Vec::new() };
+        let filtered;
+        let mut tree = &coverage.tree;
+        let mut rows = Vec::new();
+        if let Some(test) = &self.testing.coverage.filter_to_test {
+            filtered = coverage.filter_tree_for_test(test);
+            tree = &filtered;
+            if let Some(item) = result.items.get(test) {
+                rows.push(CoverageRow { label: format!("Showing coverage for \"{}\"", item.label()), file: None, depth: 0, folder: false, collapsed: false });
+            }
+        }
+        let mut tops = Vec::new();
+        for mut node in tree.children.values() {
+            while node.value.as_ref().is_none_or(|value| value.kind != crate::testing_coverage::CoverageKind::File) && node.children.len() == 1 {
+                node = node.children.values().next().expect("one child");
+            }
+            tops.push(node);
+        }
+        for node in self.sorted_coverage_nodes(tops) {
+            self.push_coverage_rows(node, 0, &mut rows);
+        }
+        rows
+    }
+
+    fn push_coverage_rows(&self, mut node: &CoverageNode, depth: usize, rows: &mut Vec<CoverageRow>) {
+        let mut label = node_label(node);
+        // A folder whose only child is a folder draws with it on one row.
+        while node.children.len() == 1 && node.children.values().next().is_some_and(|child| !child.children.is_empty()) {
+            node = node.children.values().next().expect("one child");
+            label = format!("{label}/{}", node_label(node));
+        }
+        let file = node.value.clone().expect("coverage nodes carry their value");
+        let folder = !node.children.is_empty();
+        let collapsed = folder == self.testing.coverage.toggled.contains(&file.uri.to_uri_string());
+        rows.push(CoverageRow { label, file: Some(file), depth, folder, collapsed: folder && collapsed });
+        if folder && !collapsed {
+            for child in self.sorted_coverage_nodes(node.children.values().collect()) {
+                self.push_coverage_rows(child, depth + 1, rows);
+            }
+        }
+    }
+
+    /// testCoverageView.ts `Sorter` of file nodes.
+    fn sorted_coverage_nodes<'a>(&self, mut nodes: Vec<&'a CoverageNode>) -> Vec<&'a CoverageNode> {
+        let value = |node: &&'a CoverageNode| node.value.clone().expect("coverage nodes carry their value");
+        match self.testing.coverage.sort_order {
+            SortOrder::Location | SortOrder::Name => nodes.sort_by_key(|node| value(node).uri.to_uri_string().to_lowercase()),
+            SortOrder::Coverage => nodes.sort_by(|a, b| value(b).total_percent().total_cmp(&value(a).total_percent())),
+        }
+        nodes
+    }
+
+    /// The Test Coverage view, laid out with the testing container's panes while coverage is open.
+    pub(super) fn test_coverage_view_pane(&self, cx: &mut Context<Self>) -> super::view_panes::ViewPane {
+        let per_test = self.selected_coverage().is_some_and(|(_, _, coverage)| !coverage.all_per_test_ids().is_empty());
+        // The `navigation` group: Change Sort Order (1), Collapse All (2), Clear Coverage (10), then the per-test filter
+        // without an order.
+        let filter_icon = if self.testing.coverage.filter_to_test.is_some() { "filter-filled" } else { "filter" };
+        let actions = div()
+            .flex()
+            .child(self.search_action("sort-precedence", "testing.coverageViewChangeSorting", true, cx))
+            .child(self.search_action("collapse-all", "testing.coverageViewCollapseAll", true, cx))
+            .child(self.search_action("close", "testing.coverage.close", true, cx))
+            .when(per_test, |actions| actions.child(self.search_action(filter_icon, "testing.coverageFilterToTest", true, cx)));
+        let mut body = div().id("test-coverage-tree").flex_1().min_h_0().overflow_y_scroll().flex().flex_col();
+        for row in self.coverage_rows() {
+            body = body.child(self.coverage_row(row, cx));
+        }
+        super::view_panes::ViewPane { id: TEST_COVERAGE_VIEW, title: "Test Coverage".into(), description: None, actions: Some(actions.into_any_element()), draws_more: false, show_actions: false, body: body.into_any_element() }
+    }
+
+    /// `FileCoverageRenderer` (twistie, resource label, `ManagedTestCoverageBars`) or `CurrentlyFilteredToRenderer`.
+    fn coverage_row(&self, row: CoverageRow, cx: &mut Context<Self>) -> gpui::Stateful<Div> {
+        let foreground = self.foreground_or("icon.foreground");
+        let id = row.file.as_ref().map_or_else(|| "filtered-to".to_owned(), |file| file.uri.to_uri_string());
+        let selected = self.testing.coverage.selected_row.as_ref() == Some(&id);
+        let element = div()
+            .id(gpui::SharedString::from(format!("coverage-row:{id}")))
+            .h(px(ROW_HEIGHT))
+            .flex_none()
+            .mx(px(self.pane_row_inset()))
+            .rounded(px(4.))
+            .pl(px(self.tree_indent() * row.depth as f32 + 11.))
+            .flex()
+            .items_center()
+            .cursor_pointer();
+        let element = self.list_row_selection(element, selected, false, false);
+        let Some(file) = row.file else {
+            let label = div().flex_1().min_w_0().overflow_hidden().text_ellipsis().whitespace_nowrap().child(row.label);
+            return element.child(div().w(px(19.)).flex_none()).child(label).on_click(cx.listener(|workbench, _: &ClickEvent, window, cx| {
+                workbench.execute_command("testing.coverageFilterToTest", Vec::new(), window, cx);
+            }));
+        };
+        let twistie_id = id.clone();
+        let twistie = div().id(gpui::SharedString::from(format!("coverage-twistie:{id}"))).w(px(19.)).h_full().flex().items_center().flex_none();
+        let twistie = match row.folder {
+            true => twistie.child(self.icon(if row.collapsed { "chevron-right" } else { "chevron-down" }, 16., 16., foreground)).on_click(cx.listener(move |workbench, _: &ClickEvent, _, cx| {
+                cx.stop_propagation();
+                workbench.toggle_coverage_row(&twistie_id);
+                cx.notify();
+            })),
+            false => twistie,
+        };
+        // testCoverageView.ts never sets `show-file-icons` on its tree, so the resource label draws no file icon.
+        let label = div().flex_1().min_w_0().overflow_hidden().text_ellipsis().whitespace_nowrap().child(row.label);
+        let bars = (file.kind != crate::testing_coverage::CoverageKind::Bypassed).then(|| self.coverage_bars(&file));
+        let open = (!row.folder).then(|| file.uri.clone());
+        element.child(twistie).child(label).children(bars).on_click(cx.listener(move |workbench, _: &ClickEvent, window, cx| {
+            workbench.testing.coverage.selected_row = Some(id.clone());
+            if let Some(uri) = &open {
+                let uri = json!({ "scheme": uri.scheme, "authority": uri.authority, "path": uri.path });
+                if let Err(error) = workbench.try_show_text_document(&uri, &Value::Null, window, cx) {
+                    workbench.notify_error(error["message"].as_str().unwrap_or("Unable to open the editor").to_owned());
+                }
+            }
+            cx.notify();
+        }))
+    }
+
+    /// testCoverageBars.ts `ManagedTestCoverageBars` without `compact`: the displayed percent at precision 2, then the
+    /// statement, function and branch bars (testing.css `.test-coverage-bars`).
+    fn coverage_bars(&self, file: &FileCoverage) -> Div {
+        let thresholds = self.setting("testing.coverageBarThresholds");
+        let method = self.setting("testing.displayedCoveragePercent");
+        let overall = display_percent(displayed_stat(file, method.as_str().unwrap_or("totalCoverage")), 2);
+        let mut bars = div().flex().flex_none().items_center().gap(px(4.)).text_size(px(11.)).mr(px(12.)).child(overall);
+        for count in [Some(file.statement), file.declaration, file.branch].into_iter().flatten() {
+            bars = bars.child(self.coverage_bar(count.percent(), count.total == 0, &thresholds));
+        }
+        bars
+    }
+
+    /// `renderBar`: 16px wide, filled to the floored percent, in the threshold's chart color or half the foreground
+    /// at a zero total.
+    fn coverage_bar(&self, percent: f64, zero: bool, thresholds: &Value) -> Div {
+        let color: Rgba = match zero {
+            true => Rgba { a: 0.5, ..self.color("foreground") },
+            false => self.color(coverage_color(percent, thresholds)),
+        };
+        let fill = Rgba { a: color.a * 0.7, ..color };
+        div().relative().w(px(16.)).h(px(8.)).border_1().border_color(color).rounded(px(2.)).overflow_hidden().child(div().absolute().left_0().top_0().bottom_0().w(px((percent * 16.).floor() as f32)).bg(fill))
+    }
+
+    /// codeCoverageDecorations.ts `apply` for the gutter: each line's `coverage-deco-hit` and `coverage-deco-miss`
+    /// from the statements and branches of the file's details, loaded once per file and test filter.
+    pub(super) fn coverage_lines(&self, uri: &Value, line_count: usize, cx: &mut Context<Self>) -> HashMap<usize, LineCoverage> {
+        let mut lines = HashMap::new();
+        let Some(file) = self.file_coverage(uri) else { return lines };
+        let (_, _, coverage) = self.selected_coverage().expect("file_coverage found it");
+        let key = (file.uri.clone(), self.testing.coverage.filter_to_test.clone());
+        let Some(details) = coverage.details.get(&key) else {
+            let (selected, file_id) = (self.testing.coverage.selected.clone().expect("open"), file.id.clone());
+            cx.spawn(async move |this, cx| this.update(cx, |workbench, cx| workbench.load_coverage_details(selected, key, file_id, cx))).detach();
+            return lines;
+        };
+        let Some(details) = details else { return lines };
+        for range in detail_ranges(details) {
+            let detail = &details[range.detail];
+            let hit = match (range.kind(), range.branch) {
+                (DetailType::Branch, Some(branch)) => detail.branches[branch].count.is_hit(),
+                (DetailType::Statement, _) => detail.count.is_hit(),
+                _ => continue,
+            };
+            // A report's lines are the extension's: the model's line range bounds them (`validateRange`).
+            let start = (range.range.start.line as usize).max(1);
+            let end = (range.range.end.line as usize).min(line_count);
+            for line in start..=end {
+                let marks: &mut LineCoverage = lines.entry(line - 1).or_default();
+                if hit { marks.hit = true } else { marks.miss = true }
+            }
+        }
+        lines
+    }
+
+    /// `FileCoverage.details` / `detailsForTest`: `$getCoverageDetails` of the file's id, cached on the coverage
+    /// with `None` while it loads.
+    fn load_coverage_details(&mut self, selected: (String, String), key: crate::testing_coverage::DetailsKey, file_id: String, cx: &mut Context<Self>) {
+        let Some(coverage) = self.coverage_of_mut(&selected) else { return };
+        if coverage.details.contains_key(&key) {
+            return;
+        }
+        coverage.details.insert(key.clone(), None);
+        let reply = self.host.call_cancellable("ExtHostTesting", "$getCoverageDetails", vec![json!(file_id), json!(key.1)]);
+        cx.spawn(async move |this, cx| {
+            let details = match reply.await {
+                Ok(Ok(Value::Array(details))) => details.iter().filter_map(crate::testing_coverage::CoverageDetail::from_value).collect(),
+                _ => Vec::new(),
+            };
+            let _ = this.update(cx, |workbench, cx| {
+                if let Some(coverage) = workbench.coverage_of_mut(&selected) {
+                    coverage.details.insert(key, Some(details));
+                }
+                cx.notify();
+            });
+        })
+        .detach();
+    }
+
+    fn coverage_of_mut(&mut self, (result, task): &(String, String)) -> Option<&mut TestCoverage> {
+        let result = self.testing.result_mut(result)?;
+        result.tasks.iter_mut().find(|candidate| &candidate.id == task)?.coverage.as_mut()
+    }
+
+    /// The `coverage-deco-gutter` background of a line number: covered, uncovered, or both striped (testing.css).
+    pub(super) fn coverage_gutter(&self, line: LineCoverage) -> Option<Div> {
+        let (hit, miss) = (self.color("testing.coveredGutterBackground"), self.color("testing.uncoveredGutterBackground"));
+        let fill = div().absolute().inset_0();
+        match (line.hit, line.miss) {
+            (true, true) => Some(fill.child(super::editor_view::quick_diff::stripes(hit, miss, 6., true))),
+            (true, false) => Some(fill.bg(hit)),
+            (false, true) => Some(fill.bg(miss)),
+            (false, false) => None,
+        }
+    }
+}
+
+fn node_label(node: &CoverageNode) -> String {
+    node.value.as_ref().expect("coverage nodes carry their value").uri.basename().to_owned()
+}
+
+/// testId.ts `getLengthOfCommonPrefix`: bounded by the number of tests, not the paths' length, as upstream.
+fn common_prefix_length(tests: &[String]) -> usize {
+    if tests.is_empty() {
+        return 0;
+    }
+    let paths: Vec<Vec<&str>> = tests.iter().map(|test| test.split('\0').collect()).collect();
+    let mut common = 0;
+    while common < paths.len() - 1 {
+        for pair in paths.windows(2) {
+            if pair[0].get(common) != pair[1].get(common) {
+                return common;
+            }
+        }
+        common += 1;
+    }
+    common
+}
+
+/// codeCoverageDisplayUtils.ts `getLabelForItem`: the test's label, its parents past the common prefix described.
+fn label_for_item(result: &TestResult, test: &str, common_prefix: usize) -> (String, Option<String>) {
+    let mut ids = vec![test];
+    while let Some(parent) = parent_id(ids[ids.len() - 1]) {
+        ids.push(parent);
+    }
+    let mut parts = Vec::new();
+    for id in ids.into_iter().rev() {
+        let Some(item) = result.items.get(id) else { break };
+        parts.push(item.label().to_owned());
+    }
+    let relevant = parts.get(common_prefix..).unwrap_or_default();
+    match relevant {
+        [] => (String::new(), None),
+        [only] => (only.clone(), None),
+        [parents @ .., last] => (last.clone(), Some(parents.join(" \u{203A} "))),
+    }
+}

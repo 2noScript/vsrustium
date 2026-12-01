@@ -509,6 +509,10 @@ impl Workbench {
         if container == super::view_locations::TESTING_CONTAINER && !self.testing.controllers.is_empty() {
             views.insert(0, super::testing_view::TESTING_VIEW);
         }
+        if container == super::view_locations::TESTING_CONTAINER && self.selected_coverage().is_some() {
+            let after_explorer = usize::from(views.first() == Some(&super::testing_view::TESTING_VIEW));
+            views.insert(after_explorer, super::testing_coverage_view::TEST_COVERAGE_VIEW);
+        }
         if let [view] = views[..] {
             let pane = self.movable_view_pane(view, window, cx);
             return (pane.body, pane.actions);

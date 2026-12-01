@@ -43,6 +43,15 @@ pub(super) fn debug_default(key: &str) -> Option<[ColorValue; 4]> {
         }
         "statusBar.debuggingForeground" => [Key("statusBar.foreground"), Key("statusBar.foreground"), Key("statusBar.foreground"), Hex("#FFFFFF")],
         "testing.iconFailed" | "testing.iconErrored" => [Key("list.errorForeground"), Key("list.errorForeground"), Key("list.errorForeground"), Key("list.errorForeground")],
+        // testing/browser/theme.ts: the gutter of codeCoverageDecorations.ts.
+        "testing.coveredGutterBackground" => {
+            const COVERED: ColorValue = Transparent(&Key("diffEditor.insertedTextBackground"), 0.6);
+            [COVERED, COVERED, Key("charts.green"), Key("charts.green")]
+        }
+        "testing.uncoveredGutterBackground" => {
+            const UNCOVERED: ColorValue = Transparent(&Key("diffEditor.removedTextBackground"), 1.5);
+            [UNCOVERED, UNCOVERED, Key("charts.red"), Key("charts.red")]
+        }
         "testing.iconPassed" | "testing.runAction" => [Hex("#73c991"), Hex("#73c991"), Hex("#73c991"), Hex("#007100")],
         "testing.iconQueued" => [Key("list.warningForeground"), Key("list.warningForeground"), Key("list.warningForeground"), Key("list.warningForeground")],
         "testing.iconUnset" | "testing.iconSkipped" => [Hex("#848484"), Hex("#848484"), Hex("#848484"), Hex("#848484")],

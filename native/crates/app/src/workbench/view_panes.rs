@@ -102,7 +102,7 @@ fn view_weight(id: &str) -> f32 {
         "workbench.views.extensions.installed" => 100.,
         "workbench.views.extensions.popular" => 60.,
         VARIABLES_VIEW | SCM_CHANGES_VIEW | SCM_HISTORY_VIEW | "extensions.recommendedList" => 40.,
-        TESTING_VIEW => 80.,
+        TESTING_VIEW | super::testing_coverage_view::TEST_COVERAGE_VIEW => 80.,
         OUTLINE_VIEW | TIMELINE_VIEW | CALL_STACK_VIEW => 30.,
         WATCH_VIEW => 10.,
         LOADED_SCRIPTS_VIEW | NOTEBOOK_VARIABLES_VIEW => 5.,
@@ -405,6 +405,10 @@ impl Workbench {
         self.layout_extensions_panes(height, cx);
         // testing.contribution.ts: the Test Explorer's `when` is `testing.providerCount > 0`.
         let mut testing = if self.testing.controllers.is_empty() { Vec::new() } else { vec![(TESTING_VIEW, false)] };
+        // The Test Coverage view's `when` is `testing.isTestCoverageOpen`, ordered after the Test Explorer.
+        if self.selected_coverage().is_some() {
+            testing.push((super::testing_coverage_view::TEST_COVERAGE_VIEW, false));
+        }
         testing.extend(self.contributed_panes("test"));
         self.layout_container(PaneContainer::Contributed(TESTING_CONTAINER), height, testing, cx);
         let side_bar = self.tree_views.containers.iter().filter(|container| container.location == super::layout::Part::SideBar);
@@ -736,6 +740,7 @@ impl Workbench {
             || self.focused_action_bar(window) == Some(id)
             || (id == TIMELINE_VIEW && self.timeline_focus_within(window))
             || (id == OUTLINE_VIEW && self.outline_pane.focus.is_focused(window))
+            || (id == super::testing_view::TESTING_VIEW && (self.testing_view.tree_focus.is_focused(window) || self.testing_view.filter.focus.is_focused(window)))
             || self.setting("workbench.view.alwaysShowHeaderActions") == json!(true);
         let foreground = self.foreground_or("sideBarSectionHeader.foreground");
         // modernUI paneHeaders.css: in the panel the header takes the panel's background and separator colors.

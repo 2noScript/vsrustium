@@ -35,6 +35,7 @@ pub struct TestingService {
     pub continuous: Vec<super::testing_continuous::ContinuousRun>,
     /// testExclusions.ts: the hidden tests' ids, in the order they were hidden.
     pub excluded: Vec<String>,
+    pub coverage: super::testing_coverage_view::CoverageService,
     /// testServiceImpl.ts `testRefreshCancellations`: dropping a refresh cancels its requests.
     pub refreshes: HashMap<u64, Task<()>>,
     next_refresh: u64,
@@ -106,6 +107,7 @@ impl Workbench {
         ] {
             context.insert(key.to_owned(), value);
         }
+        self.testing_coverage_context(context);
     }
 
     /// testServiceImpl.ts `refreshTests` of the controllers, or of all with none: `testing.isRefreshing` holds until
@@ -239,7 +241,15 @@ impl Workbench {
                     }
                 }
             }
-            "$appendCoverage" | "$getCoverageDetails" => return Outcome::Ready(Ok(json!([]))),
+            "$appendCoverage" => self.append_coverage(&text(0), &text(1), &arg(2), cx),
+            "$getCoverageDetails" => {
+                let task = testing.results.iter().find(|result| result.id == text(0)).and_then(|result| result.tasks.get(arg(1).as_u64().unwrap_or(u64::MAX) as usize));
+                let file = task.and_then(|task| task.coverage.as_ref()).and_then(|coverage| coverage.file(&crate::testing_coverage::CoverageUri::from_value(&arg(2))));
+                return match file {
+                    Some(file) => Outcome::Pending(self.host.call_cancellable("ExtHostTesting", "$getCoverageDetails", vec![json!(file.id), Value::Null])),
+                    None => Outcome::Ready(Ok(json!([]))),
+                };
+            }
             _ => {}
         }
         if matches!(request.method.as_str(), "$unregisterTestController" | "$publishTestRunProfile" | "$updateTestRunConfig" | "$removeTestProfile") {
@@ -284,6 +294,7 @@ impl Workbench {
         result.mark_complete(now_millis());
         let serialized = result.to_json();
         self.host.send("ExtHostTesting", "$publishTestResults", vec![json!([serialized])]);
+        self.coverage_result_completed(run, cx);
         self.test_run_finished(run, cx);
     }
 

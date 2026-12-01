@@ -1,0 +1,179 @@
+use gpui::TestAppContext;
+use serde_json::{Value, json};
+
+use crate::commands::Outcome;
+use crate::testing::{ResultState, TestResult};
+use crate::workbench::Workbench;
+use crate::workbench::testing_gutter::tests::workbench_with_tests;
+use crate::workbench::testing_results::ResultsElement;
+
+const TESTS: &[(&str, &str, u32)] = &[("c\0f", "math", 0), ("c\0f\0a", "adds", 1)];
+
+fn request(method: &str, args: Vec<Value>) -> exthost::session::ForwardedRequest {
+    exthost::session::ForwardedRequest { req: 1, proxy: "MainThreadTesting", method: method.into(), args }
+}
+
+fn file_coverage(id: &str, path: &str, covered: u64, total: u64) -> Value {
+    json!({ "id": id, "uri": { "scheme": "file", "path": path }, "statement": { "covered": covered, "total": total } })
+}
+
+/// A completed result `r1` of one task `t1` in which `adds` passed.
+fn add_result(workbench: &mut Workbench) {
+    let mut result = TestResult::new("r1".into(), json!({ "group": 2, "targets": [{ "testIds": ["c\0f"] }] }));
+    result.add_task(&json!({ "id": "t1", "name": "Task A", "ctrlId": "c", "running": false }));
+    let chain = ["c", "c\0f", "c\0f\0a"].map(|id| workbench.testing.collection.items[id].item.clone());
+    result.add_chain(&chain);
+    result.update_state("c\0f\0a", "t1", ResultState::Passed, Some(1.));
+    result.mark_complete(1);
+    workbench.testing.results = vec![result];
+}
+
+/// mainThreadTesting.ts `$appendCoverage`: the task's first report makes its coverage, later ones add files, and the
+/// serialized result says `hasCoverage`.
+#[gpui::test]
+fn appended_coverage_is_stored_on_its_task(cx: &mut TestAppContext) {
+    let (workbench, cx, _host) = workbench_with_tests("coverage-append", TESTS, cx);
+    workbench.update_in(cx, |workbench, window, cx| {
+        add_result(workbench);
+        assert_eq!(workbench.testing.results[0].to_json()["tasks"][0]["hasCoverage"], false);
+        drop(workbench.handle_testing_request(request("$appendCoverage", vec![json!("r1"), json!("t1"), file_coverage("f1", "/src/a.js", 1, 2)]), window, cx));
+        drop(workbench.handle_testing_request(request("$appendCoverage", vec![json!("r1"), json!("t1"), file_coverage("f2", "/src/b.js", 2, 2)]), window, cx));
+        let coverage = workbench.testing.results[0].tasks[0].coverage.as_ref().expect("the task's coverage");
+        let folder = coverage.computed_for_uri(&crate::testing_coverage::CoverageUri::file("/src")).expect("the folder's coverage");
+        assert_eq!((folder.statement.covered, folder.statement.total), (3, 4));
+        assert_eq!(workbench.testing.results[0].to_json()["tasks"][0]["hasCoverage"], true);
+    });
+}
+
+/// `$getCoverageDetails`: a reported file asks the extension host for its details by file id, any other answers `[]`.
+#[gpui::test]
+fn coverage_details_come_from_the_extension_host(cx: &mut TestAppContext) {
+    let (workbench, cx, host) = workbench_with_tests("coverage-details", TESTS, cx);
+    let (unknown, known) = workbench.update_in(cx, |workbench, window, cx| {
+        add_result(workbench);
+        drop(workbench.handle_testing_request(request("$appendCoverage", vec![json!("r1"), json!("t1"), file_coverage("f1", "/src/a.js", 1, 2)]), window, cx));
+        let ask = |workbench: &mut Workbench, path: &str, window: &mut gpui::Window, cx: &mut gpui::Context<Workbench>| workbench.handle_testing_request(request("$getCoverageDetails", vec![json!("r1"), json!(0), json!({ "scheme": "file", "path": path })]), window, cx);
+        (matches!(ask(workbench, "/src/x.js", window, cx), Outcome::Ready(Ok(Value::Array(ref details))) if details.is_empty()), matches!(ask(workbench, "/src/a.js", window, cx), Outcome::Pending(_)))
+    });
+    assert!(unknown && known);
+    let sent: Vec<_> = host.try_iter().filter(|message| message.method == "$getCoverageDetails").map(|message| message.args).collect();
+    assert_eq!(sent, vec![vec![json!("f1"), Value::Null]]);
+}
+
+/// testResultsTree.ts `CoverageElement`: the first child of a task with coverage, "View Test Coverage" opening it
+/// with the Test Coverage view, "Close Test Coverage" closing it.
+#[gpui::test]
+fn the_coverage_row_opens_and_closes_coverage(cx: &mut TestAppContext) {
+    let (workbench, cx, _host) = workbench_with_tests("coverage-results-row", TESTS, cx);
+    workbench.update_in(cx, |workbench, window, cx| {
+        add_result(workbench);
+        drop(workbench.handle_testing_request(request("$appendCoverage", vec![json!("r1"), json!("t1"), file_coverage("f1", "/src/a.js", 1, 2)]), window, cx));
+        drop(workbench.execute_command("testing.coverage.close", Vec::new(), window, cx));
+        let coverage = ResultsElement::Coverage { result: "r1".into(), task: 0 };
+        let rows = workbench.results_rows();
+        assert_eq!(rows.iter().map(|row| row.element.clone()).position(|element| element == coverage), Some(1), "after the task row");
+        let label = |workbench: &Workbench| workbench.results_row_label(&workbench.results_rows()[1]).0;
+        let open = |workbench: &Workbench, window: &gpui::Window| workbench.key_context(window)["testing.isTestCoverageOpen"] == true;
+        assert_eq!((label(workbench), open(workbench, window)), ("View Test Coverage".to_owned(), false));
+        workbench.open_coverage_element(&coverage, cx);
+        assert_eq!((label(workbench), open(workbench, window)), ("Close Test Coverage".to_owned(), true));
+        assert_eq!(workbench.side_bar_view, crate::workbench::view_locations::side_bar_view_of(crate::workbench::view_locations::TESTING_CONTAINER), "focus shows the Testing container");
+    });
+    cx.update(|window, cx| drop(window.draw(cx)));
+    workbench.update_in(cx, |workbench, window, cx| {
+        let coverage = ResultsElement::Coverage { result: "r1".into(), task: 0 };
+        let label = |workbench: &Workbench| workbench.results_row_label(&workbench.results_rows()[1]).0;
+        let open = |workbench: &Workbench, window: &gpui::Window| workbench.key_context(window)["testing.isTestCoverageOpen"] == true;
+        workbench.open_coverage_element(&coverage, cx);
+        assert_eq!((label(workbench), open(workbench, window)), ("View Test Coverage".to_owned(), false));
+    });
+}
+
+/// testCoverageService.ts: a completed run opens its first task's coverage.
+#[gpui::test]
+fn a_completed_run_opens_its_coverage(cx: &mut TestAppContext) {
+    let (workbench, cx, _host) = workbench_with_tests("coverage-completed", TESTS, cx);
+    workbench.update_in(cx, |workbench, window, cx| {
+        add_result(workbench);
+        drop(workbench.handle_testing_request(request("$appendCoverage", vec![json!("r1"), json!("t1"), file_coverage("f1", "/src/a.js", 1, 2)]), window, cx));
+        workbench.coverage_result_completed("r1", cx);
+        assert_eq!(workbench.testing.coverage.selected, Some(("r1".to_owned(), "t1".to_owned())));
+    });
+}
+
+/// The `$runControllerTests` reply can complete the run before the queued `$appendCoverage` that preceded it reaches
+/// the workbench; the reference's single channel keeps that order, so the coverage still opens.
+#[gpui::test]
+fn coverage_reported_just_before_the_run_completed_opens(cx: &mut TestAppContext) {
+    let (workbench, cx, _host) = workbench_with_tests("coverage-late", TESTS, cx);
+    workbench.update_in(cx, |workbench, window, cx| {
+        add_result(workbench);
+        workbench.coverage_result_completed("r1", cx);
+        assert_eq!(workbench.testing.coverage.selected, None);
+        drop(workbench.handle_testing_request(request("$appendCoverage", vec![json!("r1"), json!("t1"), file_coverage("f1", "/src/a.js", 1, 2)]), window, cx));
+        assert_eq!(workbench.testing.coverage.selected, Some(("r1".to_owned(), "t1".to_owned())));
+    });
+}
+
+/// testCoverageView.ts `setInput`: from the root the first folder with several children, then its files by
+/// location, each with its statement counts.
+#[gpui::test]
+fn the_coverage_view_lists_folders_and_files(cx: &mut TestAppContext) {
+    let (workbench, cx, _host) = workbench_with_tests("coverage-view", TESTS, cx);
+    workbench.update_in(cx, |workbench, window, cx| {
+        add_result(workbench);
+        for (id, path, covered) in [("f2", "/w/src/b.js", 2), ("f1", "/w/src/a.js", 1)] {
+            drop(workbench.handle_testing_request(request("$appendCoverage", vec![json!("r1"), json!("t1"), file_coverage(id, path, covered, 2)]), window, cx));
+        }
+        workbench.open_coverage("r1", 0, false, cx);
+        let rows: Vec<_> = workbench.coverage_rows().into_iter().map(|row| {
+            let file = row.file.expect("file rows");
+            (row.label, row.depth, file.statement.covered)
+        }).collect();
+        assert_eq!(rows, vec![("src".to_owned(), 0, 3), ("a.js".to_owned(), 1, 1), ("b.js".to_owned(), 1, 2)]);
+    });
+}
+
+/// paneview.css `.pane:focus-within`: beside the Test Coverage view, the Test Explorer's header keeps its actions while
+/// its filter has the focus, as the reference after Testing opens from the activity bar.
+#[gpui::test]
+fn the_test_explorer_header_shows_its_actions_while_its_filter_is_focused(cx: &mut TestAppContext) {
+    let (workbench, cx, _host) = workbench_with_tests("coverage-explorer-actions", TESTS, cx);
+    workbench.update_in(cx, |workbench, window, cx| {
+        workbench.testing.controllers.insert("c".into(), crate::workbench::testing_service::Controller { label: "Ctrl".into(), capabilities: 0 });
+        add_result(workbench);
+        drop(workbench.handle_testing_request(request("$appendCoverage", vec![json!("r1"), json!("t1"), file_coverage("f1", "/src/a.js", 1, 2)]), window, cx));
+        workbench.open_coverage("r1", 0, false, cx);
+        workbench.set_part_hidden(crate::workbench::layout::Part::SideBar, false, cx);
+        workbench.open_testing_view(true, window, cx);
+    });
+    cx.run_until_parked();
+    cx.update(|window, cx| drop(window.draw(cx)));
+    assert!(cx.debug_bounds("codicon-run-all").is_some(), "Run Tests draws in the Test Explorer's header");
+}
+
+/// codeCoverageDecorations.ts: a covered statement's lines are `coverage-deco-hit`, a missed one's
+/// `coverage-deco-miss`, from the details the extension host answered, within the document's lines.
+#[gpui::test]
+fn the_gutter_marks_covered_and_missed_lines(cx: &mut TestAppContext) {
+    let (workbench, cx, _host) = workbench_with_tests("coverage-gutter", TESTS, cx);
+    let lines = workbench.update_in(cx, |workbench, window, cx| {
+        add_result(workbench);
+        let uri = workbench.editors.active().expect("the test file").document().uri();
+        let coverage = json!({ "id": "f1", "uri": uri, "statement": { "covered": 1, "total": 2 } });
+        drop(workbench.handle_testing_request(request("$appendCoverage", vec![json!("r1"), json!("t1"), coverage]), window, cx));
+        workbench.open_coverage("r1", 0, false, cx);
+        assert!(workbench.coverage_lines(&uri, 3, cx).is_empty(), "nothing before the details load");
+        let range = |line: u32| json!({ "startLineNumber": line, "startColumn": 1, "endLineNumber": line, "endColumn": 10 });
+        let outside = json!({ "startLineNumber": 3, "startColumn": 1, "endLineNumber": u32::MAX, "endColumn": 1 });
+        let details = vec![json!({ "type": 1, "count": 1, "location": range(1) }), json!({ "type": 1, "count": 0, "location": outside })];
+        let file = workbench.selected_coverage().expect("open").2.file(&crate::testing_coverage::CoverageUri::from_value(&uri)).expect("the file").clone();
+        let task = &mut workbench.testing.results[0].tasks[0];
+        let details = details.iter().filter_map(crate::testing_coverage::CoverageDetail::from_value).collect();
+        task.coverage.as_mut().expect("coverage").details.insert((file.uri, None), Some(details));
+        let mut lines: Vec<_> = workbench.coverage_lines(&uri, 3, cx).into_iter().map(|(line, marks)| (line, marks.hit, marks.miss)).collect();
+        lines.sort();
+        lines
+    });
+    assert_eq!(lines, vec![(0, true, false), (2, false, true)]);
+}

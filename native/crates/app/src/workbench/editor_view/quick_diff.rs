@@ -679,7 +679,7 @@ fn deleted_triangle(color: Rgba) -> Div {
 
 /// `.dirty-diff-*.pattern`: a `width` square tile of a 45 degree `linear-gradient` (-45deg for a primary quick diff),
 /// the color on its first and third quarters and the gutter background between, repeated down the line.
-fn stripes(color: Rgba, background: Rgba, width: f32, primary: bool) -> impl IntoElement {
+pub(in crate::workbench) fn stripes(color: Rgba, background: Rgba, width: f32, primary: bool) -> impl IntoElement {
     canvas(
         |_, _, _| (),
         move |bounds, _, window, _| {

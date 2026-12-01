@@ -157,7 +157,7 @@ impl Workbench {
         match self.movable_view(id) {
             Some(view) => view.icon,
             // testing.contribution.ts `containerIcon: testingViewIcon`.
-            None if id == super::testing_view::TESTING_VIEW => "beaker",
+            None if id == super::testing_view::TESTING_VIEW || id == super::testing_coverage_view::TEST_COVERAGE_VIEW => "beaker",
             None => "window",
         }
     }
@@ -428,6 +428,7 @@ impl Workbench {
             SEARCH_VIEW => self.search_view_pane(window, cx),
             SCM_REPOSITORIES_VIEW => self.scm_repositories_pane(window, cx),
             super::testing_view::TESTING_VIEW => self.testing_view_pane(window, cx),
+            super::testing_coverage_view::TEST_COVERAGE_VIEW => self.test_coverage_view_pane(cx),
             SCM_CHANGES_VIEW => self.scm_changes_pane(window, cx),
             SCM_HISTORY_VIEW => {
                 let provider = self.active_scm_provider().expect("Graph shows with a history provider");

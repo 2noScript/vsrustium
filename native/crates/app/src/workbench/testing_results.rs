@@ -32,6 +32,7 @@ pub enum ResultsElement {
     Result { result: String },
     Older { count: usize },
     Task { result: String, task: usize },
+    Coverage { result: String, task: usize },
     Test { result: String, task: usize, test: String },
     Message { result: String, task: usize, test: String, message: usize },
 }
@@ -42,6 +43,7 @@ impl ResultsElement {
             ResultsElement::Result { result } => result.clone(),
             ResultsElement::Older { count } => format!("older-{count}"),
             ResultsElement::Task { result, task } => format!("{result}/{task}"),
+            ResultsElement::Coverage { result, task } => format!("coverage-{result}/{task}"),
             ResultsElement::Test { result, test, .. } => format!("{result}/{test}"),
             ResultsElement::Message { result, task, test, message } => format!("{result}/{task}/{test}/message/{message}"),
         }
@@ -53,6 +55,7 @@ impl ResultsElement {
             ResultsElement::Result { .. } => "result",
             ResultsElement::Older { .. } => "older",
             ResultsElement::Task { .. } => "task",
+            ResultsElement::Coverage { .. } => "coverage",
             ResultsElement::Test { .. } => "test",
             ResultsElement::Message { .. } => "message",
         }
@@ -186,6 +189,10 @@ fn result_children(result: &TestResult) -> Vec<Node> {
         }).collect();
         tests.sort_by_key(|id| Reverse(result.items[*id].tasks[task].state.priority()));
         let mut children = Vec::new();
+        if result.tasks[task].coverage.is_some() {
+            let element = ResultsElement::Coverage { result: result.id.clone(), task };
+            children.push(Node { element, incompressible: true, collapsed: false, children: Vec::new() });
+        }
         for test in tests {
             let messages = &result.items[test].tasks[task].messages;
             let mut message_nodes = Vec::new();
@@ -340,6 +347,22 @@ impl Workbench {
         rows
     }
 
+    /// `CoverageElement.isOpen`.
+    fn is_coverage_open(&self, element: &ResultsElement) -> bool {
+        let ResultsElement::Coverage { result, task } = element else { return false };
+        let task_id = &self.result_by_id(result).expect("rows come from the results").tasks[*task].id;
+        self.testing.coverage.selected.as_ref().is_some_and(|(selected_result, selected_task)| selected_result == result && selected_task == task_id)
+    }
+
+    /// `onDidOpen` of a `CoverageElement`: closes the open coverage, else opens the task's with focus.
+    pub(super) fn open_coverage_element(&mut self, element: &ResultsElement, cx: &mut Context<Self>) {
+        let ResultsElement::Coverage { result, task } = element else { return };
+        match self.is_coverage_open(element) {
+            true => self.testing.coverage.selected = None,
+            false => self.open_coverage(result, *task, true, cx),
+        }
+    }
+
     fn result_by_id(&self, id: &str) -> Option<&TestResult> {
         self.testing.results.iter().find(|result| result.id == id)
     }
@@ -361,6 +384,8 @@ impl Workbench {
                 let task = &self.result_by_id(result).expect("rows come from the results").tasks[*task];
                 (task.name.clone(), None, task.running.then_some(ResultState::Running))
             }
+            ResultsElement::Coverage { .. } if self.is_coverage_open(element) => ("Close Test Coverage".into(), None, None),
+            ResultsElement::Coverage { .. } => ("View Test Coverage".into(), None, None),
             ResultsElement::Test { result, task, test } => {
                 let result = self.result_by_id(result).expect("rows come from the results");
                 let item = &result.items[test];
@@ -421,7 +446,7 @@ impl Workbench {
     fn results_element_args(&self, element: &ResultsElement) -> Vec<Value> {
         match element {
             ResultsElement::Result { result } => vec![json!(result)],
-            ResultsElement::Older { .. } => Vec::new(),
+            ResultsElement::Older { .. } | ResultsElement::Coverage { .. } => Vec::new(),
             ResultsElement::Task { result, task } => vec![self.result_task_context(result, *task)],
             ResultsElement::Test { result, task, test } => vec![json!({ "$mid": TEST_ITEM_CONTEXT_MID, "tests": [self.result_test_arg(result, test)] }), self.result_task_context(result, *task)],
             ResultsElement::Message { result, task, .. } => vec![self.message_args(element), self.result_task_context(result, *task)],
@@ -492,7 +517,7 @@ impl Workbench {
                     primary.push(ResultsAction::new("debug-alt-small", "Debug Test", "vscode.runTestsById", vec![json!(GROUP_DEBUG), json!(test)]));
                 }
             }
-            ResultsElement::Older { .. } => {}
+            ResultsElement::Older { .. } | ResultsElement::Coverage { .. } => {}
         }
         if let ResultsElement::Message { result, task, test, message } = element {
             menu = MenuId::TestMessageContext;
@@ -602,6 +627,7 @@ impl Workbench {
                 let target = rows[index].target().clone();
                 self.testing_view.results_selected = Some(target.id());
                 self.open_results_element(&target);
+                self.open_coverage_element(&target, cx);
                 cx.notify();
                 return true;
             }
@@ -948,12 +974,17 @@ impl Workbench {
                 true => twistie.child(self.icon(if row.collapsed { "chevron-right" } else { "chevron-down" }, 16., 16., twistie_color)),
                 false => twistie,
             })
-            .child(match state {
-                Some(state) => {
+            .child(match (state, &row.element) {
+                (Some(state), _) => {
                     let (icon, color) = state_icon(state);
                     self.icon(icon, 16., 16., self.foreground_or(color)).mr(px(3.25))
                 }
-                None => div().w(px(3.25)).flex_none(),
+                // testResultsTree.ts `CoverageElement.icon`: `widgetClose` while open, else `testingCoverageReport`.
+                (None, element @ ResultsElement::Coverage { .. }) => {
+                    let icon = if self.is_coverage_open(element) { "close" } else { "coverage" };
+                    self.icon(icon, 16., 16., twistie_color).mr(px(3.25))
+                }
+                (None, _) => div().w(px(3.25)).flex_none(),
             })
             .child(label_box)
             .child(actions)
@@ -964,6 +995,7 @@ impl Workbench {
                     workbench.toggle_results_row(&toggle);
                 }
                 workbench.open_results_element(&open);
+                workbench.open_coverage_element(&open, cx);
                 cx.notify();
             }))
             .on_mouse_down(MouseButton::Right, cx.listener(move |workbench, event: &MouseDownEvent, window, cx| {

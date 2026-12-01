@@ -346,6 +346,8 @@ pub struct RunTask {
     pub controller_id: String,
     pub running: bool,
     pub output: String,
+    /// `ITestRunTaskResults.coverage`, from the run's first `$appendCoverage`.
+    pub coverage: Option<crate::testing_coverage::TestCoverage>,
 }
 
 /// A `LiveTestResult`.
@@ -383,6 +385,7 @@ impl TestResult {
             controller_id: task["ctrlId"].as_str().unwrap_or_default().to_owned(),
             running: task["running"] != false,
             output: String::new(),
+            coverage: None,
         });
         for item in self.items.values_mut() {
             item.tasks.push(TaskState::default());
@@ -492,7 +495,7 @@ impl TestResult {
                 json!({ "expand": item.expand, "item": item.item, "tasks": tasks, "ownComputedState": item.own_state.to_value(), "computedState": self.computed_state(id).to_value() })
             })
             .collect();
-        let tasks: Vec<Value> = self.tasks.iter().map(|task| json!({ "id": task.id, "name": task.name, "ctrlId": task.controller_id, "hasCoverage": false })).collect();
+        let tasks: Vec<Value> = self.tasks.iter().map(|task| json!({ "id": task.id, "name": task.name, "ctrlId": task.controller_id, "hasCoverage": task.coverage.is_some() })).collect();
         json!({ "id": self.id, "completedAt": self.completed_at, "items": items, "tasks": tasks, "name": self.name(), "request": self.request })
     }
 }

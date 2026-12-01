@@ -45,9 +45,10 @@ pub struct TestingView {
     pub call_stack_collapsed: HashSet<usize>,
     /// Where the continuous run dropdown's chevron last painted, to anchor its menu.
     pub continuous_dropdown_bounds: std::rc::Rc<std::cell::Cell<gpui::Bounds<gpui::Pixels>>>,
-    /// Where the run and the debug group dropdowns' chevrons last painted.
+    /// Where the run, debug and coverage group dropdowns' chevrons last painted.
     pub run_dropdown_bounds: std::rc::Rc<std::cell::Cell<gpui::Bounds<gpui::Pixels>>>,
     pub debug_dropdown_bounds: std::rc::Rc<std::cell::Cell<gpui::Bounds<gpui::Pixels>>>,
+    pub coverage_dropdown_bounds: std::rc::Rc<std::cell::Cell<gpui::Bounds<gpui::Pixels>>>,
     /// The chevron whose menu showed, with that menu's `context_menus_shown` count.
     pub open_dropdown: Option<(&'static str, usize)>,
     pub filter: TestingFilter,
@@ -76,6 +77,7 @@ impl TestingView {
             continuous_dropdown_bounds: Default::default(),
             run_dropdown_bounds: Default::default(),
             debug_dropdown_bounds: Default::default(),
+            coverage_dropdown_bounds: Default::default(),
             open_dropdown: None,
             filter: TestingFilter::new(cx),
             selected: None,
@@ -139,9 +141,10 @@ impl Workbench {
         self.register_test_item_commands();
         self.register_testing_gutter_commands();
         self.register_testing_results_commands();
+        self.register_testing_coverage_commands();
         self.register_testing_filter_commands();
         self.commands.register("workbench.view.extension.test", |workbench, args, window, cx| workbench.execute_command("workbench.view.testing", args, window, cx));
-        for (id, group) in [("testing.runAll", GROUP_RUN), ("testing.debugAll", GROUP_DEBUG)] {
+        for (id, group) in [("testing.runAll", GROUP_RUN), ("testing.debugAll", GROUP_DEBUG), ("testing.coverageAll", GROUP_COVERAGE)] {
             self.commands.register(id, move |workbench, _, window, cx| {
                 let roots = workbench.testing.collection.roots.clone();
                 workbench.run_or_notify(&roots, group, window, cx);
@@ -157,7 +160,7 @@ impl Workbench {
                 Outcome::done()
             });
         }
-        for (id, group) in [("testing.runCurrentFile", GROUP_RUN), ("testing.debugCurrentFile", GROUP_DEBUG)] {
+        for (id, group) in [("testing.runCurrentFile", GROUP_RUN), ("testing.debugCurrentFile", GROUP_DEBUG), ("testing.coverageCurrentFile", GROUP_COVERAGE)] {
             self.commands.register(id, move |workbench, _, window, cx| {
                 let Some(path) = workbench.editors.active().map(|editor| editor.document().path.to_string_lossy().into_owned()) else { return Outcome::done() };
                 let tests = workbench.top_tests_in_file(&path);
@@ -165,7 +168,7 @@ impl Workbench {
                 Outcome::done()
             });
         }
-        for (id, group) in [("testing.runAtCursor", GROUP_RUN), ("testing.debugAtCursor", GROUP_DEBUG)] {
+        for (id, group) in [("testing.runAtCursor", GROUP_RUN), ("testing.debugAtCursor", GROUP_DEBUG), ("testing.coverageAtCursor", GROUP_COVERAGE)] {
             self.commands.register(id, move |workbench, _, window, cx| {
                 let Some(editor) = workbench.editors.active() else { return Outcome::done() };
                 let line = editor.selections[0].head.line as u32 + 1;
@@ -343,6 +346,15 @@ impl Workbench {
             if debug_dropdown {
                 let bounds = self.testing_view.debug_dropdown_bounds.clone();
                 actions = actions.child(self.dropdown_chevron("testing-debug-dropdown", bounds, |workbench, anchor, window, cx| workbench.show_run_group_dropdown(GROUP_DEBUG, anchor, window, cx), cx));
+            }
+            // `CoverageSelectedAction`, shown while idle once a coverage profile exists.
+            let coverage_profiles = self.testing.group_profile_count(GROUP_COVERAGE);
+            if !running && coverage_profiles > 0 {
+                actions = actions.child(self.search_action("run-all-coverage", "testing.coverageSelected", true, cx));
+            }
+            if !running && coverage_profiles > 1 {
+                let bounds = self.testing_view.coverage_dropdown_bounds.clone();
+                actions = actions.child(self.dropdown_chevron("testing-coverage-dropdown", bounds, |workbench, anchor, window, cx| workbench.show_run_group_dropdown(GROUP_COVERAGE, anchor, window, cx), cx));
             }
             // testExplorerActions.ts `continuousMenus`, ordered `RunUsing`.
             if self.testing.profiles.iter().any(|profile| profile.supports_continuous_run) {

@@ -46,6 +46,7 @@ mod testing_continuous;
 mod testing_filter;
 mod testing_gutter;
 mod testing_peek;
+mod testing_coverage_view;
 mod testing_results;
 mod testing_item_menu;
 mod testing_profiles;
@@ -1788,8 +1789,8 @@ impl Workbench {
             return self.debug_side_bar(window, cx);
         }
         if self.side_bar_view == SideBarView::Testing {
-            let testing = self.testing_view_pane(window, cx);
-            return self.view_pane_container(view_panes::PaneContainer::Contributed(view_locations::TESTING_CONTAINER), "Testing", vec![testing], window, cx).child(div().h(px(5.)).flex_none());
+            let testing = vec![self.testing_view_pane(window, cx), self.test_coverage_view_pane(cx)];
+            return self.view_pane_container(view_panes::PaneContainer::Contributed(view_locations::TESTING_CONTAINER), "Testing", testing, window, cx).child(div().h(px(5.)).flex_none());
         }
         self.explorer_view_container(window, cx)
             // The pane view is laid out 5px shorter than the side bar content.
