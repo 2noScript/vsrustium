@@ -54,7 +54,8 @@ jobs:
       - run: bun port/tools/build-exthost
       - run: cargo build --release -p app --locked
         working-directory: native
-      - run: cargo test -p app -p exthost --locked
+      # Every failing test in one run, not only the first failing binary's.
+      - run: cargo test -p app -p exthost --locked --no-fail-fast
         working-directory: native
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
