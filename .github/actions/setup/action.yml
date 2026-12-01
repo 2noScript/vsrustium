@@ -1,5 +1,9 @@
 name: Setup
 description: Toolchains, VS Code 1.148.0 in upstream/ (installed, compiled, built-in extensions fetched) and the extension host bundle, as the Studio's reference checkout has them.
+inputs:
+  save-rust-cache:
+    description: Save the Rust cache on main. The 10 GB repository cache limit fits the test jobs and the macOS safety job, not every job.
+    default: 'true'
 
 runs:
   using: composite
@@ -58,7 +62,7 @@ runs:
       with:
         workspaces: native
         cache-on-failure: true
-        save-if: ${{ github.ref == 'refs/heads/main' }}
+        save-if: ${{ github.ref == 'refs/heads/main' && inputs.save-rust-cache == 'true' }}
     # port/patches apply in build-exthost, after this cache, so the key has only what the install and compile read.
     - id: upstream
       uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0

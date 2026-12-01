@@ -68,7 +68,10 @@ jobs:
     timeout-minutes: 90
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      # Cold, clippy took 626 s on macOS, as long as the warm test job; on Linux it stays off the critical path.
       - uses: ./.github/actions/setup
+        with:
+          save-rust-cache: ${{ matrix.os == 'macos' }}
       - working-directory: native
         run: cargo clippy -p app -p exthost --all-targets --locked -- -A clippy::all
 
