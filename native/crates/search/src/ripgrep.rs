@@ -16,7 +16,12 @@ pub fn rg_path(app_root: &Path) -> PathBuf {
         "x86_64" => "x64",
         other => other,
     };
-    app_root.join(format!("node_modules/@vscode/ripgrep-universal/bin/darwin-{arch}/rg"))
+    let (platform, binary) = match std::env::consts::OS {
+        "windows" => ("win32", "rg.exe"),
+        "linux" => ("linux", "rg"),
+        _ => ("darwin", "rg"),
+    };
+    app_root.join(format!("node_modules/@vscode/ripgrep-universal/bin/{platform}-{arch}/{binary}"))
 }
 
 /// The cancellation token of one search; cancelling kills the ripgrep it runs.

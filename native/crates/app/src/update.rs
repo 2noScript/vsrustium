@@ -19,6 +19,8 @@ use serde_json::Value;
 const FIRST_CHECK: Duration = Duration::from_secs(30);
 const CHECK_INTERVAL: Duration = Duration::from_secs(60 * 60);
 const PROGRESS_INTERVAL: Duration = Duration::from_millis(250);
+/// Windows 10 1803 and later ship curl.exe in System32.
+const CURL: &str = if cfg!(windows) { "curl" } else { "/usr/bin/curl" };
 
 /// update.ts `State` of the darwin flow. Not reached on macOS: `Updating` (Windows), `Overwriting` and `Cancelling`.
 #[derive(Clone, Debug, PartialEq)]
@@ -139,7 +141,7 @@ pub fn parse_feed(feed_url: &str, status: u16, body: &[u8], build: &Build) -> an
 
 /// GETs the feed through curl (redirects followed, as a GitHub `releases/latest/download` URL needs): status and body.
 pub fn fetch_feed(url: &str) -> anyhow::Result<(u16, Vec<u8>)> {
-    let output = std::process::Command::new("/usr/bin/curl").args(["-sSL", "--max-time", "30", "-w", "\n%{http_code}", url]).output()?;
+    let output = std::process::Command::new(CURL).args(["-sSL", "--max-time", "30", "-w", "\n%{http_code}", url]).output()?;
     if !output.status.success() {
         bail!("{}", String::from_utf8_lossy(&output.stderr).trim());
     }
@@ -492,7 +494,7 @@ async fn download_and_verify(this: &WeakEntity<UpdateService>, update: &Update, 
     let _ = std::fs::remove_dir_all(&staging);
     std::fs::create_dir_all(&staging)?;
     let (zip, headers) = (staging.join("update.zip"), staging.join("headers"));
-    let mut curl = Command::new("/usr/bin/curl").args(["-fsSL", "--max-time", "3600", "-D"]).arg(&headers).arg("-o").arg(&zip).arg(&update.url).stdout(Stdio::null()).stderr(Stdio::piped()).spawn()?;
+    let mut curl = Command::new(CURL).args(["-fsSL", "--max-time", "3600", "-D"]).arg(&headers).arg("-o").arg(&zip).arg(&update.url).stdout(Stdio::null()).stderr(Stdio::piped()).spawn()?;
     let status = loop {
         cx.background_executor().timer(PROGRESS_INTERVAL).await;
         if let Some(status) = curl.try_wait()? {

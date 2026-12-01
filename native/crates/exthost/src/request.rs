@@ -260,7 +260,7 @@ mod tests {
         let dir = std::env::temp_dir().join(format!("vsrustium-request-tls-{}", std::process::id()));
         std::fs::create_dir_all(&dir).unwrap();
         let openssl = |args: &[&str]| {
-            let mut command = std::process::Command::new("/usr/bin/openssl");
+            let mut command = std::process::Command::new(if cfg!(windows) { "openssl" } else { "/usr/bin/openssl" });
             command.args(args).current_dir(&dir).stderr(std::process::Stdio::null()).stdout(std::process::Stdio::null());
             command
         };
