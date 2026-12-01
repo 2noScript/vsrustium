@@ -22,6 +22,9 @@ fn main() {
     // Zig names the Windows static archive apart from the DLL's import library.
     let name = if target.contains("windows") { "ghostty-vt-static" } else { "ghostty-vt" };
     println!("cargo:rustc-link-lib=static={name}");
+    if target.contains("windows") {
+        println!("cargo:rustc-link-lib=dylib=ntdll");
+    }
 }
 
 fn build(target: &str) -> PathBuf {

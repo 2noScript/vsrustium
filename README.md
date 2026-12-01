@@ -102,7 +102,7 @@ Counted from the agent session logs, each call once; cost at OpenRouter list pri
 
 ## Build
 
-Rust (stable), [Bun](https://bun.sh) 1.4.5 and Node.js 24:
+Rust (stable), [Bun](https://bun.sh) 1.4.5, Node.js 24 and [Zig](https://ziglang.org) 0.17 (it builds the terminal's libghostty-vt):
 
 ```sh
 git clone --branch 1.148.0 --depth 1 https://github.com/microsoft/vscode upstream
