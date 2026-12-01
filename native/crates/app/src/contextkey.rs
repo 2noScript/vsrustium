@@ -8,6 +8,8 @@ use std::sync::Arc;
 use onig::{Regex, RegexOptions, Syntax};
 use serde_json::Value;
 
+use crate::keybindings::Os;
+
 /// A lookup of context key values (`IContext`); `None` is JavaScript's `undefined`.
 pub trait Context {
     fn value(&self, key: &str) -> Option<&Value>;
@@ -19,11 +21,18 @@ impl Context for HashMap<String, Value> {
     }
 }
 
-/// `CONSTANT_VALUES` on the native macOS build.
 fn constant(key: &str) -> Option<bool> {
+    constant_in(crate::keybindings::OS, key)
+}
+
+/// `CONSTANT_VALUES` on the native build for `os`.
+fn constant_in(os: Os, key: &str) -> Option<bool> {
     match key {
-        "true" | "isMac" | "isMacNative" => Some(true),
-        "false" | "isLinux" | "isWindows" | "isChromeOS" | "isWeb" | "isEdge" | "isFirefox" | "isChrome" | "isSafari" => Some(false),
+        "true" => Some(true),
+        "isMac" | "isMacNative" => Some(os == Os::Macintosh),
+        "isWindows" => Some(os == Os::Windows),
+        "isLinux" => Some(os == Os::Linux),
+        "false" | "isChromeOS" | "isWeb" | "isEdge" | "isFirefox" | "isChrome" | "isSafari" => Some(false),
         _ => None,
     }
 }

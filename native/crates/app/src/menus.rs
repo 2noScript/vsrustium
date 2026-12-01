@@ -275,6 +275,7 @@ const WORKBENCH_MENUS: &[Row] = &[
     (MenuId::MenubarMainMenu, Some(MenuId::MenubarPreferencesMenu), "", "&&Preferences", "", 9., Some("isMacNative"), None),
     // workspaceActions.ts, windowActions.ts and editor.contribution.ts
     (MenuId::MenubarFileMenu, None, "workbench.action.files.openFileFolder", "&&Open...", "2_open", 1., Some("isMacNative && openFolderWorkspaceSupport"), Some("isMacNative && openFolderWorkspaceSupport")),
+    (MenuId::MenubarFileMenu, None, "workbench.action.files.openFile", "&&Open File...", "2_open", 1., Some("!isMacNative"), None),
     (MenuId::MenubarFileMenu, None, "workbench.action.files.openFolder", "Open &&Folder...", "2_open", 2., Some("openFolderWorkspaceSupport"), Some("openFolderWorkspaceSupport")),
     (MenuId::MenubarFileMenu, None, "workbench.action.openWorkspace", "Open Wor&&kspace from File...", "2_open", 3., Some("enterMultiRootWorkspaceSupport"), Some("enterMultiRootWorkspaceSupport")),
     (MenuId::MenubarFileMenu, Some(MenuId::MenubarRecentMenu), "", "Open &&Recent", "2_open", 4., None, None),
@@ -286,6 +287,10 @@ const WORKBENCH_MENUS: &[Row] = &[
     // windowActions.ts (electron-browser) `CloseWindowAction`
     (MenuId::MenubarFileMenu, None, "workbench.action.closeWindow", "Clos&&e Window", "6_close", 4., None, None),
     (MenuId::MenubarFileMenu, None, "workbench.action.newWindow", "New &&Window", "1_new", 3., None, None),
+    // preferences.contribution.ts: macOS shows it under the application menu.
+    (MenuId::MenubarFileMenu, Some(MenuId::MenubarPreferencesMenu), "", "&&Preferences", "5_autosave", 2., Some("!isMacNative"), None),
+    // desktop.contribution.ts
+    (MenuId::MenubarFileMenu, None, "workbench.action.quit", "E&&xit", "z_Exit", 1., Some("!isMac"), None),
     (MenuId::MenubarRecentMenu, None, "workbench.action.openRecent", "&&More...", "y_more", 1., None, None),
     (MenuId::MenubarRecentMenu, None, "workbench.action.clearRecentFiles", "&&Clear Recently Opened...", "z_clear", 1., None, None),
     // suggestController.ts: the suggest widget's status bar
@@ -433,6 +438,8 @@ const WORKBENCH_MENUS: &[Row] = &[
     // walkThrough.contribution.ts
     (MenuId::MenubarHelpMenu, None, "workbench.action.showInteractivePlayground", "Editor Playgrou&&nd", "1_welcome", 3., None, None),
     (MenuId::MenubarHelpMenu, None, "workbench.action.openProcessExplorer", "Open &&Process Explorer", "5_tools", 2., None, None),
+    // windowActions.ts `ShowAboutDialogAction`: macOS shows it in the application menu.
+    (MenuId::MenubarHelpMenu, None, "workbench.action.showAboutDialog", "&&About", "z_about", 1., Some("!isMacNative"), None),
     // preferences.contribution.ts
     (MenuId::MenubarPreferencesMenu, None, "workbench.action.openGlobalKeybindings", "Keyboard Shortcuts", "2_configuration", 4., None, None),
     // configureSnippets.ts `ConfigureSnippetsAction`; the native menu shows the title, as the reference does.

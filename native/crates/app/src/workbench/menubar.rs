@@ -6,7 +6,12 @@ mod tests;
 
 use std::collections::BTreeMap;
 
-use gpui::{Action, AnyWindowHandle, App, Context, KeyBinding, Menu, MenuItem, OsAction, SystemMenuType, Window, actions};
+use std::cell::Cell;
+use std::rc::Rc;
+
+use gpui::{
+    Action, AnyWindowHandle, App, Bounds, Context, Div, InteractiveElement, KeyBinding, Menu, MenuItem, MouseButton, OsAction, ParentElement, Pixels, Rgba, SharedString, Styled, SystemMenuType, Window, WindowControlArea, actions, div, px,
+};
 #[cfg(target_os = "macos")]
 use objc2::{MainThreadMarker, sel};
 #[cfg(target_os = "macos")]
@@ -15,7 +20,7 @@ use objc2_app_kit::{NSApplication, NSMenuItem};
 use objc2_foundation::NSString;
 use serde_json::{Value, json};
 
-use super::Workbench;
+use super::{Workbench, output_view};
 use super::auxiliary_windows::{AuxiliaryWindow, window_workbench};
 use crate::keybindings::Chord;
 use super::workspace_actions::recent_openable;
@@ -210,6 +215,95 @@ impl Workbench {
         let outcome = self.execute_command(id, vec![json!({ "from": "menu" })], window, cx);
         super::keyboard::report_failure(outcome, cx);
     }
+
+    /// menubarControl.ts `CustomMenubarControl`, the menu bar titlebarPart.ts puts after the app icon on Windows:
+    /// a title per top-level menu, or one `menu` button under `compact`.
+    pub(super) fn custom_menubar(&self, foreground: Rgba, window: &Window, cx: &mut Context<Self>) -> Option<Div> {
+        // shortcut: `toggle` stays hidden, the bar does not show on Alt; upgrade with the menu bar's keyboard focus.
+        let setting = self.setting("window.menuBarVisibility");
+        let visibility = menubar_visibility(&setting);
+        if matches!(visibility, "hidden" | "toggle") {
+            return None;
+        }
+        let selection = self.color("menubar.selectionBackground");
+        let button = |id: SharedString, index: Option<usize>, cx: &mut Context<Self>| {
+            let bounds = Rc::new(Cell::new(Bounds::default()));
+            div()
+                .id(id)
+                .h_full()
+                .flex()
+                .items_center()
+                .occlude()
+                .child(output_view::bounds_tracker(bounds.clone()))
+                .on_mouse_down(MouseButton::Left, cx.listener(move |workbench, _, window, cx| workbench.show_custom_menu(index, bounds.get(), window, cx)))
+        };
+        let context = self.key_context(window);
+        let menubar = div().h_full().flex().text_size(px(13.)).text_color(foreground);
+        if visibility == "compact" {
+            let menu = button("menubar-compact".into(), None, cx).w(px(35.)).justify_center().hover(|menu| menu.bg(selection)).child(self.icon("menu", 16., 16., foreground));
+            return Some(menubar.child(menu));
+        }
+        let mut titles = Vec::new();
+        for (index, action) in menu_actions(&self.menus, MenuId::MenubarMainMenu, &context).into_iter().enumerate() {
+            let MenuAction::Submenu { title, .. } = action else { continue };
+            let group: SharedString = format!("menubar-{index}").into();
+            let label = div().px(px(8.)).rounded(px(5.)).line_height(px(22.)).group_hover(group.clone(), move |label| label.bg(selection)).child(mnemonic_menu_label(&title));
+            titles.push(button(group.clone(), Some(index), cx).group(group).child(label));
+        }
+        Some(menubar.children(titles))
+    }
+
+    /// Opens the menu bar's menu `index` below `anchor`, or under `compact` (`None`) a menu of the menus.
+    fn show_custom_menu(&mut self, index: Option<usize>, anchor: Bounds<Pixels>, window: &mut Window, cx: &mut Context<Self>) {
+        let menubar = self.menubar(window);
+        let actions = match index {
+            Some(index) => custom_menu_actions(&menubar, &menubar.menus[index].1),
+            None => menubar.menus.iter().map(|(title, actions)| MenuAction::Submenu { title: title.clone(), actions: custom_menu_actions(&menubar, actions), checked: false }).collect(),
+        };
+        let context = self.key_context(window);
+        self.show_context_menu_actions(actions, &context, anchor, Vec::new(), window, cx);
+    }
+
+    /// The window controls titlebarPart.ts leaves room for on Windows, as Electron's title bar overlay draws them
+    /// (titlebarpart.css `.window-icon`): minimize, maximize or restore and close, 46px each. Windows runs them
+    /// from their hit test areas.
+    pub(super) fn window_controls(&self, foreground: Rgba, window: &Window) -> Div {
+        let hover = if self.theme.kind.is_light() { gpui::rgba(0x0000001a) } else { gpui::rgba(0xffffff1a) };
+        let control = |id: &'static str, icon: &str, area: WindowControlArea, hover: Rgba| {
+            div().id(id).h_full().w(px(46.)).flex().items_center().justify_center().occlude().window_control_area(area).hover(move |control| control.bg(hover)).child(self.icon(icon, 16., 16., foreground))
+        };
+        let maximize = if window.is_maximized() { "chrome-restore" } else { "chrome-maximize" };
+        div()
+            .h_full()
+            .flex()
+            .child(control("window-minimize", "chrome-minimize", WindowControlArea::Min, hover))
+            .child(control("window-maximize", maximize, WindowControlArea::Max, hover))
+            .child(control("window-close", "chrome-close", WindowControlArea::Close, gpui::rgba(0xe81123e6)))
+    }
+}
+
+/// window.ts `getMenuBarVisibility` under the custom title bar: `default` and unknown values are `classic`.
+pub fn menubar_visibility(setting: &Value) -> &str {
+    match setting.as_str() {
+        Some(visibility @ ("classic" | "visible" | "toggle" | "hidden" | "compact")) => visibility,
+        _ => "classic",
+    }
+}
+
+/// menubarControl.ts `insertActionsBefore` off macOS: the update item and a separator come before About.
+pub fn custom_menu_actions(menubar: &Menubar, actions: &[MenuAction]) -> Vec<MenuAction> {
+    let mut items = Vec::new();
+    for action in actions {
+        if let MenuAction::Command { id, .. } = action
+            && id == "workbench.action.showAboutDialog"
+            && let Some((title, id, enabled)) = &menubar.update_item
+        {
+            items.push(MenuAction::Command { id: id.to_string(), title: mnemonic_menu_label(title), enabled: *enabled, checked: false, alt: None });
+            items.push(MenuAction::Separator);
+        }
+        items.push(action.clone());
+    }
+    items
 }
 
 fn collect_command_ids(actions: &[MenuAction], ids: &mut Vec<String>) {

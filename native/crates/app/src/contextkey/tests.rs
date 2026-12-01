@@ -405,6 +405,15 @@ fn resolves_false_constant_and_expressions() {
 }
 
 #[test]
+fn platform_keys_follow_the_os() {
+    let keys = ["isMac", "isMacNative", "isWindows", "isLinux", "isWeb"];
+    let values = |os| keys.map(|key| constant_in(os, key));
+    assert_eq!(values(Os::Macintosh), [Some(true), Some(true), Some(false), Some(false), Some(false)]);
+    assert_eq!(values(Os::Windows), [Some(false), Some(false), Some(true), Some(false), Some(false)]);
+    assert_eq!(values(Os::Linux), [Some(false), Some(false), Some(false), Some(true), Some(false)]);
+}
+
+#[test]
 fn issue_129625_removes_duplicated_terms_in_and_expressions() {
     assert_eq!(Expr::and(vec![has("A"), has("B"), has("A")]).unwrap().serialize(), "A && B");
 }

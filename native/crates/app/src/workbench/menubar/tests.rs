@@ -146,6 +146,47 @@ fn the_app_menu_shows_the_update_state_after_about(cx: &mut TestAppContext) {
     assert_eq!(item(crate::update::State::Uninitialized, cx), "-", "no update item: a separator before Preferences");
 }
 
+#[test]
+fn the_custom_menu_bar_visibility_defaults_to_classic() {
+    for (setting, visibility) in [(json!("compact"), "compact"), (json!("hidden"), "hidden"), (json!("toggle"), "toggle"), (json!("visible"), "visible"), (json!("default"), "classic"), (Value::Null, "classic")] {
+        assert_eq!(menubar_visibility(&setting), visibility, "{setting}");
+    }
+}
+
+/// menubarControl.ts `insertActionsBefore`: Windows' Help menu has the update item and a separator before About.
+#[gpui::test]
+fn the_custom_help_menu_shows_the_update_state_before_about(cx: &mut TestAppContext) {
+    let (workbench, cx) = workbench(None, cx);
+    workbench.update(cx, |workbench, _| workbench.update_state = crate::update::State::Idle { error: None, not_available: false });
+    let menubar = cx.update(|window, cx| workbench.read(cx).menubar(window));
+    let about = MenuAction::Command { id: "workbench.action.showAboutDialog".into(), title: "&&About".into(), enabled: true, checked: false, alt: None };
+    let help = custom_menu_actions(&menubar, &[MenuAction::Separator, about.clone()]);
+    let check = MenuAction::Command { id: "update.checkForUpdate".into(), title: "Check for Updates...".into(), enabled: true, checked: false, alt: None };
+    assert_eq!(help, [MenuAction::Separator, check, MenuAction::Separator, about]);
+}
+
+/// A title of the custom menu bar opens its menu as a context menu below it; `compact` lists the menus.
+#[gpui::test]
+fn a_custom_menu_bar_title_opens_its_menu(cx: &mut TestAppContext) {
+    let (workbench, cx) = workbench(None, cx);
+    let anchor = gpui::bounds(gpui::point(px(0.), px(0.)), gpui::size(px(30.), px(30.)));
+    let shown = |index, cx: &mut gpui::VisualTestContext| {
+        workbench.update_in(cx, |workbench, window, cx| {
+            workbench.show_custom_menu(index, anchor, window, cx);
+            let actions = workbench.context_menu.as_ref().unwrap().levels[0].actions.clone();
+            workbench.hide_context_menu(window, cx);
+            actions
+        })
+    };
+    let menubar = cx.update(|window, cx| workbench.read(cx).menubar(window));
+    assert_eq!(shown(Some(1), cx), menubar.menus[1].1);
+    let titles: Vec<String> = shown(None, cx).into_iter().map(|action| match action {
+        MenuAction::Submenu { title, .. } => title,
+        _ => "-".into(),
+    }).collect();
+    assert_eq!(titles, ["File", "Edit", "Selection", "View", "Go", "Help", "Preferences"]);
+}
+
 /// menubar.ts `setMacWindowMenu`: Always on Top, checked from the window level, then Switch Window.
 #[gpui::test]
 fn the_window_menu_has_always_on_top_and_switch_window(cx: &mut TestAppContext) {

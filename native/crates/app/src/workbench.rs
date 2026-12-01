@@ -304,6 +304,7 @@ use serde_json::Value;
 
 use crate::commands::Commands;
 use crate::contextkey;
+use crate::keybindings::{OS, Os};
 use crate::menus::MenuId;
 use crate::editor::EditorGroup;
 use crate::explorer::FileTree;
@@ -1349,6 +1350,8 @@ impl Workbench {
         let command_center_visible = !compact && self.setting("window.commandCenter") != Value::Bool(false);
         match (command_center_visible, is_tahoe_or_newer()) {
             (true, _) => 35.,
+            // titlebarPart.ts `minimumHeight`.
+            (false, _) if OS == Os::Windows => 30.,
             (false, true) => 32.,
             (false, false) => 28.,
         }
@@ -1430,6 +1433,8 @@ impl Workbench {
         });
         // On macOS a right-click or a Cmd+click on the title shows the title's own menu (titlebarPart.ts).
         let title = title
+            // Windows hit-tests the drag area before any listener runs: the command center blocks it.
+            .when(OS == Os::Windows && command_center_visible, |title| title.occlude())
             .on_mouse_down(MouseButton::Right, cx.listener(|workbench, event: &MouseDownEvent, window, cx| {
                 cx.stop_propagation();
                 workbench.show_title_bar_context_menu(MenuId::TitleBarTitleContext, event.position, window, cx);
@@ -1537,10 +1542,12 @@ impl Workbench {
         let right = div()
             .absolute()
             .top(px(7.5 - lift))
-            .right(px(12.))
+            // On Windows the toolbar ends at the window controls.
+            .right(px(if OS == Os::Windows { 138. + 12. } else { 12. }))
             .opacity(opacity)
             .flex()
             .gap(px(4.))
+            .when(OS == Os::Windows, |right| right.occlude())
             .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
             .when(!compact, |right| right.children(self.update_title_bar_entry(update_bar, !auxiliary, cx)))
             .child(title_bar_toolbar(actions_bar, div().flex().gap(px(4.)).children(actions), cx));
@@ -1554,6 +1561,13 @@ impl Workbench {
             .when_some(border, |bar, border| bar.border_b_1().border_color(border))
             .child(center)
             .child(right)
+            // titlebarPart.ts on Windows: the menu bar at the left, the window controls at the right, and the rest
+            // of the bar Windows' caption, which moves, snaps and maximizes the window.
+            .when(OS == Os::Windows, |bar| {
+                bar.window_control_area(gpui::WindowControlArea::Drag)
+                    .children((!auxiliary).then(|| self.custom_menubar(foreground, window, cx)).flatten().map(|menubar| div().absolute().left_0().top_0().h_full().opacity(opacity).child(menubar)))
+                    .child(div().absolute().right_0().top_0().h_full().child(self.window_controls(foreground, window)))
+            })
             // titlebarpart.css `.titlebar-drag-region`: the bar drags the window and a double click runs the system's
             // title bar action; the no-drag parts stop the press before it gets here.
             .on_mouse_down(MouseButton::Left, |event, window, _| match event.click_count {
