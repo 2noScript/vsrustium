@@ -70,7 +70,7 @@ pub fn tracked(settings: &Settings, file: &Path, size: u64) -> Option<Limits> {
         if relative.as_ref().is_some_and(|relative| expression.matches(relative, None, None).is_some()) {
             return None;
         }
-        let has_absolute_path = exclude.keys().any(|key| key.starts_with('/'));
+        let has_absolute_path = exclude.keys().any(|key| key.starts_with('/') || Path::new(key).is_absolute());
         if has_absolute_path && relative.as_deref() != Some(&*absolute) && expression.matches(&absolute, None, None).is_some() {
             return None;
         }

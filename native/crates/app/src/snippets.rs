@@ -302,8 +302,8 @@ fn to_valid_snippet(extension_name: &str, extension_root: &Path, snippet: &Value
     if !location.starts_with(extension_root) {
         return Err(format!(
             "Expected `contributes.{extension_name}.path` ({}) to be included inside extension's folder ({}). This might make the extension non-portable.",
-            location.display(),
-            extension_root.display()
+            crate::extension_point_messages::uri_path(&location),
+            crate::extension_point_messages::uri_path(extension_root)
         ));
     }
     let language = snippet.get("language").and_then(Value::as_str).filter(|language| !language.is_empty()).map(String::from);

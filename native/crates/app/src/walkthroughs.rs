@@ -34,10 +34,11 @@ pub struct StartEntry {
 }
 
 /// `startEntries`, in order (`rankElement` is `-order`).
-pub const START_ENTRIES: [StartEntry; 5] = [
+pub const START_ENTRIES: [StartEntry; 6] = [
     StartEntry { id: "welcome.showNewFileEntries", title: "New File...", description: "Open a new untitled text file, notebook, or custom editor.", icon: "new-file", when: None, command: "command:welcome.showNewFileEntries" },
     StartEntry { id: "topLevelOpenMac", title: "Open...", description: "Open a file or folder to start working", icon: "folder-opened", when: Some("!isWeb && isMac"), command: "command:workbench.action.files.openFileFolder" },
     StartEntry { id: "topLevelOpenFile", title: "Open File...", description: "Open a file to start working", icon: "go-to-file", when: Some("isWeb || !isMac"), command: "command:workbench.action.files.openFile" },
+    StartEntry { id: "topLevelOpenFolder", title: "Open Folder...", description: "Open a folder to start working", icon: "folder-opened", when: Some("!isWeb && !isMac"), command: "command:workbench.action.files.openFolder" },
     StartEntry { id: "topLevelOpenFolderWeb", title: "Open Folder...", description: "Open a folder to start working", icon: "folder-opened", when: Some("!openFolderWorkspaceSupport && workbenchState == 'workspace'"), command: "command:workbench.action.files.openFolderViaWorkspace" },
     StartEntry { id: "topLevelGitClone", title: "Clone Git Repository...", description: "Clone a remote repository to a local folder", icon: "source-control", when: Some("config.git.enabled && !git.missing"), command: "command:git.clone" },
 ];
@@ -827,8 +828,9 @@ mod tests {
     #[test]
     fn filters_start_entries_and_steps_by_when() {
         let shown = |context: &HashMap<String, Value>| START_ENTRIES.iter().filter(|entry| when_holds(entry.when, context)).map(|entry| entry.id).collect::<Vec<_>>();
-        assert_eq!(shown(&context(&[("config.git.enabled", json!(true))])), ["welcome.showNewFileEntries", "topLevelOpenMac", "topLevelGitClone"]);
-        assert_eq!(shown(&context(&[("config.git.enabled", json!(true)), ("git.missing", json!(true)), ("workbenchState", json!("workspace"))])), ["welcome.showNewFileEntries", "topLevelOpenMac"]);
+        let open: &[&str] = if cfg!(windows) { &["topLevelOpenFile", "topLevelOpenFolder"] } else { &["topLevelOpenMac"] };
+        assert_eq!(shown(&context(&[("config.git.enabled", json!(true))])), [&["welcome.showNewFileEntries"], open, &["topLevelGitClone"]].concat());
+        assert_eq!(shown(&context(&[("config.git.enabled", json!(true)), ("git.missing", json!(true)), ("workbenchState", json!("workspace"))])), [&["welcome.showNewFileEntries"], open].concat());
         let beginner = &built_in(Path::new("/app"))[2];
         let steps = |context: &HashMap<String, Value>| beginner.steps.iter().filter(|step| when_holds(step.when.as_deref(), context)).map(|step| step.id.as_str()).collect::<Vec<_>>();
         let empty_window = context(&[("config.git.enabled", json!(true)), ("workspaceFolderCount", json!(0)), ("isWorkspaceTrusted", json!(false))]);
@@ -860,7 +862,8 @@ mod tests {
         assert_eq!(walkthroughs[0].source, "Ext");
         let ids: Vec<&str> = walkthroughs[0].steps.iter().map(|step| step.id.as_str()).collect();
         assert_eq!(ids, ["pub.ext#tour#one", "pub.ext#tour#two"]);
-        assert_eq!(walkthroughs[0].steps[0].media, Media::Image { paths: ThemePaths { dark: "/ext/d.png".into(), light: "/ext/l.png".into(), hc_dark: "/ext/h.png".into(), hc_light: "/ext/l.png".into() }, alt_text: "A".into() });
+        let media = |name: &str| Path::new("/ext").join(name).to_string_lossy().into_owned();
+        assert_eq!(walkthroughs[0].steps[0].media, Media::Image { paths: ThemePaths { dark: media("d.png"), light: media("l.png"), hc_dark: media("h.png"), hc_light: media("l.png") }, alt_text: "A".into() });
         assert_eq!(walkthroughs[0].steps[1].media, Media::Markdown { path: "/ext/docs/two.md".into(), module: None, base: "/ext/docs".into(), root: "/ext".into() });
     }
 }

@@ -154,8 +154,8 @@ fn matches_pattern(pattern: &Value, path: &str) -> bool {
         return pattern == path || files::glob::match_pattern(pattern, path, options);
     }
     let base = pattern["baseUri"].as_object().map(|_| fs_path(&pattern["baseUri"])).or_else(|| pattern["base"].as_str().map(String::from)).unwrap_or_default();
-    let base = base.trim_end_matches('/');
-    let Some(relative) = path.strip_prefix(base).and_then(|rest| rest.strip_prefix('/')) else { return false };
+    let base = base.trim_end_matches(std::path::is_separator);
+    let Some(relative) = path.strip_prefix(base).and_then(|rest| rest.strip_prefix(std::path::is_separator)) else { return false };
     files::glob::match_pattern(pattern["pattern"].as_str().unwrap_or_default(), relative, options)
 }
 

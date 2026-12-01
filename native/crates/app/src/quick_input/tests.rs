@@ -374,7 +374,7 @@ fn path_labels_in_a_multi_root_workspace_start_with_the_folder_name() {
     let workspace = Workspace { file: Some(PathBuf::from("/test.code-workspace")), folders, transient: false };
     let label = |path: &str| path_label(Path::new(path), Some(&workspace));
     assert_eq!(label("/folder1/src/file"), "Sources \u{2022} file");
-    assert_eq!(label("/folder1/src/folder/file"), "Sources \u{2022} folder/file");
+    assert_eq!(label("/folder1/src/folder/file"), format!("Sources \u{2022} folder{}file", std::path::MAIN_SEPARATOR));
     assert_eq!(label("/folder1/src"), "Sources");
     assert_eq!(label("/folder1/other"), "/folder1/other");
     assert_eq!(label("/folder2/other"), "folder2 \u{2022} other");

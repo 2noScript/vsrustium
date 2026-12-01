@@ -201,6 +201,9 @@ fn resolve(base: &Path, path: &str) -> PathBuf {
 /// `starts_with` checks whole segments.
 fn comparison_key(path: &Path) -> String {
     let mut key = path.to_string_lossy().to_lowercase();
+    if cfg!(windows) {
+        key = key.replace('\\', "/");
+    }
     if !key.ends_with('/') {
         key.push('/');
     }

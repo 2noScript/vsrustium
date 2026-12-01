@@ -268,11 +268,11 @@ impl Workbench {
         let key = if relative { "explorer.copyRelativePathSeparator" } else { "explorer.copyPathSeparator" };
         let separator = match self.setting(key).as_str() {
             Some(separator @ ("/" | "\\")) => separator.to_string(),
-            _ => "/".to_string(),
+            _ => std::path::MAIN_SEPARATOR_STR.to_string(),
         };
         let workspace = self.workspace();
         let labels: Vec<String> = resources.iter().map(|path| crate::quick_input::path_label_without_prefix(path, workspace, relative, &separator)).collect();
-        cx.write_to_clipboard(gpui::ClipboardItem::new_string(labels.join("\n")));
+        cx.write_to_clipboard(gpui::ClipboardItem::new_string(labels.join(if cfg!(windows) { "\r\n" } else { "\n" })));
         Outcome::done()
     }
 

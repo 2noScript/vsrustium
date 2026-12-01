@@ -15,7 +15,7 @@ fn main() {
     collect_ts(&src.join("vs"), &mut files);
     files.sort();
     for file in files {
-        let module = file.strip_prefix(&src).unwrap().with_extension("").to_string_lossy().into_owned();
+        let module = file.strip_prefix(&src).unwrap().with_extension("").to_string_lossy().replace('\\', "/");
         let Ok(text) = std::fs::read_to_string(&file) else { continue };
         for captures in call.captures_iter(&text) {
             let key = captures.get(1).or(captures.get(2)).or(captures.get(3)).unwrap().as_str();

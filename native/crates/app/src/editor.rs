@@ -1976,7 +1976,11 @@ mod tests {
         };
         assert_eq!(uri("foo", "//testing/virtual.js"), (serde_json::json!("testing"), serde_json::json!("/virtual.js"), "foo://testing/virtual.js".to_string()));
         assert_eq!(uri("sc", "//auth"), (serde_json::json!("auth"), serde_json::json!(""), "sc://auth".to_string()));
-        assert_eq!(uri("file", "//w/a.ts"), (serde_json::json!(""), serde_json::json!("//w/a.ts"), "file:////w/a.ts".to_string()));
+        if cfg!(windows) {
+            assert_eq!(uri("file", "//w/a.ts"), (serde_json::json!("w"), serde_json::json!("/a.ts"), "file://w/a.ts".to_string()));
+        } else {
+            assert_eq!(uri("file", "//w/a.ts"), (serde_json::json!(""), serde_json::json!("//w/a.ts"), "file:////w/a.ts".to_string()));
+        }
     }
 
     #[test]

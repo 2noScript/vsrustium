@@ -2,18 +2,22 @@ use serde_json::json;
 
 use super::*;
 
-/// port/fixtures/settings-import: a home folder with VS Code, Cursor and VSCodium user data.
+/// port/fixtures/settings-import: a macOS home folder with VS Code, Cursor and VSCodium user data.
 fn fixture_home() -> PathBuf {
     PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../../../port/fixtures/settings-import")
 }
 
+fn fixture_sources() -> Vec<Source> {
+    sources_in(&fixture_home(), &fixture_home().join("Library/Application Support"))
+}
+
 fn source(name: &str) -> Source {
-    sources(&fixture_home()).into_iter().find(|source| source.name == name).unwrap()
+    fixture_sources().into_iter().find(|source| source.name == name).unwrap()
 }
 
 #[test]
 fn finds_the_three_editors() {
-    let names: Vec<&str> = sources(&fixture_home()).iter().map(|source| source.name).collect();
+    let names: Vec<&str> = fixture_sources().iter().map(|source| source.name).collect();
     assert_eq!(names, ["VS Code", "Cursor", "VSCodium"]);
     assert!(sources(Path::new("/nonexistent")).is_empty());
 }

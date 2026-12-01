@@ -123,7 +123,7 @@ impl Languages {
         }
         let location = crate::extension_point_messages::join_path(extension_location, path);
         Ok((!location.starts_with(extension_location)).then(|| {
-            format!("Expected `contributes.grammars.path` ({}) to be included inside extension's folder ({}). This might make the extension non-portable.", location.display(), extension_location.display())
+            format!("Expected `contributes.grammars.path` ({}) to be included inside extension's folder ({}). This might make the extension non-portable.", crate::extension_point_messages::uri_path(&location), crate::extension_point_messages::uri_path(extension_location))
         }))
     }
 

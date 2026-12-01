@@ -918,6 +918,9 @@ pub fn path_label(path: &Path, workspace: Option<&Workspace>) -> String {
             (true, false) => format!("{} \u{2022} {relative}", folder.name),
         };
     }
+    if cfg!(windows) {
+        return normalize_drive_letter(&path.to_string_lossy());
+    }
     if let Some(home) = std::env::var_os("HOME") {
         if let Ok(relative) = path.strip_prefix(&home) {
             return format!("~/{}", relative.to_string_lossy());
@@ -926,14 +929,23 @@ pub fn path_label(path: &Path, workspace: Option<&Workspace>) -> String {
     path.to_string_lossy().into_owned()
 }
 
+/// labels.ts `normalizeDriveLetter`, which labelService.ts applies on Windows in place of `tildify`: `c:\a` is `C:\a`.
+fn normalize_drive_letter(path: &str) -> String {
+    let mut chars = path.chars();
+    match (chars.next(), chars.next()) {
+        (Some(letter), Some(':')) if letter.is_ascii_alphabetic() => format!("{}{}", letter.to_ascii_uppercase(), &path[1..]),
+        _ => path.to_owned(),
+    }
+}
+
 /// `labelService.getUriLabel(uri, { relative, noPrefix: true, separator })` for a file: like `path_label` but
-/// without the folder name and the `~`, each `/` written as `separator`.
+/// without the folder name and the `~`, each `/` (and `\` on Windows) written as `separator`.
 pub fn path_label_without_prefix(path: &Path, workspace: Option<&Workspace>, relative: bool, separator: &str) -> String {
     let label = match workspace.filter(|_| relative).and_then(|workspace| workspace.folder_of(path)) {
         Some(folder) => path.iter().skip(folder.path.iter().count()).collect::<PathBuf>().to_string_lossy().into_owned(),
         None => path.to_string_lossy().into_owned(),
     };
-    label.replace('/', separator)
+    label.replace(['/', std::path::MAIN_SEPARATOR], separator)
 }
 
 /// labels.ts `shorten` with the posix separator: each path cut to the first shortest run of its segments that no

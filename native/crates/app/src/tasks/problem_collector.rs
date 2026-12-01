@@ -415,7 +415,7 @@ mod tests {
         assert!(changes.is_empty(), "the file is delivered once another file starts, and the last line has no break yet");
         collector.done(&service, &mut changes);
         let MarkerChange::Set { resource, markers, .. } = &changes[0] else { panic!() };
-        assert_eq!((resource.to_str().unwrap(), markers.len()), ("/a.go", 2));
+        assert_eq!((resource.as_path(), markers.len()), (std::path::Path::new("/a.go"), 2));
         assert_eq!(changes[1], MarkerChange::Set { owner: "go".into(), resource: "/b.go".into(), markers: vec![json!({ "severity": 8, "startLineNumber": 3, "startColumn": 1, "endLineNumber": 3, "endColumn": (1u64 << 31) - 1, "message": "z" })] });
         assert_eq!(changes[2], MarkerChange::Remove { owner: "go".into(), resources: vec!["/old.go".into()] });
         assert_eq!(collector.number_of_matches, 3);
@@ -429,7 +429,7 @@ mod tests {
         let mut changes = Vec::new();
         let events = collector.process_output("start\n/a.go:1: x\nend\n", &service, &mut changes);
         assert_eq!(events, [CollectorEvent::BackgroundProcessingBegins, CollectorEvent::BackgroundProcessingEnds]);
-        assert!(matches!(&changes[0], MarkerChange::Set { resource, .. } if resource.to_str() == Some("/a.go")));
+        assert!(matches!(&changes[0], MarkerChange::Set { resource, .. } if resource == std::path::Path::new("/a.go")));
         assert_eq!(changes[1], MarkerChange::Remove { owner: "go".into(), resources: vec!["/old.go".into()] });
     }
 }

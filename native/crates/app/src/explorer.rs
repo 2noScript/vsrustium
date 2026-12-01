@@ -848,19 +848,27 @@ mod tests {
         tree.rows().into_iter().map(|row| (row.name, row.depth)).collect()
     }
 
+    /// Windows opens a folder handle only with FILE_FLAG_BACKUP_SEMANTICS, and sets its time only with write access.
+    fn open_folder(folder: &Path) -> std::fs::File {
+        #[cfg(windows)]
+        return std::os::windows::fs::OpenOptionsExt::custom_flags(std::fs::OpenOptions::new().write(true), windows_sys::Win32::Storage::FileSystem::FILE_FLAG_BACKUP_SEMANTICS).open(folder).unwrap();
+        #[cfg(not(windows))]
+        std::fs::File::open(folder).unwrap()
+    }
+
     /// A folder unchanged for 2 s is read from disk once while its mtime stays; a change to its mtime reads it again.
     #[test]
     fn reads_a_folder_again_when_its_mtime_changes() {
         let root = std::env::temp_dir().join(format!("explorer-cache-test-{}", std::process::id()));
         std::fs::create_dir_all(&root).unwrap();
         std::fs::write(root.join("a.txt"), "").unwrap();
-        let set_mtime = |seconds_ago| std::fs::File::open(&root).unwrap().set_modified(SystemTime::now() - std::time::Duration::from_secs(seconds_ago)).unwrap();
+        let set_mtime = |seconds_ago| open_folder(&root).set_modified(SystemTime::now() - std::time::Duration::from_secs(seconds_ago)).unwrap();
         set_mtime(10);
         let mtime = std::fs::metadata(&root).unwrap().modified().unwrap();
         let tree = FileTree::new(Workspace::folder(root.clone()), crate::default_settings());
         assert_eq!(names(&tree), [("a.txt".to_string(), 1)]);
         std::fs::write(root.join("b.txt"), "").unwrap();
-        std::fs::File::open(&root).unwrap().set_modified(mtime).unwrap();
+        open_folder(&root).set_modified(mtime).unwrap();
         assert_eq!(names(&tree), [("a.txt".to_string(), 1)], "the mtime did not change, so the folder was not read");
         set_mtime(5);
         assert_eq!(names(&tree), [("a.txt".to_string(), 1), ("b.txt".to_string(), 1)]);
@@ -877,7 +885,7 @@ mod tests {
         let second = SystemTime::now().duration_since(UNIX_EPOCH).unwrap().as_secs() - 1;
         let fine = UNIX_EPOCH + Duration::new(second, 500_000_000);
         let whole = UNIX_EPOCH + Duration::from_secs(second + 1);
-        let set_mtime = |mtime| std::fs::File::open(&root).unwrap().set_modified(mtime).unwrap();
+        let set_mtime = |mtime| open_folder(&root).set_modified(mtime).unwrap();
         set_mtime(fine);
         let tree = FileTree::new(Workspace::folder(root.clone()), crate::default_settings());
         assert_eq!(names(&tree), [("a.txt".to_string(), 1)]);
@@ -1209,7 +1217,7 @@ mod tests {
         std::fs::create_dir_all(&root).unwrap();
         for (age, file) in [(3, "a.ts"), (1, "a.js"), (2, "c.md"), (4, "z.css"), (5, "0.md"), (0, "b/"), (5, "x/")] {
             let file = match file.strip_suffix('/') {
-                Some(folder) => std::fs::create_dir_all(root.join(folder)).and_then(|_| std::fs::File::open(root.join(folder))),
+                Some(folder) => std::fs::create_dir_all(root.join(folder)).map(|_| open_folder(&root.join(folder))),
                 None => std::fs::File::create(root.join(file)),
             };
             file.unwrap().set_modified(now - std::time::Duration::from_secs(age * 60)).unwrap();

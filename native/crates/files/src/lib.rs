@@ -212,7 +212,9 @@ pub trait FileSystem {
 
 /// `FileService.withProvider`: the provider's capabilities.
 fn with_provider(fs: &mut impl FileSystem, resource: &Resource) -> Result<u32> {
-    if resource.scheme == "file" && !resource.path.starts_with('/') {
+    // A `file` resource holds the fs path, which on Windows starts with a drive or `\\`.
+    let absolute = resource.path.starts_with('/') || cfg!(windows) && std::path::Path::new(&resource.path).is_absolute();
+    if resource.scheme == "file" && !absolute {
         return Err(operation_error(Operation::InvalidPath, format!("Unable to resolve filesystem provider with relative file path '{}'", resource.for_error())));
     }
     fs.capabilities(&resource.scheme).ok_or_else(|| FileError {

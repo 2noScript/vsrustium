@@ -88,8 +88,8 @@ pub(crate) fn open_system_urls(urls: Vec<String>, cx: &mut gpui::App) {
     let mut args = vec![String::new()];
     for url in urls {
         match Uri::parse(&url) {
-            // `Uri::new` makes a file path absolute: it starts with `/`, so it never reads as a flag.
-            Ok(uri) if uri.scheme == "file" => args.push(uri.path),
+            // An absolute `fsPath` starts with `/` or a drive letter, so it never reads as a flag.
+            Ok(uri) if uri.scheme == "file" => args.push(uri.fs_path()),
             _ => open_system_url(url, cx),
         }
     }
@@ -139,7 +139,8 @@ pub(super) async fn handle_url(workbench: &WeakEntity<Workbench>, uri: Uri, trus
 /// `getWindowOpenableFromProtocolUrl` and `shouldBlockOpenable` for a `file` url, opened in `gotoLineMode`.
 async fn open_file_url(workbench: &WeakEntity<Workbench>, raw_path: &str, new_window: bool, cx: &mut AsyncWindowContext) -> bool {
     let (path, line) = parse_line_and_column(raw_path);
-    let path = PathBuf::from(path);
+    // `URI.file(uri.fsPath)`: `/C:/a` is `c:\a` on Windows.
+    let path = PathBuf::from(Uri::file(&path).fs_path());
     let openable = Openable::of(path.clone());
     // A protocol url opens a workspace file, or a file or folder (`fileUri`).
     let what = match path.extension().is_some_and(|extension| extension == "code-workspace") {
@@ -282,6 +283,15 @@ impl Workbench {
 mod tests {
     use super::*;
 
+    fn url_path(path: &std::path::Path) -> String {
+        Uri::file(&path.to_string_lossy()).path
+    }
+
+    /// The path a file url opens: `fsPath` lowercases a Windows drive letter.
+    fn fs_path_of(path: &std::path::Path) -> PathBuf {
+        PathBuf::from(Uri::file(&path.to_string_lossy()).fs_path())
+    }
+
     #[test]
     fn parse_line_and_column_matches_extpath() {
         assert_eq!(parse_line_and_column("/a/b.ts:10:5"), ("/a/b.ts".into(), Some((10., 5.))));
@@ -302,10 +312,10 @@ mod tests {
         let settings = std::sync::Arc::new(std::sync::Mutex::new(config::service::Settings::load(config::registry::Registry::with_extensions(&[]), dir.join("User"), None)));
         let (workbench, cx) = cx.add_window_view(|_, cx| Workbench::new(theme, app_root.clone(), None, crate::languages::Languages::new(&[]), settings, crate::host_sync::HostSync::new(std::sync::mpsc::channel().0), cx));
         workbench.update(cx, |workbench, _| workbench.update_setting("security.promptForLocalFileProtocolHandling", json!(false)));
-        cx.cx.update(|cx| open_system_url(format!("{URL_PROTOCOL}://file{}:2:1", file.display()), cx));
+        cx.cx.update(|cx| open_system_url(format!("{URL_PROTOCOL}://file{}:2:1", url_path(&file)), cx));
         cx.run_until_parked();
         let opened = workbench.read_with(cx, |workbench, _| workbench.editors.active().map(|editor| (editor.document().path.clone(), editor.selections[0].start().line)));
-        assert_eq!(opened, Some((file, 1)));
+        assert_eq!(opened, Some((fs_path_of(&file), 1)));
         std::fs::remove_dir_all(dir).unwrap();
     }
 
@@ -324,12 +334,12 @@ mod tests {
         let settings = std::sync::Arc::new(std::sync::Mutex::new(config::service::Settings::load(config::registry::Registry::with_extensions(&[]), dir.join("User"), None)));
         let (workbench, cx) = cx.add_window_view(|_, cx| Workbench::new(theme, app_root.clone(), None, crate::languages::Languages::new(&[]), settings, crate::host_sync::HostSync::new(std::sync::mpsc::channel().0), cx));
         // NSURL `absoluteString`, as gpui hands it over.
-        let url = format!("file://{}", workspace_file.display()).replace(' ', "%20");
+        let url = Uri::file(&workspace_file.to_string_lossy()).to_string(false);
         cx.cx.update(|cx| open_system_urls(vec![url], cx));
         cx.run_until_parked();
         let windows: Vec<gpui::Entity<Workbench>> = cx.cx.update(|cx| cx.windows().into_iter().filter_map(|handle| handle.downcast::<Workbench>()).filter_map(|handle| handle.entity(cx).ok()).collect());
         let opened: Vec<Vec<PathBuf>> = windows.iter().filter(|other| **other != workbench).filter_map(|other| other.read_with(cx, |other, _| other.workspace().map(|workspace| workspace.folders.iter().map(|folder| folder.path.clone()).collect()))).collect();
-        assert_eq!(opened, [["one", "two", "three"].map(|folder| dir.join(folder)).to_vec()]);
+        assert_eq!(opened, [["one", "two", "three"].map(|folder| fs_path_of(&dir.join(folder))).to_vec()]);
         std::fs::remove_dir_all(dir).unwrap();
     }
 
@@ -347,7 +357,7 @@ mod tests {
         let settings = std::sync::Arc::new(std::sync::Mutex::new(config::service::Settings::load(config::registry::Registry::with_extensions(&[]), dir.join("User"), None)));
         let (workbench, cx) = cx.add_window_view(|_, cx| Workbench::new(theme, app_root.clone(), None, crate::languages::Languages::new(&[]), settings, crate::host_sync::HostSync::new(std::sync::mpsc::channel().0), cx));
         let open_from_finder = |cx: &mut gpui::VisualTestContext| {
-            cx.cx.update(|cx| open_system_urls(vec![format!("file://{}", file.display())], cx));
+            cx.cx.update(|cx| open_system_urls(vec![Uri::file(&file.to_string_lossy()).to_string(false)], cx));
             cx.run_until_parked();
         };
         workbench.update(cx, |workbench, _| workbench.update_setting("window.openFilesInNewWindow", json!("default")));
@@ -358,7 +368,7 @@ mod tests {
         cx.cx.update(|cx| cx.windows().into_iter().find(|handle| handle.downcast::<Workbench>().is_some_and(|handle| handle.entity(cx).is_ok_and(|other| other != workbench))).unwrap().update(cx, |_, window, _| window.remove_window()).unwrap());
         open_from_finder(cx);
         assert_eq!(cx.cx.update(|cx| cx.windows().len()), 1);
-        assert_eq!(workbench.read_with(cx, |workbench, _| workbench.editors.active().map(|editor| editor.document().path.clone())), Some(file));
+        assert_eq!(workbench.read_with(cx, |workbench, _| workbench.editors.active().map(|editor| editor.document().path.clone())), Some(fs_path_of(&file)));
         std::fs::remove_dir_all(dir).unwrap();
     }
 
@@ -397,13 +407,13 @@ mod tests {
         let settings = std::sync::Arc::new(std::sync::Mutex::new(config::service::Settings::load(config::registry::Registry::with_extensions(&[]), dir.join("User"), None)));
         let (workbench, cx) = cx.add_window_view(|_, cx| Workbench::new(theme, app_root.clone(), None, crate::languages::Languages::new(&[]), settings, crate::host_sync::HostSync::new(std::sync::mpsc::channel().0), cx));
         workbench.update(cx, |workbench, _| workbench.update_setting("security.promptForLocalFileProtocolHandling", json!(false)));
-        let url = format!("{URL_PROTOCOL}://file{}:2:1?windowId=_blank", file.display());
+        let url = format!("{URL_PROTOCOL}://file{}:2:1?windowId=_blank", url_path(&file));
         workbench.update_in(cx, |workbench, window, cx| workbench.open_protocol_url(&url, window, cx));
         cx.run_until_parked();
         assert!(workbench.read_with(cx, |workbench, _| workbench.editors.active().is_none()), "this window opens nothing");
         let others: Vec<gpui::Entity<Workbench>> = cx.cx.update(|cx| cx.windows().into_iter().filter_map(|handle| handle.downcast::<Workbench>()).filter_map(|handle| handle.entity(cx).ok()).collect());
         let opened: Vec<_> = others.iter().filter(|other| **other != workbench).map(|other| other.read_with(cx, |other, _| other.editors.active().map(|editor| (editor.document().path.clone(), editor.selections[0].start().line)))).collect();
-        assert_eq!(opened, [Some((file, 1))]);
+        assert_eq!(opened, [Some((fs_path_of(&file), 1))]);
         std::fs::remove_dir_all(dir).unwrap();
     }
 
@@ -420,11 +430,11 @@ mod tests {
         let settings = std::sync::Arc::new(std::sync::Mutex::new(config::service::Settings::load(config::registry::Registry::with_extensions(&[]), dir.join("User"), None)));
         let (workbench, cx) = cx.add_window_view(|_, cx| Workbench::new(theme, app_root.clone(), None, crate::languages::Languages::new(&[]), settings, crate::host_sync::HostSync::new(std::sync::mpsc::channel().0), cx));
         workbench.update(cx, |workbench, _| workbench.update_setting("security.promptForLocalFileProtocolHandling", json!(false)));
-        let link = format!("{URL_PROTOCOL}://file{}:2:1", file.display());
+        let link = format!("{URL_PROTOCOL}://file{}:2:1", url_path(&file));
         workbench.update_in(cx, |workbench, window, cx| workbench.open_webview_link(&link, &json!(false), window, cx));
         cx.run_until_parked();
         let opened = workbench.read_with(cx, |workbench, _| workbench.editors.active().map(|editor| editor.document().path.clone()));
-        assert_eq!(opened, Some(file));
+        assert_eq!(opened, Some(fs_path_of(&file)));
         std::fs::remove_dir_all(dir).unwrap();
     }
 

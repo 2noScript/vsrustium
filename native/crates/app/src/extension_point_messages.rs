@@ -194,7 +194,7 @@ fn icons(extensions: &[ScannedExtension]) {
             let location = join_path(&extension.location, font_path);
             if !location.starts_with(&extension.location) {
                 // Upstream's message uses `{0}` twice, so the font path stands in for the extension's folder.
-                return report(Severity::Warning, format!("Expected `contributes.icons.default.fontPath` ({0}) to be included inside extension's folder ({0}).", location.display()));
+                return report(Severity::Warning, format!("Expected `contributes.icons.default.fontPath` ({0}) to be included inside extension's folder ({0}).", uri_path(&location)));
             }
         }
     }
@@ -259,7 +259,12 @@ fn json_validation_registry(extensions: &[ScannedExtension]) {
 
 fn outside_message(point: &str, location: &Path, extension_location: &Path) -> String {
     let location = crate::editor_history::file_uri_string(location);
-    format!("Expected `contributes.{point}.url` ({location}) to be included inside extension's folder ({}). This might make the extension non-portable.", extension_location.display())
+    format!("Expected `contributes.{point}.url` ({location}) to be included inside extension's folder ({}). This might make the extension non-portable.", uri_path(extension_location))
+}
+
+/// A location as upstream's messages show `uri.path`: `/`-separated on Windows too.
+pub fn uri_path(location: &Path) -> String {
+    crate::uri::Uri::file(&location.to_string_lossy()).path
 }
 
 /// `resources.joinPath`: the relative path's `.` and `..` segments resolved against the root.
