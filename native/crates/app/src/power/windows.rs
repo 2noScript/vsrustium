@@ -1,7 +1,12 @@
-//! shortcut: no powerMonitor yet: active, on AC, no blockers and no events; port/ledger.md M24 row app/src/power.rs:9
-//! (GetLastInputInfo, GetSystemPowerStatus, PowerSetRequest, WM_POWERBROADCAST).
+//! shortcut: no powerMonitor yet: active, on AC and no events; port/ledger.md M24 row app/src/power.rs:9
+//! (GetLastInputInfo, GetSystemPowerStatus, WM_POWERBROADCAST).
 
 use futures::channel::mpsc::UnboundedSender;
+
+use windows_sys::Win32::Foundation::{CloseHandle, HANDLE, INVALID_HANDLE_VALUE};
+use windows_sys::Win32::System::Power::{POWER_REQUEST_TYPE, PowerClearRequest, PowerCreateRequest, PowerRequestDisplayRequired, PowerRequestExecutionRequired, PowerSetRequest};
+use windows_sys::Win32::System::SystemServices::POWER_REQUEST_CONTEXT_VERSION;
+use windows_sys::Win32::System::Threading::{POWER_REQUEST_CONTEXT_SIMPLE_STRING, REASON_CONTEXT, REASON_CONTEXT_0};
 
 use super::PowerEvent;
 
@@ -22,13 +27,34 @@ pub fn on_battery_power() -> bool {
     false
 }
 
-pub(super) type Assertion = ();
+/// The request handle as an address: BLOCKERS is a static, and a raw pointer is not `Send`.
+pub(super) type Assertion = (usize, POWER_REQUEST_TYPE);
 
-pub(super) fn create_assertion(_blocker_type: &str) -> Option<Assertion> {
-    None
+/// Chromium's power_save_blocker_win.cc: a power request, display required or execution required.
+pub(super) fn create_assertion(blocker_type: &str) -> Option<Assertion> {
+    let request_type = match blocker_type {
+        "prevent-display-sleep" => PowerRequestDisplayRequired,
+        _ => PowerRequestExecutionRequired,
+    };
+    let mut reason: Vec<u16> = "Electron".encode_utf16().chain([0]).collect();
+    let context = REASON_CONTEXT { Version: POWER_REQUEST_CONTEXT_VERSION, Flags: POWER_REQUEST_CONTEXT_SIMPLE_STRING, Reason: REASON_CONTEXT_0 { SimpleReasonString: reason.as_mut_ptr() } };
+    let request = unsafe { PowerCreateRequest(&context) };
+    if request == INVALID_HANDLE_VALUE {
+        return None;
+    }
+    if unsafe { PowerSetRequest(request, request_type) } == 0 {
+        unsafe { CloseHandle(request) };
+        return None;
+    }
+    Some((request as usize, request_type))
 }
 
-pub(super) fn release_assertion(_assertion: Assertion) {}
+pub(super) fn release_assertion((request, request_type): Assertion) {
+    unsafe {
+        PowerClearRequest(request as HANDLE, request_type);
+        CloseHandle(request as HANDLE);
+    }
+}
 
 pub fn watch(_events: UnboundedSender<PowerEvent>) {}
 
