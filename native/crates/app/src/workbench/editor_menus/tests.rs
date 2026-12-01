@@ -159,14 +159,14 @@ fn pinned_editors_go_first_and_survive_the_mass_closes(cx: &mut TestAppContext) 
     let sticky = |cx: &mut VisualTestContext| workbench.read_with(cx, |workbench, _| workbench.editors.editors.iter().map(|editor| editor.sticky).collect::<Vec<_>>());
     let active = |cx: &mut VisualTestContext| workbench.read_with(cx, |workbench, _| workbench.editors.active().unwrap().document().name());
     workbench.update_in(cx, |workbench, window, cx| window.focus(&workbench.editor_focus, cx));
-    cx.simulate_keystrokes("secondary-k shift-enter");
+    cx.simulate_keystrokes(&crate::keybindings::primary_keys("secondary-k shift-enter"));
     assert_eq!(open_names(&workbench, cx), ["c.txt", "a.txt", "b.txt"]);
     assert_eq!(sticky(cx), [true, false, false]);
     workbench.update_in(cx, |workbench, window, cx| workbench.show_tab_context_menu(0, super::point_anchor(point(px(200.), px(50.))), window, cx));
     assert!(menu_titles(&workbench, cx).contains(&"Unpin".to_string()));
     cx.simulate_keystrokes("escape");
 
-    cx.simulate_keystrokes("secondary-w");
+    cx.simulate_keystrokes(&crate::keybindings::primary_keys("secondary-w"));
     assert_eq!(open_names(&workbench, cx).len(), 3, "the keyboard does not close a sticky editor");
     assert_eq!(active(cx), "b.txt", "the most recent non-sticky editor opens instead");
     workbench.update_in(cx, |workbench, window, cx| drop(workbench.execute_command("workbench.action.closeEditorsInGroup", vec![], window, cx)));
@@ -179,7 +179,7 @@ fn pinned_editors_go_first_and_survive_the_mass_closes(cx: &mut TestAppContext) 
     cx.run_until_parked();
     assert_eq!(open_names(&workbench, cx), ["c.txt"]);
     workbench.update_in(cx, |workbench, window, cx| window.focus(&workbench.editor_focus, cx));
-    cx.simulate_keystrokes("secondary-k shift-enter");
+    cx.simulate_keystrokes(&crate::keybindings::primary_keys("secondary-k shift-enter"));
     assert_eq!(sticky(cx), [false], "the chord unpins a pinned editor");
     workbench.update_in(cx, |workbench, window, cx| drop(workbench.execute_command("workbench.action.pinEditor", vec![], window, cx)));
     workbench.update_in(cx, |workbench, window, cx| drop(workbench.execute_command("workbench.action.closeActivePinnedEditor", vec![], window, cx)));

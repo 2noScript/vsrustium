@@ -33,7 +33,7 @@ fn the_keyboard_focuses_moves_through_and_reveals_the_breadcrumbs(cx: &mut TestA
     };
     assert_eq!(state(cx), (None, false, true, Position::new(1, 2)));
 
-    cx.simulate_keystrokes("secondary-shift-;");
+    cx.simulate_keystrokes(&crate::keybindings::primary_keys("secondary-shift-;"));
     assert_eq!(state(cx), (Some(2), true, false, Position::new(1, 2)), "a.txt, A, run: the last item");
     cx.simulate_keystrokes("left left left");
     assert_eq!(state(cx).0, Some(0), "the focus stops at the first item");
@@ -42,7 +42,7 @@ fn the_keyboard_focuses_moves_through_and_reveals_the_breadcrumbs(cx: &mut TestA
     cx.simulate_keystrokes("space");
     assert_eq!(state(cx), (None, false, true, Position::new(0, 6)), "Space reveals A at the start of its name");
 
-    cx.simulate_keystrokes("secondary-shift-; escape");
+    cx.simulate_keystrokes(&crate::keybindings::primary_keys("secondary-shift-; escape"));
     assert_eq!(state(cx), (None, false, true, Position::new(0, 6)), "Escape focuses the editor");
 }
 
@@ -82,7 +82,7 @@ fn focus_and_select_shows_the_outline_picker(cx: &mut TestAppContext) {
     };
     let ids = |names: &[&str]| names.iter().map(|name| format!("root/provider_0/{name}")).collect::<Vec<_>>();
 
-    cx.simulate_keystrokes("secondary-shift-.");
+    cx.simulate_keystrokes(&crate::keybindings::primary_keys("secondary-shift-."));
     let (picker, active, _) = state(cx);
     assert_eq!(picker, Some((2, ids(&["A", "A/run", "A/stop", "B"]), Some(ids(&["A/run"])[0].clone()), true)), "run's picker, A expanded");
     assert!(active, "a showing picker keeps breadcrumbsActive");
@@ -159,7 +159,7 @@ fn a_click_shows_the_file_picker(cx: &mut TestAppContext) {
     assert_eq!((picker, path), (false, dir.join("b.txt")), "Enter opens b.txt and closes the picker");
 
     cx.simulate_click(file_item, gpui::Modifiers::none());
-    cx.simulate_keystrokes("up secondary-enter");
+    cx.simulate_keystrokes(&crate::keybindings::primary_keys("up secondary-enter"));
     workbench.read_with(cx, |workbench, _| {
         let groups = workbench.groups_in_grid_order();
         assert_eq!((groups.len(), workbench.editors.id), (2, groups[1]), "revealFocusedFromTreeAside opens to the side");
@@ -181,7 +181,7 @@ fn toggle_to_on_and_use_quick_pick(cx: &mut TestAppContext) {
         workbench.reload_changed_settings_files(cx);
     });
     cx.run_until_parked();
-    cx.simulate_keystrokes("secondary-shift-.");
+    cx.simulate_keystrokes(&crate::keybindings::primary_keys("secondary-shift-."));
     cx.run_until_parked();
     workbench.update(cx, |workbench, _| {
         assert_eq!(workbench.setting("breadcrumbs.enabled"), json!(true), "toggleToOn turns the breadcrumbs on");

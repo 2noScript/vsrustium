@@ -39,7 +39,7 @@ fn char_ranges_fill_the_line_break_only_for_model_decorations() {
 }
 
 fn file_uri(path: &Path) -> Value {
-    json!({ "scheme": "file", "path": path.to_string_lossy() })
+    crate::editor::uri_value("file", path)
 }
 
 fn tab_operations(receiver: &Receiver<HostMessage>) -> Vec<Value> {

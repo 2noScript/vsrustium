@@ -36,7 +36,7 @@ fn command<'a>(menubar: &'a Menubar, menu: &str, id: &str) -> &'a MenuAction {
 /// The Preferences menu is a top-level menu on macOS only, for the app menu; elsewhere it is in File.
 fn main_menu_titles() -> Vec<&'static str> {
     let mut titles = vec!["File", "Edit", "Selection", "View", "Go", "Help"];
-    if cfg!(target_os = "macos") {
+    if matches!(crate::keybindings::OS, crate::keybindings::Os::Macintosh) {
         titles.push("Preferences");
     }
     titles
@@ -233,7 +233,7 @@ fn open_recent_lists_folders_then_files_before_more(cx: &mut TestAppContext) {
         });
         workbench.read(cx).menubar(window)
     });
-    let (folder, file) = (Path::new("/tmp/a&b").display().to_string(), Path::new("/tmp/one.txt").display().to_string());
+    let (folder, file) = (crate::uri::Uri::file("/tmp/a&b").fs_path(), crate::uri::Uri::file("/tmp/one.txt").fs_path());
     assert_eq!(menubar.recent.iter().map(|(label, _)| label.as_str()).collect::<Vec<_>>(), [folder.as_str(), file.as_str()]);
     assert_eq!(menubar.recent_workspaces, 1);
     let (menus, _) = native_menus(&menubar);

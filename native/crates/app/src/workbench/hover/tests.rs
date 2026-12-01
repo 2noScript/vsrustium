@@ -165,11 +165,11 @@ fn title_bar_end(width: Pixels) -> Pixels {
     width - px(if cfg!(windows) { 138. } else { 0. })
 }
 
-const TOGGLE_PANEL: &str = if cfg!(target_os = "macos") { "Toggle Panel (⌘J)" } else { "Toggle Panel (Ctrl+J)" };
-const TOGGLE_SECONDARY_SIDE_BAR: &str = if cfg!(target_os = "macos") { "Toggle Secondary Side Bar (⌥⌘B)" } else { "Toggle Secondary Side Bar (Ctrl+Alt+B)" };
+const TOGGLE_PANEL: &str = if matches!(crate::keybindings::OS, crate::keybindings::Os::Macintosh) { "Toggle Panel (⌘J)" } else { "Toggle Panel (Ctrl+J)" };
+const TOGGLE_SECONDARY_SIDE_BAR: &str = if matches!(crate::keybindings::OS, crate::keybindings::Os::Macintosh) { "Toggle Secondary Side Bar (⌥⌘B)" } else { "Toggle Secondary Side Bar (Ctrl+Alt+B)" };
 
 /// toggleTabFocusMode.ts: Ctrl+Shift+M on macOS, Ctrl+M elsewhere.
-const TOGGLE_TAB_FOCUS: &str = if cfg!(target_os = "macos") { "ctrl-shift-m" } else { "ctrl-m" };
+const TOGGLE_TAB_FOCUS: &str = if matches!(crate::keybindings::OS, crate::keybindings::Os::Macintosh) { "ctrl-shift-m" } else { "ctrl-m" };
 
 fn wait(cx: &mut gpui::VisualTestContext, ms: u64) {
     cx.executor().advance_clock(Duration::from_millis(ms));

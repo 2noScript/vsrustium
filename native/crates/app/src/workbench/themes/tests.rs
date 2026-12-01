@@ -51,7 +51,7 @@ fn the_picker_previews_the_focused_theme_writes_the_accepted_one_and_escape_rest
     let sent = || messages.try_iter().filter(|message| !["$activateByEvent", "$initializeIsConnectionMetered"].contains(&message.method)).map(|message| (message.method, message.args)).collect::<Vec<(&str, Vec<Value>)>>();
     let user_settings = || std::fs::read_to_string(dir.join("User/settings.json")).ok();
 
-    cx.simulate_keystrokes("secondary-k secondary-t");
+    cx.simulate_keystrokes(&crate::keybindings::primary_keys("secondary-k secondary-t"));
     assert_eq!(
         workbench.read_with(cx, rows),
         [
@@ -98,7 +98,7 @@ fn the_picker_previews_the_focused_theme_writes_the_accepted_one_and_escape_rest
     assert_eq!(sent(), [("$onColorThemeChange", vec![json!("dark")]), ("$acceptSyntaxHighlightingThemeChanged", vec![])]);
     assert_eq!(user_settings(), None, "restoring the current theme writes nothing");
 
-    cx.simulate_keystrokes("secondary-k secondary-t");
+    cx.simulate_keystrokes(&crate::keybindings::primary_keys("secondary-k secondary-t"));
     cx.simulate_input("quiet");
     cx.simulate_keystrokes("enter");
     cx.run_until_parked();
@@ -110,7 +110,7 @@ fn the_picker_previews_the_focused_theme_writes_the_accepted_one_and_escape_rest
     assert_eq!(methods, ["$onColorThemeChange", "$acceptSyntaxHighlightingThemeChanged", "$acceptConfigurationChanged"]);
 
     // Picking the default again removes the user value (`updateValue` without a target).
-    cx.simulate_keystrokes("secondary-k secondary-t");
+    cx.simulate_keystrokes(&crate::keybindings::primary_keys("secondary-k secondary-t"));
     cx.simulate_input("dark 2026");
     cx.simulate_keystrokes("enter");
     assert_eq!(theme_id(cx), "Dark 2026");

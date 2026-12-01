@@ -36,7 +36,7 @@ fn workbench_with_folder<'a>(name: &str, folder: bool, cx: &'a mut TestAppContex
 }
 
 fn file_uri(path: &Path) -> Value {
-    json!({ "scheme": "file", "path": path.to_string_lossy() })
+    crate::editor::uri_value("file", path)
 }
 
 fn run(workbench: &gpui::Entity<Workbench>, cx: &mut VisualTestContext, command: &str, args: Vec<Value>) {
@@ -71,7 +71,7 @@ fn open_merge_editor_resets_the_conflict_and_accepts_incoming(cx: &mut TestAppCo
 
     let opened = receiver.try_iter().filter(|message| message.method == "$acceptTabOperation").map(|message| message.args[0].clone()).filter(|operation| operation["kind"] == 0).last().unwrap();
     assert_eq!(opened["tabDto"]["input"]["kind"], 3);
-    assert_eq!(opened["tabDto"]["input"]["result"]["path"], json!(dir.join("result.txt").to_string_lossy()));
+    assert_eq!(opened["tabDto"]["input"]["result"]["path"], file_uri(&dir.join("result.txt"))["path"]);
 
     run(&workbench, cx, "merge.goToNextUnhandledConflict", Vec::new());
     run(&workbench, cx, "merge.toggleActiveConflictInput1", Vec::new());
@@ -202,7 +202,7 @@ fn toggle_between_inputs_moves_the_keyboard_focus(cx: &mut TestAppContext) {
     open_with_keybindings(&workbench, &dir, cx);
     let focus = |cx: &mut VisualTestContext| workbench.update_in(cx, |workbench, window, _| (workbench.editors.active_merge().unwrap().focused_input, workbench.key_context(window)["isMergeResultEditor"].clone()));
     assert_eq!(focus(cx), (None, json!(true)));
-    cx.simulate_keystrokes("shift-secondary-t");
+    cx.simulate_keystrokes(&crate::keybindings::primary_keys("shift-secondary-t"));
     assert_eq!(focus(cx), (Some(Input::One), json!(false)));
     cx.simulate_keystrokes("x");
     let texts = workbench.read_with(cx, |workbench, _| {
@@ -211,9 +211,9 @@ fn toggle_between_inputs_moves_the_keyboard_focus(cx: &mut TestAppContext) {
         (text(&merge.input1.side), text(&merge.result))
     });
     assert_eq!(texts, ("one\nTWO incoming\nthree".to_string(), "one\ntwo\nthree".to_string()), "a focused input takes no typing");
-    cx.simulate_keystrokes("shift-secondary-t");
+    cx.simulate_keystrokes(&crate::keybindings::primary_keys("shift-secondary-t"));
     assert_eq!(focus(cx), (Some(Input::Two), json!(false)));
-    cx.simulate_keystrokes("shift-secondary-t");
+    cx.simulate_keystrokes(&crate::keybindings::primary_keys("shift-secondary-t"));
     assert_eq!(focus(cx), (Some(Input::One), json!(false)));
     std::fs::remove_dir_all(dir).unwrap();
 }
@@ -339,7 +339,7 @@ fn a_long_result_path_is_cut_before_the_conflict_counter(cx: &mut TestAppContext
     assert!(path.right() <= counter.left(), "the path {path:?} ends before the counter {counter:?}");
     assert!(counter.right() <= width, "the counter {counter:?} stays in the window {width:?}");
     let shown = workbench.read_with(cx, |workbench, _| workbench.merge_result_path(workbench.merge_result().unwrap()));
-    assert_eq!(shown, format!("{}/result.txt", "a".repeat(200)), "the path is relative to the folder");
+    assert_eq!(shown, Path::new(&"a".repeat(200)).join("result.txt").display().to_string(), "the path is relative to the folder");
     std::fs::remove_dir_all(dir).unwrap();
 }
 

@@ -28,7 +28,7 @@ fn open(workbench: &gpui::Entity<Workbench>, args: Vec<Value>, cx: &mut VisualTe
 }
 
 fn file_uri(path: &Path) -> Value {
-    json!({ "scheme": "file", "path": path.to_string_lossy() })
+    crate::editor::uri_value("file", path)
 }
 
 #[gpui::test]

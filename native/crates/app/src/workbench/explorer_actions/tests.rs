@@ -150,7 +150,7 @@ fn rename_copy_paste_cut_delete_and_undo(cx: &mut TestAppContext) {
     cx.run_until_parked();
     cx.update(|window, _| window.activate_window());
     cx.run_until_parked();
-    cx.simulate_keystrokes("secondary-a");
+    cx.simulate_keystrokes(&crate::keybindings::primary_keys("secondary-a"));
     cx.simulate_input("c.txt");
     cx.simulate_keystrokes("enter");
     cx.run_until_parked();
@@ -158,34 +158,34 @@ fn rename_copy_paste_cut_delete_and_undo(cx: &mut TestAppContext) {
     // The renamed row keeps its selection (explorerService.ts renames the model element in place).
     assert_eq!(workbench.read_with(cx, |workbench, _| workbench.folder.as_ref().unwrap().selected.clone()), [dir.join("c.txt")]);
 
-    cx.simulate_keystrokes("secondary-c secondary-v");
+    cx.simulate_keystrokes(&crate::keybindings::primary_keys("secondary-c secondary-v"));
     cx.run_until_parked();
     assert_eq!(names(&dir), ["c copy.txt", "c.txt", "sub"]);
     select(&workbench, &dir.join("c.txt"), cx);
-    cx.simulate_keystrokes("secondary-v");
+    cx.simulate_keystrokes(&crate::keybindings::primary_keys("secondary-v"));
     cx.run_until_parked();
     assert_eq!(names(&dir), ["c copy 2.txt", "c copy.txt", "c.txt", "sub"]);
 
-    cx.simulate_keystrokes("secondary-z");
+    cx.simulate_keystrokes(&crate::keybindings::primary_keys("secondary-z"));
     cx.run_until_parked();
     assert_eq!(names(&dir), ["c copy.txt", "c.txt", "sub"]);
-    cx.simulate_keystrokes("shift-secondary-z");
+    cx.simulate_keystrokes(&crate::keybindings::primary_keys("shift-secondary-z"));
     cx.run_until_parked();
     assert_eq!(names(&dir), ["c copy 2.txt", "c copy.txt", "c.txt", "sub"]);
 
     select(&workbench, &dir.join("c copy 2.txt"), cx);
-    cx.simulate_keystrokes("secondary-x");
+    cx.simulate_keystrokes(&crate::keybindings::primary_keys("secondary-x"));
     assert!(workbench.read_with(cx, |workbench, _| workbench.folder.as_ref().unwrap().is_cut(&dir.join("c copy 2.txt"))));
     select(&workbench, &dir.join("sub"), cx);
-    cx.simulate_keystrokes("secondary-v");
+    cx.simulate_keystrokes(&crate::keybindings::primary_keys("secondary-v"));
     cx.run_until_parked();
     assert_eq!(names(&dir.join("sub")), ["c copy 2.txt"]);
 
     select(&workbench, &dir.join("c copy.txt"), cx);
-    cx.simulate_keystrokes(if cfg!(target_os = "macos") { "alt-cmd-backspace" } else { "shift-delete" });
+    cx.simulate_keystrokes(if matches!(crate::keybindings::OS, crate::keybindings::Os::Macintosh) { "alt-cmd-backspace" } else { "shift-delete" });
     cx.run_until_parked();
     assert_eq!(names(&dir), ["c.txt", "sub"]);
-    cx.simulate_keystrokes("secondary-z");
+    cx.simulate_keystrokes(&crate::keybindings::primary_keys("secondary-z"));
     cx.run_until_parked();
     assert_eq!(names(&dir), ["c copy.txt", "c.txt", "sub"], "undo restores the deleted file");
     std::fs::remove_dir_all(&dir).unwrap();
@@ -200,7 +200,7 @@ fn cmd_v_pastes_the_files_finder_copied(cx: &mut TestAppContext) {
     std::fs::write(finder.join("from-finder.txt"), "finder").unwrap();
     select(&workbench, &dir.join("sub"), cx);
     cx.write_to_clipboard(gpui::ClipboardItem { entries: vec![gpui::ClipboardEntry::ExternalPaths(gpui::ExternalPaths(vec![finder.join("from-finder.txt")].into()))] });
-    cx.simulate_keystrokes("secondary-v");
+    cx.simulate_keystrokes(&crate::keybindings::primary_keys("secondary-v"));
     cx.run_until_parked();
     assert_eq!(names(&dir.join("sub")), ["from-finder.txt"]);
     assert_eq!(std::fs::read_to_string(dir.join("sub/from-finder.txt")).unwrap(), "finder");
@@ -306,7 +306,7 @@ fn copy_path_copies_the_selected_items_paths(cx: &mut TestAppContext) {
     let clipboard = |cx: &mut VisualTestContext| cx.read_from_clipboard().and_then(|item| item.text()).unwrap();
     select(&workbench, &dir.join("sub"), cx);
     // fileCommands.ts: Shift+Alt+C and Ctrl+K Ctrl+Shift+C on Windows.
-    let (copy_path, copy_relative_path) = if cfg!(target_os = "macos") { ("alt-cmd-c", "shift-alt-cmd-c") } else { ("shift-alt-c", "ctrl-k ctrl-shift-c") };
+    let (copy_path, copy_relative_path) = if matches!(crate::keybindings::OS, crate::keybindings::Os::Macintosh) { ("alt-cmd-c", "shift-alt-cmd-c") } else { ("shift-alt-c", "ctrl-k ctrl-shift-c") };
     cx.simulate_keystrokes(copy_path);
     assert_eq!(clipboard(cx), dir.join("sub").to_string_lossy());
     cx.simulate_keystrokes(copy_relative_path);
@@ -762,7 +762,7 @@ fn keys_move_the_focus_expand_collapse_select_and_open(cx: &mut TestAppContext) 
     assert_eq!(focused(&workbench, cx), Some(dir.join("sub/b.txt")));
     assert_eq!(selected(cx), [dir.join("sub/b.txt")], "shift-up adds the row it moves to");
     cx.simulate_keystrokes("home");
-    cx.simulate_keystrokes("secondary-a");
+    cx.simulate_keystrokes(&crate::keybindings::primary_keys("secondary-a"));
     assert_eq!(selected(cx), [dir.join("sub"), dir.join("sub/b.txt"), dir.join("a.txt")]);
     cx.simulate_keystrokes("escape");
     assert_eq!(selected(cx), Vec::<PathBuf>::new(), "escape clears a multi-selection and keeps the focus");
@@ -772,12 +772,12 @@ fn keys_move_the_focus_expand_collapse_select_and_open(cx: &mut TestAppContext) 
     let active = |cx: &mut VisualTestContext| workbench.read_with(cx, |workbench, _| workbench.editors.active().map(|editor| editor.document().path.clone()));
     assert_eq!(active(cx), Some(dir.join("a.txt")), "space opens a file");
     assert!(workbench.update_in(cx, |workbench, window, _| workbench.explorer.focus.is_focused(window)), "space keeps the focus");
-    cx.simulate_keystrokes(if cfg!(target_os = "macos") { "up cmd-down" } else { "up enter" });
+    cx.simulate_keystrokes(if matches!(crate::keybindings::OS, crate::keybindings::Os::Macintosh) { "up cmd-down" } else { "up enter" });
     assert_eq!(active(cx), Some(dir.join("sub/b.txt")), "cmd-down opens a file and passes the focus");
     assert!(workbench.update_in(cx, |workbench, window, _| workbench.editor_focus.is_focused(window)));
 
     workbench.update_in(cx, |workbench, window, cx| window.focus(&workbench.explorer.focus.clone(), cx));
-    cx.simulate_keystrokes("secondary-left");
+    cx.simulate_keystrokes(&crate::keybindings::primary_keys("secondary-left"));
     assert_eq!(rows(&workbench, cx), ["sub", "a.txt"], "cmd-left collapses every folder");
     std::fs::remove_dir_all(&dir).unwrap();
 }
@@ -828,7 +828,7 @@ fn find_filters_the_tree_by_a_file_search_and_restores_it_on_close(cx: &mut Test
     std::fs::write(dir.join("sub/needle.rs"), "").unwrap();
     std::fs::write(dir.join("other.md"), "").unwrap();
     select(&workbench, &dir.join("a.txt"), cx);
-    cx.simulate_keystrokes("alt-secondary-f");
+    cx.simulate_keystrokes(&crate::keybindings::primary_keys("alt-secondary-f"));
     assert!(workbench.update_in(cx, |workbench, window, _| workbench.explorer.find.is_open() && workbench.explorer.find.focus.is_focused(window)));
 
     // Highlight mode keeps every row; no row's name matches, so the focus stays.
@@ -848,7 +848,7 @@ fn find_filters_the_tree_by_a_file_search_and_restores_it_on_close(cx: &mut Test
     assert_eq!(rows(&workbench, cx), ["sub", "a.txt", "other.md"], "the session's view state comes back");
     assert_eq!(focused(&workbench, cx), Some(dir.join("a.txt")));
 
-    cx.simulate_keystrokes("alt-secondary-f");
+    cx.simulate_keystrokes(&crate::keybindings::primary_keys("alt-secondary-f"));
     settle_find(cx);
     assert_eq!(workbench.read_with(cx, |workbench, _| workbench.explorer.find.input.value.clone()), "needle", "the widget reopens with the last pattern");
     assert_eq!(rows(&workbench, cx), ["sub", "needle.rs"]);

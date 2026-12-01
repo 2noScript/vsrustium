@@ -21,7 +21,8 @@ fn request_paths_become_uris_and_response_uris_become_paths() {
 
     let response = json!({ "type": "response", "success": true, "command": "stackTrace", "body": { "stackFrames": [{ "id": 1, "source": { "path": { "scheme": "file", "path": "/a/b.js" } } }, { "id": 2 }] } });
     let converted = from_adapter_paths(&response);
-    assert_eq!(converted["body"]["stackFrames"][0]["source"]["path"], "/a/b.js");
+    let fs_path = if cfg!(windows) { "\\a\\b.js" } else { "/a/b.js" };
+    assert_eq!(converted["body"]["stackFrames"][0]["source"]["path"], fs_path);
     let event = json!({ "type": "event", "event": "output", "body": { "output": "x", "source": { "path": { "scheme": "untitled", "path": "Untitled-1" } } } });
     assert_eq!(from_adapter_paths(&event)["body"]["source"]["path"], "untitled:Untitled-1");
 }

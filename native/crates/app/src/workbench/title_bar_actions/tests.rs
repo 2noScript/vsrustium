@@ -79,7 +79,7 @@ fn the_title_bar_menus_toggle_the_command_center_and_the_layout_controls(cx: &mu
         let rows = input.order.iter().map(|row| &input.rows[*row]);
         (input.input_box.value.clone(), rows.map(|row| format!("{}|{}|{:?}", row.item.label, row.item.description.clone().unwrap_or_default(), row.item.keybinding)).collect::<Vec<_>>())
     });
-    let (go_to_file, commands, symbols) = if cfg!(target_os = "macos") {
+    let (go_to_file, commands, symbols) = if matches!(crate::keybindings::OS, crate::keybindings::Os::Macintosh) {
         (r#"[["⌘", "P"]]"#, r#"[["⇧", "⌘", "P"]]"#, r#"[["⇧", "⌘", "O"]]"#)
     } else {
         (r#"[["Ctrl", "P"]]"#, r#"[["Ctrl", "Shift", "P"]]"#, r#"[["Ctrl", "Shift", "O"]]"#)

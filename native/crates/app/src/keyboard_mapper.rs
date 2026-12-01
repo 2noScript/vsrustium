@@ -13,7 +13,7 @@ use serde_json::Value;
 
 use crate::keybindings::key_codes::KEY_CODES;
 use crate::keybindings::scan_codes::SCAN_CODE_INFO;
-use crate::keybindings::{Chord, electron_key, with_modifiers};
+use crate::keybindings::{Chord, OS, Os, aria_modifier_labels, electron_key, ui_modifier_labels, user_settings_modifier_labels, with_modifiers};
 use crate::keyboard_layout::KeyEvent;
 
 /// `ScanCodeChord`: `scan_code` indexes `SCAN_CODE_INFO`.
@@ -153,8 +153,10 @@ pub fn event_chord(keystroke: &gpui::Keystroke) -> Chord {
 }
 
 pub struct KeyboardMapper {
-    /// The mapper's `_OS` is Linux.
+    /// The mapper's `_OS` is Linux, for Electron's OEM key accelerators.
     linux: bool,
+    /// The `_OS` its labels are in: this build's `OS`, so Linux keeps the macOS labels of its macOS table until M23.
+    os: Os,
     is_us_standard: bool,
     map_alt_gr_to_ctrl_alt: bool,
     /// The layout's characters per scan code, for `dump_debug_info`.
@@ -171,6 +173,7 @@ impl KeyboardMapper {
         let count = SCAN_CODE_INFO.len();
         let mut mapper = KeyboardMapper {
             linux: cfg!(target_os = "linux"),
+            os: OS,
             is_us_standard,
             map_alt_gr_to_ctrl_alt,
             code_info: HashMap::new(),
@@ -412,6 +415,9 @@ impl KeyboardMapper {
 
     /// `getUILabelForScanCodeChord`: arrows as arrows on macOS.
     fn ui_key_label(&self, chord: &ScanCodeChord) -> Option<String> {
+        if self.os != Os::Macintosh {
+            return self.key_label(chord);
+        }
         let arrow = match SCAN_CODE_INFO[chord.scan_code].0 {
             "ArrowLeft" => "←",
             "ArrowUp" => "↑",
@@ -483,15 +489,16 @@ impl KeyboardMapper {
     }
 
     pub fn label(&self, chords: &[ScanCodeChord]) -> Option<String> {
-        to_label(chords, ["\u{2303}", "⇧", "⌥", "⌘"], "", |chord| self.ui_key_label(chord))
+        let (modifiers, separator) = ui_modifier_labels(self.os);
+        to_label(chords, modifiers, separator, |chord| self.ui_key_label(chord))
     }
 
     pub fn aria_label(&self, chords: &[ScanCodeChord]) -> Option<String> {
-        to_label(chords, ["Control", "Shift", "Option", "Command"], "+", |chord| self.key_label(chord))
+        to_label(chords, aria_modifier_labels(self.os), "+", |chord| self.key_label(chord))
     }
 
     pub fn user_settings_label(&self, chords: &[ScanCodeChord]) -> Option<String> {
-        to_label(chords, ["ctrl", "shift", "alt", "cmd"], "+", |chord| self.user_settings_key_label(chord))
+        to_label(chords, user_settings_modifier_labels(self.os), "+", |chord| self.user_settings_key_label(chord))
     }
 
     /// `getElectronAccelerator`: none for chords and a lone modifier.
@@ -500,7 +507,8 @@ impl KeyboardMapper {
         if chord.is_duplicate_modifier_case() {
             return None;
         }
-        to_label(chords, ["Ctrl", "Shift", "Alt", "Cmd"], "+", |chord| self.electron_key_label(chord))
+        let meta = if self.os == Os::Macintosh { "Cmd" } else { "Super" };
+        to_label(chords, ["Ctrl", "Shift", "Alt", meta], "+", |chord| self.electron_key_label(chord))
     }
 
     pub fn is_wysiwyg_keybinding(&self, chords: &[ScanCodeChord]) -> bool {
@@ -509,7 +517,7 @@ impl KeyboardMapper {
 
     /// The key caps `KeybindingLabel` draws for one chord: each modifier, then the UI key label.
     pub fn key_caps(&self, chord: &ScanCodeChord) -> Vec<String> {
-        let mut caps: Vec<String> = ["\u{2303}", "⇧", "⌥", "⌘"].into_iter().zip(chord.modifiers()).filter(|(_, pressed)| *pressed).map(|(symbol, _)| symbol.to_string()).collect();
+        let mut caps: Vec<String> = ui_modifier_labels(self.os).0.into_iter().zip(chord.modifiers()).filter(|(_, pressed)| *pressed).map(|(symbol, _)| symbol.to_string()).collect();
         if let Some(key) = self.ui_key_label(chord).filter(|key| !key.is_empty()) {
             caps.push(key);
         }

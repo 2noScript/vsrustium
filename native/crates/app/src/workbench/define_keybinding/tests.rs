@@ -131,18 +131,18 @@ fn define_keybinding_inserts_a_rule_into_the_user_keybindings_json(cx: &mut Test
 
     workbench.update_in(cx, |workbench, window, cx| workbench.open_file(dir.join("other.json"), true, window, cx));
     cx.run_until_parked();
-    cx.simulate_keystrokes("secondary-k secondary-k");
+    cx.simulate_keystrokes(&crate::keybindings::primary_keys("secondary-k secondary-k"));
     assert!(!workbench.read_with(cx, |workbench, _| workbench.define_widget_shown(true)), "another file has no Define Keybinding");
 
     workbench.update_in(cx, |workbench, window, cx| workbench.open_disk_resource(files::user_data::SCHEME, file.clone(), true, window, cx));
     cx.run_until_parked();
-    cx.simulate_keystrokes("secondary-k secondary-k");
+    cx.simulate_keystrokes(&crate::keybindings::primary_keys("secondary-k secondary-k"));
     cx.run_until_parked();
     assert!(
         workbench.read_with(cx, |workbench, _| workbench.define_widget_shown(true)),
         "Cmd+K Cmd+K shows the define widget over keybindings.json"
     );
-    cx.simulate_keystrokes("secondary-u enter");
+    cx.simulate_keystrokes(&crate::keybindings::primary_keys("secondary-u enter"));
     let text = workbench.read_with(cx, |workbench, _| workbench.editors.active().unwrap().document().lines.join("\n"));
     // SmartSnippetInserter puts it right after `[`; the snippet's tabs become the file's 4 spaces.
     assert_eq!(text, "[{\n    \"key\": \"cmd+u\",\n    \"command\": \"commandId\",\n    \"when\": \"editorTextFocus\"\n}\n]");

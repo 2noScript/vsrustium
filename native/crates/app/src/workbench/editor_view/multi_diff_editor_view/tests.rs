@@ -28,7 +28,7 @@ fn workbench_in<'a>(name: &str, cx: &'a mut TestAppContext) -> (PathBuf, gpui::E
 }
 
 fn file_uri(path: &Path) -> Value {
-    json!({ "scheme": "file", "path": path.to_string_lossy() })
+    crate::editor::uri_value("file", path)
 }
 
 #[gpui::test]
@@ -317,9 +317,10 @@ fn every_file_side_asks_for_its_commenting_ranges(cx: &mut TestAppContext) {
         workbench.handle_comments_request("$updateCommentingRanges", &[json!(1)], window, cx);
     });
     cx.run_until_parked();
-    let asked: Vec<Value> = receiver.try_iter().filter(|message| message.method == "$provideCommentingRanges").map(|message| message.args[1]["path"].clone()).collect();
+    // fsPath: a model keyed by its URI string comes back with a lowercase drive letter on Windows.
+    let asked: Vec<String> = receiver.try_iter().filter(|message| message.method == "$provideCommentingRanges").map(|message| crate::uri::json_fs_path(&message.args[1])).collect();
     for side in [a, b, c] {
-        assert!(asked.contains(&side["path"]), "{asked:?} has {side}");
+        assert!(asked.contains(&crate::uri::json_fs_path(&side)), "{asked:?} has {side}");
     }
     std::fs::remove_dir_all(dir).unwrap();
 }
@@ -450,8 +451,8 @@ fn a_file_side_is_a_code_editor_that_takes_the_press_typing_and_find(cx: &mut Te
     cx.simulate_input("x");
     cx.run_until_parked();
     assert_eq!(line("b.txt", cx), "TWOx");
-    let changed: Vec<Value> = receiver.try_iter().filter(|message| message.method == "$acceptModelChanged").map(|message| message.args[0]["path"].clone()).collect();
-    assert_eq!(changed, [json!(dir.join("b.txt"))], "the host sees the edit of the file, not of the multi diff tab");
+    let changed: Vec<String> = receiver.try_iter().filter(|message| message.method == "$acceptModelChanged").map(|message| crate::uri::json_fs_path(&message.args[0])).collect();
+    assert_eq!(changed, [crate::uri::json_fs_path(&file_uri(&dir.join("b.txt")))], "the host sees the edit of the file, not of the multi diff tab");
     assert_eq!(tab(cx), (true, false), "the edit makes the tab dirty and pins it");
     let tabs = |cx: &mut VisualTestContext| workbench.read_with(cx, |workbench, _| workbench.editors.editors.iter().map(|tab| (tab.document().path.clone(), tab.preview)).collect::<Vec<_>>());
     assert_eq!(tabs(cx).len(), 1);

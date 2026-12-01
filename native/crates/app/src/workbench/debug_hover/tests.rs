@@ -350,7 +350,7 @@ fn a_click_on_a_hover_row_focuses_the_tree(cx: &mut TestAppContext) {
     cx.simulate_click(tree.origin + point(px(100.), px(ROW_HEIGHT / 2.)), Modifiers::none());
     assert_eq!(state(cx), (true, some("hover/alpha"), some("hover/alpha"), false));
     workbench.update(cx, |workbench, _| workbench.load_keybindings(crate::keybindings::default_keybindings(&[]), file.parent().unwrap().join("keybindings.json")));
-    cx.simulate_keystrokes("secondary-alt-f");
+    cx.simulate_keystrokes(&crate::keybindings::primary_keys("secondary-alt-f"));
     assert!(workbench.read_with(cx, |workbench, _| workbench.debug_hover.find.open), "Cmd+Alt+F after the click opens the tree's find widget");
     std::fs::remove_dir_all(file.parent().unwrap()).unwrap();
 }
@@ -385,12 +385,12 @@ fn the_find_widget_filters_the_hover_tree(cx: &mut TestAppContext) {
     };
     let row = |key: &str, highlights: Vec<Range<usize>>| (key.to_owned(), highlights);
 
-    cx.simulate_keystrokes("secondary-alt-f");
+    cx.simulate_keystrokes(&crate::keybindings::primary_keys("secondary-alt-f"));
     assert!(workbench.update_in(cx, |workbench, window, _| workbench.debug_hover.find.open && workbench.debug_hover.find.focus.is_focused(window)));
     cx.simulate_input("bet");
     assert_eq!(rows(cx), [row("hover/alpha", vec![]), row("hover/beta", vec![0..3]), row("hover/gamma", vec![])], "highlight mode keeps every row");
     assert_eq!(workbench.read_with(cx, |workbench, _| workbench.debug_hover.focused.clone()).as_deref(), Some("hover/beta"));
-    cx.simulate_keystrokes("secondary-alt-f");
+    cx.simulate_keystrokes(&crate::keybindings::primary_keys("secondary-alt-f"));
     assert_eq!(workbench.read_with(cx, |workbench, _| workbench.debug_hover.find.input.selected_text()), "bet", "list.find again selects the pattern");
 
     workbench.update_in(cx, |workbench, window, cx| drop(workbench.execute_command("list.toggleFindMode", Vec::new(), window, cx)));

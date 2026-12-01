@@ -733,7 +733,7 @@ mod tests {
             drop(workbench.handle_comments_request("$createCommentThread", &[json!(1), json!(7), json!("t"), resource, range, json!([comment]), json!({ "value": "test.ext" }), json!(false)], window, cx));
             drop(workbench.execute_command("workbench.action.focusCommentsPanel", Vec::new(), window, cx));
         });
-        cx.simulate_keystrokes("secondary-f a n n");
+        cx.simulate_keystrokes(&crate::keybindings::primary_keys("secondary-f a n n"));
         cx.executor().advance_clock(std::time::Duration::from_millis(300));
         cx.simulate_keystrokes("escape");
         cx.executor().advance_clock(std::time::Duration::from_millis(300));
@@ -744,7 +744,7 @@ mod tests {
         assert_eq!(filter(cx), ("ann".to_owned(), "ann".to_owned()));
         let stored = workbench.read_with(cx, |workbench, _| workbench.workspace_storage.lock().unwrap().get(MEMENTO_KEY).map(str::to_owned).unwrap());
         assert_eq!(serde_json::from_str::<Value>(&stored).unwrap()["filterHistory"], json!(["ann"]));
-        cx.simulate_keystrokes("secondary-down");
+        cx.simulate_keystrokes(&crate::keybindings::primary_keys("secondary-down"));
         assert!(workbench.update_in(cx, |workbench, window, _| workbench.comments.view.tree_focus.is_focused(window)));
     }
 

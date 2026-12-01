@@ -86,7 +86,11 @@ fn commands_list_their_keybindings_and_menus_with_the_implicit_command_palette()
     assert_eq!(rows[1][3], markdown("`commandPalette`&nbsp;`editor/title`"));
     let Cell::Keybindings(keybindings) = &rows[1][2] else { panic!("the keybindings cell") };
     assert_eq!(keybindings.len(), 1);
-    let platform_key = if cfg!(target_os = "macos") { "⌘" } else if cfg!(windows) { "Alt" } else { "Shift" };
+    let platform_key = match crate::keybindings::OS {
+        crate::keybindings::Os::Macintosh => "⌘",
+        crate::keybindings::Os::Windows => "Alt",
+        crate::keybindings::Os::Linux => crate::keybindings::ui_modifier_labels(crate::keybindings::OS).0[1],
+    };
     assert!(keybindings[0][0].contains(&platform_key.to_owned()), "the platform's key wins: {keybindings:?}");
     assert_eq!(rows[2][1], text(""));
 }

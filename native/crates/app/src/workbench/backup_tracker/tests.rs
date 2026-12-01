@@ -122,7 +122,7 @@ fn a_backup_of_a_deleted_file_restores_as_an_orphaned_model(cx: &mut TestAppCont
     let (workbench, vcx) = open(cx, &dir, "{}");
     let home = workbench.read_with(vcx, |workbench, _| workbench.lifecycle.backups.home.clone().unwrap());
     let gone = dir.join("folder/gone.txt");
-    let resource = crate::uri::Uri::new("file", "", &gone.to_string_lossy(), "", "").unwrap();
+    let resource = crate::uri::Uri::file(&gone.to_string_lossy());
     backups::write(&home, &resource, "", Some(&json!({ "mtime": 1, "ctime": 1, "size": 1, "etag": "x", "orphaned": true })), b"kept").unwrap();
 
     let (restored, vcx) = open(cx, &dir, "{}");
@@ -230,7 +230,7 @@ fn notebook_data(source: &str) -> Value {
 fn a_dirty_notebook_backs_up_through_its_serializer_and_opens_from_its_backup(cx: &mut TestAppContext) {
     let dir = scratch();
     std::fs::write(dir.join("folder/a.tnb"), "saved").unwrap();
-    let uri = crate::uri::Uri::new("file", "", &dir.join("folder/a.tnb").to_string_lossy(), "", "").unwrap();
+    let uri = crate::uri::Uri::file(&dir.join("folder/a.tnb").to_string_lossy());
     let key = crate::notebook::uri_string(&uri.to_json());
     let home;
     {

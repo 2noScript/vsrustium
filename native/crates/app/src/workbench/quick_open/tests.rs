@@ -84,7 +84,7 @@ fn quick_open_shows_the_rows_of_the_reference(cx: &mut TestAppContext) {
     cx.run_until_parked();
     let mut mismatches = Vec::new();
     for (query, expected) in reference {
-        cx.simulate_keystrokes("secondary-p");
+        cx.simulate_keystrokes(&crate::keybindings::primary_keys("secondary-p"));
         cx.simulate_input(query);
         cx.run_until_parked();
         let rows = workbench.read_with(cx, reference_rows);
@@ -114,7 +114,7 @@ fn quick_open_lists_history_and_files_and_opens_at_the_line(cx: &mut TestAppCont
     });
     cx.run_until_parked();
 
-    cx.simulate_keystrokes("secondary-p");
+    cx.simulate_keystrokes(&crate::keybindings::primary_keys("secondary-p"));
     cx.run_until_parked();
     let placeholder = workbench.read_with(cx, |workbench, _| workbench.quick_inputs.current().unwrap().placeholder.clone());
     assert_eq!(placeholder.as_deref(), Some("Search files by name (append : to go to line or @ to go to symbol), or paste a link"));
@@ -136,7 +136,7 @@ fn quick_open_lists_history_and_files_and_opens_at_the_line(cx: &mut TestAppCont
     assert_eq!(workbench.read_with(cx, labels), ["--file results--main.ts", "util.ts", "notes.txt"], "a value given before the files load");
     cx.simulate_keystrokes("escape");
 
-    cx.simulate_keystrokes("secondary-p");
+    cx.simulate_keystrokes(&crate::keybindings::primary_keys("secondary-p"));
     cx.simulate_input("main.ts:2:3");
     cx.run_until_parked();
     assert_eq!(workbench.read_with(cx, labels), ["--file results--main.ts"]);
@@ -151,7 +151,7 @@ fn quick_open_lists_history_and_files_and_opens_at_the_line(cx: &mut TestAppCont
     let stored = storage.lock().unwrap().get("history.entries").map(str::to_owned).unwrap();
     assert!(stored.starts_with(&format!(r#"[{{"editor":{{"resource":"file://{}/src/main.ts""#, folder.display())), "{stored}");
 
-    cx.simulate_keystrokes("secondary-p");
+    cx.simulate_keystrokes(&crate::keybindings::primary_keys("secondary-p"));
     cx.run_until_parked();
     assert_eq!(workbench.read_with(cx, labels), ["--recently opened--main.ts", "guide.md"]);
     cx.simulate_input("gui");
@@ -182,7 +182,7 @@ fn the_description_follows_the_highlighted_name_s_exact_width(cx: &mut TestAppCo
         workbench
     });
     cx.run_until_parked();
-    cx.simulate_keystrokes("secondary-p");
+    cx.simulate_keystrokes(&crate::keybindings::primary_keys("secondary-p"));
     cx.simulate_input("util");
     cx.run_until_parked();
     let left = |selector: &'static str, cx: &mut gpui::VisualTestContext| f32::from(cx.debug_bounds(selector).unwrap().origin.x);
@@ -202,7 +202,7 @@ fn the_row_label_is_a_22px_line(cx: &mut TestAppContext) {
         workbench
     });
     cx.run_until_parked();
-    cx.simulate_keystrokes("secondary-p");
+    cx.simulate_keystrokes(&crate::keybindings::primary_keys("secondary-p"));
     cx.simulate_input("util");
     cx.run_until_parked();
     assert_eq!(cx.debug_bounds("quick-input-label").unwrap().size.height, gpui::px(22.));

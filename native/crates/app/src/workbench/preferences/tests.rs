@@ -91,7 +91,7 @@ fn an_open_settings_file_marks_its_unknown_settings_until_it_closes(cx: &mut Tes
     assert_eq!(markers(&workbench, cx), Vec::new(), "the renderer waits 200ms");
     cx.executor().advance_clock(std::time::Duration::from_millis(200));
     cx.run_until_parked();
-    let resource = crate::editor::uri_string(files::user_data::SCHEME, &dir.join("User/settings.json"));
+    let resource = crate::editor::uri_string(files::user_data::SCHEME, &dir.join("User").join("settings.json"));
     assert_eq!(markers(&workbench, cx), vec![(resource, "Unknown Configuration Setting".to_string(), 3, 31)]);
 
     run(&workbench, cx, "workbench.action.closeActiveEditor", vec![]);
@@ -130,7 +130,8 @@ fn the_default_keybindings_file_lists_the_defaults_then_the_unbound_commands(cx:
     });
     assert_eq!(name, "Default Keybindings");
     assert_eq!(lines[..2], ["// Override key bindings by placing them into your key bindings file.", "["]);
-    assert!(lines.contains(&"{ \"key\": \"cmd+,\",                 \"command\": \"workbench.action.openSettings\" },".to_string()));
+    let key = format!("\"{}\",", if cfg!(windows) { "ctrl+," } else { "cmd+," });
+    assert!(lines.contains(&format!("{{ \"key\": {key:<25}\"command\": \"workbench.action.openSettings\" }},")), "{lines:#?}");
     let when = lines.iter().position(|line| line.trim_start().starts_with("\"when\": ")).unwrap();
     assert!(lines[when].starts_with("                                     \"when\": \"") && lines[when - 1].ends_with(","));
     let unbound = lines.iter().position(|line| line == "// Here are other available commands: ").unwrap();

@@ -599,7 +599,7 @@ mod tests {
         let item = |title: &str, checked: bool, keybinding: Option<&str>| (title.to_owned(), true, checked, keybinding.map(str::to_owned));
         let separator = ("---".to_owned(), false, false, None);
         let rest = [separator.clone(), item("Accounts", false, None), separator, item("Activity Bar Position >", false, None), item("Activity Bar Size >", false, None), item("Move Primary Side Bar Right", false, None)];
-        let keys = if cfg!(target_os = "macos") { ["⇧⌘E", "⇧⌘F", "⌃⇧G", "⇧⌘D", "⇧⌘X"] } else { ["Ctrl+Shift+E", "Ctrl+Shift+F", "Ctrl+Shift+G", "Ctrl+Shift+D", "Ctrl+Shift+X"] };
+        let keys = if matches!(crate::keybindings::OS, crate::keybindings::Os::Macintosh) { ["⇧⌘E", "⇧⌘F", "⌃⇧G", "⇧⌘D", "⇧⌘X"] } else { ["Ctrl+Shift+E", "Ctrl+Shift+F", "Ctrl+Shift+G", "Ctrl+Shift+D", "Ctrl+Shift+X"] };
         let containers = [item("Explorer", true, Some(keys[0])), item("Search", true, Some(keys[1])), item("Source Control", true, Some(keys[2])), item("Run and Debug", true, Some(keys[3])), item("Extensions", true, Some(keys[4]))];
         assert_eq!(right_click_activity_bar(&workbench, cx), [containers.as_slice(), rest.as_slice()].concat());
 
@@ -608,7 +608,7 @@ mod tests {
         });
         cx.update(|window, cx| drop(window.draw(cx)));
         assert!(cx.debug_bounds("workbench.view.search").is_none(), "an unpinned container leaves the bar");
-        assert_eq!(right_click_activity_bar(&workbench, cx)[1], item("Search", false, Some("⇧⌘F")));
+        assert_eq!(right_click_activity_bar(&workbench, cx)[1], item("Search", false, Some(keys[1])));
 
         for id in ["workbench.view.scm", "workbench.view.debug", "workbench.view.extensions"] {
             workbench.update_in(cx, |workbench, window, cx| {

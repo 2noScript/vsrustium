@@ -62,15 +62,15 @@ fn the_side_bar_is_hidden_in_an_empty_window_and_cmd_b_toggles_it_for_the_next_o
     let stores = stores();
     let (workbench, window_cx) = open(None, &stores, cx);
     assert!(!side_bar_visible(&workbench, window_cx));
-    window_cx.simulate_keystrokes("secondary-b");
+    window_cx.simulate_keystrokes(&crate::keybindings::primary_keys("secondary-b"));
     assert!(side_bar_visible(&workbench, window_cx));
     assert_eq!(stores.workspace.lock().unwrap().get("workbench.sideBar.hidden"), Some("false"));
-    window_cx.simulate_keystrokes("secondary-b");
+    window_cx.simulate_keystrokes(&crate::keybindings::primary_keys("secondary-b"));
     assert!(!side_bar_visible(&workbench, window_cx));
     // layoutActions.ts: Close Primary Side Bar is enabled only while the side bar shows.
     let context = workbench.update_in(window_cx, |workbench, window, _| workbench.key_context(window));
     assert_eq!(context["sideBarVisible"], false);
-    window_cx.simulate_keystrokes("secondary-b");
+    window_cx.simulate_keystrokes(&crate::keybindings::primary_keys("secondary-b"));
     drop(workbench);
     window_cx.update(|window, _| window.remove_window());
 
@@ -91,7 +91,7 @@ fn cmd_j_shows_the_panel_under_the_editor_and_maximize_hides_the_editor_until_th
             vec![height(Part::Editor), height(Part::Panel)]
         })
     };
-    window_cx.simulate_keystrokes("secondary-j");
+    window_cx.simulate_keystrokes(&crate::keybindings::primary_keys("secondary-j"));
     assert!(workbench.read_with(window_cx, |workbench, _| workbench.is_part_visible(Part::Panel)));
     assert_eq!(stores.workspace.lock().unwrap().get("workbench.panel.hidden"), Some("false"));
     // layout.ts: the panel takes a third of the window's height, 768 / 3 in the test window.
@@ -101,11 +101,11 @@ fn cmd_j_shows_the_panel_under_the_editor_and_maximize_hides_the_editor_until_th
     window_cx.update(|window, cx| workbench.update(cx, |workbench, cx| workbench.execute_command("workbench.action.toggleMaximizedPanel", Vec::new(), window, cx)));
     assert!(workbench.read_with(window_cx, |workbench, _| workbench.is_panel_maximized()));
     assert_eq!(column(window_cx)[0], 0.);
-    window_cx.simulate_keystrokes("secondary-j");
+    window_cx.simulate_keystrokes(&crate::keybindings::primary_keys("secondary-j"));
     assert!(!workbench.read_with(window_cx, |workbench, _| workbench.is_part_visible(Part::Panel) || workbench.is_panel_maximized()));
     assert_eq!(column(window_cx)[0], editor + panel);
 
-    window_cx.simulate_keystrokes("alt-secondary-b");
+    window_cx.simulate_keystrokes(&crate::keybindings::primary_keys("alt-secondary-b"));
     assert!(workbench.read_with(window_cx, |workbench, _| workbench.is_part_visible(Part::AuxiliaryBar)));
     let context = workbench.update_in(window_cx, |workbench, window, _| workbench.key_context(window));
     assert_eq!((context["auxiliaryBarVisible"].clone(), context["panelVisible"].clone()), (true.into(), false.into()));
@@ -227,7 +227,7 @@ fn zen_mode_hides_the_parts_and_puts_back_the_ones_it_hid(cx: &mut TestAppContex
     let (workbench, window_cx) = open(Some(dir.clone()), &stores, cx);
     let shown = |cx: &mut VisualTestContext| workbench.read_with(cx, |workbench, _| (workbench.is_part_visible(Part::SideBar), workbench.is_part_visible(Part::ActivityBar), workbench.is_status_bar_visible()));
     assert_eq!(shown(window_cx), (true, true, true));
-    window_cx.simulate_keystrokes("secondary-k z");
+    window_cx.simulate_keystrokes(&crate::keybindings::primary_keys("secondary-k z"));
     assert_eq!(shown(window_cx), (false, false, false));
     let context = workbench.update_in(window_cx, |workbench, window, _| workbench.key_context(window));
     assert_eq!((context["inZenMode"].clone(), context["isCenteredLayout"].clone()), (true.into(), true.into()));
@@ -245,7 +245,7 @@ fn zen_mode_hides_the_parts_and_puts_back_the_ones_it_hid(cx: &mut TestAppContex
     std::fs::write(dir.join("notes.txt"), "text\n").unwrap();
     reopened.update_in(window_cx, |workbench, window, cx| workbench.open_file(dir.join("notes.txt"), true, window, cx));
     window_cx.run_until_parked();
-    window_cx.simulate_keystrokes("secondary-k z");
+    window_cx.simulate_keystrokes(&crate::keybindings::primary_keys("secondary-k z"));
     assert!(reopened.read_with(window_cx, |workbench, _| workbench.zen_mode.active));
     window_cx.simulate_keystrokes("escape escape");
     assert!(reopened.read_with(window_cx, |workbench, _| !workbench.zen_mode.active));
@@ -258,7 +258,7 @@ fn maximizing_the_secondary_side_bar_hides_the_other_parts_and_restore_brings_th
     let dir = std::env::temp_dir().join(format!("code-gpui-auxiliary-maximized-{}", std::process::id()));
     std::fs::create_dir_all(&dir).unwrap();
     let (workbench, window_cx) = open(Some(dir.clone()), &stores, cx);
-    window_cx.simulate_keystrokes("alt-secondary-b");
+    window_cx.simulate_keystrokes(&crate::keybindings::primary_keys("alt-secondary-b"));
     let shown = |cx: &mut VisualTestContext| workbench.read_with(cx, |workbench, _| [Part::SideBar, Part::Editor, Part::Panel, Part::AuxiliaryBar].map(|part| workbench.is_part_visible(part)));
     let width = |cx: &mut VisualTestContext| workbench.read_with(cx, |workbench, _| workbench.part_grid.grid.as_ref().unwrap().part_bounds(Part::AuxiliaryBar).unwrap()[2]);
     assert_eq!(shown(window_cx), [true, true, false, true]);
@@ -276,7 +276,7 @@ fn maximizing_the_secondary_side_bar_hides_the_other_parts_and_restore_brings_th
     assert_eq!(context["auxiliaryBarMaximized"], true);
 
     // Showing another part leaves the maximized state first (layout.ts `setSideBarHidden`).
-    window_cx.simulate_keystrokes("secondary-b");
+    window_cx.simulate_keystrokes(&crate::keybindings::primary_keys("secondary-b"));
     assert_eq!(shown(window_cx), [true, true, false, true]);
     assert!((width(window_cx) - before).abs() < 1., "{} {before}", width(window_cx));
 
