@@ -222,6 +222,10 @@ pub fn on_disk(scheme: &str) -> bool {
 
 /// The `UriComponents` of a model's scheme and path, as the extension host revives them.
 pub fn uri_value(scheme: &str, path: &Path) -> serde_json::Value {
+    // Elsewhere a `//host` start stays in the path (a_non_file_uri_keeps_its_authority).
+    if scheme == "file" && cfg!(windows) {
+        return crate::uri::Uri::file(&path.to_string_lossy()).to_json();
+    }
     let (path, fragment) = split_fragment(scheme, path);
     let (path, query) = split_query(scheme, path);
     let path = path.to_string_lossy();
@@ -312,6 +316,9 @@ pub(crate) fn split_lines(text: &str) -> (Vec<String>, Option<&'static str>) {
 /// `guessIndentation` (indentationGuesser.ts), over UTF-16 code units as upstream counts them.
 /// `URI.toString()`: `file:///a%20b` for a file, `scheme:/path` for a URI without authority.
 pub fn uri_string(scheme: &str, path: &Path) -> String {
+    if scheme == "file" && cfg!(windows) {
+        return crate::uri::Uri::file(&path.to_string_lossy()).to_string(false);
+    }
     let mut uri = match scheme {
         "file" => String::from("file://"),
         scheme => format!("{scheme}:"),

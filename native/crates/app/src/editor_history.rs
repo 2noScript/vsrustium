@@ -6,6 +6,8 @@ use std::path::{Path, PathBuf};
 
 use serde_json::{Value, json};
 
+use crate::uri::Uri;
+
 const MAX_HISTORY_ITEMS: usize = 200;
 pub const HISTORY_STORAGE_KEY: &str = "history.entries";
 
@@ -55,21 +57,15 @@ impl EditorHistory {
     }
 }
 
-/// `URI.file(path).toString()`: path characters other than unreserved ones and `/` percent-encoded.
+/// `URI.file(path).toString()`.
 pub fn file_uri_string(path: &Path) -> String {
-    let mut uri = String::from("file://");
-    for byte in path.to_string_lossy().bytes() {
-        match byte {
-            b'a'..=b'z' | b'A'..=b'Z' | b'0'..=b'9' | b'-' | b'.' | b'_' | b'~' | b'/' => uri.push(byte as char),
-            _ => uri.push_str(&format!("%{byte:02X}")),
-        }
-    }
-    uri
+    Uri::file(&path.to_string_lossy()).to_string(false)
 }
 
-/// The path of a `file:` URI string; `None` for other schemes.
+/// The `fsPath` of a `file:` URI string; `None` for other schemes.
 pub fn file_path(uri: &str) -> Option<PathBuf> {
-    Some(PathBuf::from(percent_decode(uri.strip_prefix("file://")?)?))
+    let uri = Uri::parse(uri).ok().filter(|uri| uri.scheme == "file")?;
+    Some(PathBuf::from(uri.fs_path()))
 }
 
 /// `decodeURIComponent`; `None` when the decoded bytes are not UTF-8.

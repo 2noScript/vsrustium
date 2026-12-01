@@ -110,7 +110,7 @@ fn rand_below_1000() -> u32 {
 }
 
 fn file_uri(path: &Path) -> String {
-    Uri::new("file", "", &path.to_string_lossy(), "", "").map_or_else(|_| String::new(), |uri| uri.to_string(false))
+    Uri::file(&path.to_string_lossy()).to_string(false)
 }
 
 impl Workbench {

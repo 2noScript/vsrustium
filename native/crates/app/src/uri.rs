@@ -23,6 +23,16 @@ static SCHEME: LazyLock<Regex> = LazyLock::new(|| Regex::new(r"^\w[\w\d+.-]*$").
 static ENCODED_AS_HEX: LazyLock<Regex> = LazyLock::new(|| Regex::new(r"(%[0-9A-Za-z][0-9A-Za-z])+").expect("valid"));
 
 impl Uri {
+    /// `URI.file`: on Windows backslashes become slashes; a `//host/share` start is the authority (UNC).
+    pub fn file(path: &str) -> Uri {
+        file_uri(path, cfg!(windows))
+    }
+
+    /// `fsPath`.
+    pub fn fs_path(&self) -> String {
+        fs_path(&self.scheme, &self.authority, &self.path)
+    }
+
     /// The `Uri` constructor (not strict): an empty scheme becomes `file`, then `_referenceResolution` and `_validateUri`.
     pub fn new(scheme: &str, authority: &str, path: &str, query: &str, fragment: &str) -> Result<Uri, String> {
         let scheme = if scheme.is_empty() { "file" } else { scheme };
@@ -131,6 +141,36 @@ impl Uri {
         }
         formatted
     }
+}
+
+fn file_uri(path: &str, windows: bool) -> Uri {
+    let path = if windows { path.replace('\\', "/") } else { path.to_owned() };
+    let (authority, path) = match path.strip_prefix("//") {
+        Some(rest) => match rest.find('/') {
+            Some(slash) => (&rest[..slash], &rest[slash..]),
+            None => (rest, "/"),
+        },
+        None => ("", path.as_str()),
+    };
+    Uri::new("file", authority, path, "", "").expect("URI.file: the authority is split off, so the path starts with one slash")
+}
+
+/// `uriToFsPath` without `keepDriveLetterCasing`, as the `fsPath` getter: a `file` URI's authority is a UNC host, a
+/// `/c:` start a drive letter; backslashes on Windows.
+pub fn fs_path(scheme: &str, authority: &str, path: &str) -> String {
+    fs_path_on(scheme, authority, path, cfg!(windows))
+}
+
+pub(crate) fn fs_path_on(scheme: &str, authority: &str, path: &str, windows: bool) -> String {
+    let bytes = path.as_bytes();
+    let value = if !authority.is_empty() && path.len() > 1 && scheme == "file" {
+        format!("//{authority}{path}")
+    } else if bytes.len() >= 3 && bytes[0] == b'/' && bytes[1].is_ascii_alphabetic() && bytes[2] == b':' {
+        format!("{}{}", bytes[1].to_ascii_lowercase() as char, &path[2..])
+    } else {
+        path.to_owned()
+    };
+    if windows { value.replace('/', "\\") } else { value }
 }
 
 /// `encodeURIComponentFast`: everything but the unreserved characters (and `/` in a path, `[]:` in an authority)

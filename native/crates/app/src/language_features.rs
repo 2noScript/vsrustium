@@ -159,13 +159,10 @@ fn matches_pattern(pattern: &Value, path: &str) -> bool {
     files::glob::match_pattern(pattern["pattern"].as_str().unwrap_or_default(), relative, options)
 }
 
-/// `URI.fsPath` on macOS: the path, with `//authority` first for a UNC-style URI.
+/// `URI.fsPath`.
 fn fs_path(uri: &Value) -> String {
-    let path = uri["path"].as_str().unwrap_or_default();
-    match uri["authority"].as_str().filter(|authority| !authority.is_empty() && uri["scheme"] == "file") {
-        Some(authority) => format!("//{authority}{path}"),
-        None => path.to_owned(),
-    }
+    let part = |key: &str| uri[key].as_str().unwrap_or_default();
+    crate::uri::fs_path(part("scheme"), part("authority"), part("path"))
 }
 
 fn is_exclusive(selector: &Value) -> bool {

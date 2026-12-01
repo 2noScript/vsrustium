@@ -804,6 +804,7 @@ pub(super) fn uri_parts(uri: &Value) -> Result<(&str, PathBuf), Value> {
     match (scheme, authority) {
         ("", _) => Err(serialized_error("Invalid uri. Scheme and authority or path must be set.")),
         ("file", _) | (_, "") if path.is_empty() => Err(serialized_error("Invalid uri. Scheme and authority or path must be set.")),
+        ("file", _) if cfg!(windows) => Ok((scheme, PathBuf::from(crate::uri::fs_path(scheme, authority, path)))),
         ("file", _) | (_, "") => Ok((scheme, PathBuf::from(format!("{path}{query}")))),
         _ => Ok((scheme, PathBuf::from(format!("//{authority}{path}{query}")))),
     }

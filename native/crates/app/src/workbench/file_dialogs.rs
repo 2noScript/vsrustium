@@ -5,7 +5,7 @@ use std::path::{Path, PathBuf};
 
 use futures::channel::oneshot;
 use gpui::Context;
-use serde_json::{Value, json};
+use serde_json::Value;
 
 use super::Workbench;
 use crate::commands::Outcome;
@@ -231,7 +231,7 @@ fn save_filters(languages: &Languages, default: &Path) -> Vec<(String, Vec<Strin
 }
 
 fn file_uri(path: &Path) -> Value {
-    json!({ "$mid": 1, "scheme": "file", "authority": "", "path": path.to_string_lossy(), "query": "", "fragment": "" })
+    crate::uri::Uri::file(&path.to_string_lossy()).to_json()
 }
 
 fn answer<T: Send + 'static>(picked: oneshot::Receiver<T>, to_value: impl FnOnce(T) -> Value + Send + 'static, cx: &mut Context<Workbench>) -> oneshot::Receiver<Result<Value, Value>> {
@@ -247,6 +247,8 @@ fn answer<T: Send + 'static>(picked: oneshot::Receiver<T>, to_value: impl FnOnce
 
 #[cfg(test)]
 mod tests {
+    use serde_json::json;
+
     use super::*;
 
     #[test]

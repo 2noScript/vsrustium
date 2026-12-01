@@ -114,3 +114,31 @@ fn malformed_escapes_stay_as_written() {
     assert_eq!(percent_decode("%41%zz%C3%BC"), "%41%zzü");
     assert_eq!(percent_decode("%C3%BC%41"), "üA");
 }
+
+/// `URI.file` and `fsPath`, on Windows and elsewhere (the `isWindows` branches of uri.test.ts).
+#[test]
+fn file_uris_and_fs_paths_per_platform() {
+    for windows in [true, false] {
+        let fs = |uri: &Uri| fs_path_on(&uri.scheme, &uri.authority, &uri.path, windows);
+        let drive = file_uri("c:\\win/path", windows);
+        let unc = file_uri("\\\\localhost\\c$\\GitDevelopment\\express", windows);
+        if windows {
+            assert_eq!((drive.path.as_str(), drive.to_string(false), fs(&drive)), ("/c:/win/path", "file:///c%3A/win/path".to_owned(), "c:\\win\\path".to_owned()));
+            assert_eq!((unc.authority.as_str(), unc.to_string(false), fs(&unc)), ("localhost", "file://localhost/c%24/GitDevelopment/express".to_owned(), "\\\\localhost\\c$\\GitDevelopment\\express".to_owned()));
+            assert_eq!(file_uri("\\\\sh\u{e4}res\\path\\c#\\plugin.json", true).to_string(false), "file://sh%C3%A4res/path/c%23/plugin.json");
+            let shares = file_uri("\\\\shares\\", true);
+            assert_eq!((shares.authority.as_str(), shares.path.as_str()), ("shares", "/"));
+            assert_eq!(fs(&parse("file:///C:/test/me")), "c:\\test\\me");
+            assert_eq!(fs(&parse("file://monacotools1/certificates/SSL/")), "\\\\monacotools1\\certificates\\SSL\\");
+            assert_eq!(fs(&parse("file:///_:/path")), "\\_:\\path");
+            assert_eq!(fs(&file_uri("/", true)), "\\");
+        } else {
+            assert_eq!(drive.to_string(false), "file:///c%3A%5Cwin/path");
+            assert_eq!((unc.authority.as_str(), unc.path.as_str()), ("", "/\\\\localhost\\c$\\GitDevelopment\\express"));
+            assert_eq!(fs(&parse("file:///c:/test/me")), "c:/test/me");
+            assert_eq!(fs(&parse("file://shares/files/c%23/p.cs")), "//shares/files/c#/p.cs");
+            assert_eq!(fs(&parse("file:///_:/path")), "/_:/path");
+            assert_eq!(fs(&file_uri("/Users/a b", false)), "/Users/a b");
+        }
+    }
+}

@@ -2,7 +2,7 @@
 //! answers it, shared by the native views: a WKWebView on macOS (`macos.rs`), a WebKitGTK view on Linux (`linux.rs`), a
 //! WebView2 on Windows (`windows.rs`).
 
-use std::path::{Component, Path, PathBuf};
+use std::path::{Path, PathBuf};
 
 use serde_json::{Value, json};
 use sha2::{Digest, Sha256};
@@ -139,22 +139,40 @@ fn decode_authority(encoded: &str) -> String {
 
 /// Local resource roots of folders on the disk.
 pub fn file_roots(paths: &[PathBuf]) -> Vec<files::Resource> {
-    paths.iter().map(|path| files::Resource::file(path.to_string_lossy())).collect()
+    let resource = |uri: crate::uri::Uri| files::Resource { scheme: uri.scheme, authority: uri.authority, path: uri.path, query: String::new() };
+    paths.iter().map(|path| resource(crate::uri::Uri::file(&path.to_string_lossy()))).collect()
 }
 
 /// resourceLoading.ts containment: the resource, without its query and `..` escapes, under a root of its scheme and
 /// authority; a `file` resource also as resolved. Extension file system providers have no realpath, so theirs is the
 /// lexical check only, and `vscode-remote` is denied without a remote connection.
 pub fn is_contained(resource: &files::Resource, roots: &[files::Resource]) -> bool {
-    let path = Path::new(&resource.path);
-    if resource.scheme == "vscode-remote" || path.components().any(|component| component == Component::ParentDir) {
+    is_contained_on(resource, roots, cfg!(windows))
+}
+
+/// The containment on Windows or elsewhere: `file` paths as `fsPath` gives them, compared ignoring case on Windows
+/// (uriIdentityService's `extUri` for a file system without `PathCaseSensitive`).
+fn is_contained_on(resource: &files::Resource, roots: &[files::Resource], windows: bool) -> bool {
+    let separators: &[char] = if windows { &['/', '\\'] } else { &['/'] };
+    let fs_path = |resource: &files::Resource| match resource.scheme.as_str() {
+        "file" => crate::uri::fs_path_on(&resource.scheme, &resource.authority, &resource.path, windows),
+        _ => resource.path.clone(),
+    };
+    let comparable = |path: &str| if windows && resource.scheme == "file" { path.to_lowercase() } else { path.to_owned() };
+    let path = fs_path(resource);
+    if resource.scheme == "vscode-remote" || path.split(separators).any(|segment| segment == "..") {
         return false;
     }
-    let Some(root) = roots.iter().find(|root| root.scheme == resource.scheme && root.authority.eq_ignore_ascii_case(&resource.authority) && path.starts_with(&root.path)) else { return false };
+    let under = |root: &str| {
+        let (path, root) = (comparable(&path), comparable(root));
+        let root = root.trim_end_matches(separators);
+        path == root || path.strip_prefix(root).is_some_and(|rest| rest.starts_with(separators))
+    };
+    let Some(root) = roots.iter().find(|root| root.scheme == resource.scheme && root.authority.eq_ignore_ascii_case(&resource.authority) && under(&fs_path(root))) else { return false };
     if resource.scheme != "file" {
         return true;
     }
-    match (std::fs::canonicalize(path), std::fs::canonicalize(&root.path)) {
+    match (std::fs::canonicalize(&path), std::fs::canonicalize(fs_path(root))) {
         (Ok(real), Ok(real_root)) => real.starts_with(real_root),
         _ => true,
     }
@@ -613,6 +631,13 @@ mod tests {
         assert!(!is_contained(&resource("memfs", "", "/nonexistent-root/media/a.png"), &roots), "a root holds only its own scheme");
         assert!(!is_contained(&resource("memfs", "other", "/media/a.png"), &roots), "nor another authority");
         assert!(!is_contained(&resource("vscode-remote", "wsl+x", "/media/a.png"), &[resource("vscode-remote", "wsl+x", "/media")]));
+        // On Windows: URI.file of `C:\w\media` keeps the drive's case, asWebviewUri's toString lowercases it.
+        let roots = [resource("file", "", "/C:/nonexistent-root/Media")];
+        assert!(is_contained_on(&resource("file", "", "/c:/nonexistent-root/media/a.png"), &roots, true));
+        assert!(!is_contained_on(&resource("file", "", "/c:/nonexistent-root/media/a.png"), &roots, false));
+        assert!(!is_contained_on(&resource("file", "", "/c:/nonexistent-root/mediaX/a.png"), &roots, true));
+        assert!(!is_contained_on(&resource("file", "", "/c:/nonexistent-root/media/..\\secret"), &roots, true));
+        assert!(!is_contained_on(&resource("file", "", "//host/share/a.png"), &roots, true));
     }
 
     #[test]

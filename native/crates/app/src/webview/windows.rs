@@ -405,7 +405,7 @@ unsafe fn answer(environment: &ICoreWebView2Environment, resources: &Resources, 
         let mut range = PWSTR::null();
         let range = request.Headers()?.GetHeader(w!("Range"), &mut range).ok().map(|()| take_pwstr(range));
         if resource.scheme == "file" {
-            return respond(environment, &args, resource_response(&resource.path, std::fs::read(&resource.path).ok(), range.as_deref()));
+            return respond(environment, &args, resource_response(&resource.path, std::fs::read(crate::uri::fs_path(&resource.scheme, &resource.authority, &resource.path)).ok(), range.as_deref()));
         }
         let deferral = args.GetDeferral()?;
         let (environment, path) = (environment.clone(), resource.path.clone());
