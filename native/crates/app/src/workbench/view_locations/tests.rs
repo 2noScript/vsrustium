@@ -510,6 +510,11 @@ fn the_compact_activity_bar_tabs_have_the_item_menu_and_drag(cx: &mut TestAppCon
     cx.update(|window, cx| drop(window.draw(cx)));
     let explorer = cx.debug_bounds(EXPLORER_CONTAINER).unwrap();
     let search = cx.debug_bounds(SEARCH_CONTAINER).unwrap();
+    // The reference's DOM (ui-pair bugs/top-activity-icons.json): 36x32 items without a gap (tabs.css `gap: 0`), the
+    // 16px icon 10px in and 8px down.
+    assert_eq!((explorer.size, search.origin - explorer.origin), (gpui::size(gpui::px(36.), gpui::px(32.)), gpui::point(gpui::px(36.), gpui::px(0.))));
+    let icon_center = cx.debug_bounds("codicon-explorer-view-icon").unwrap().center();
+    assert_eq!(icon_center - explorer.origin, gpui::point(gpui::px(18.), gpui::px(16.)), "the 16px icon's center");
     drag(search.center(), explorer.left_center() + gpui::point(gpui::px(3.), gpui::px(0.)), cx);
     let bar: Vec<_> = workbench.read_with(cx, |workbench, _| workbench.activity_bar_containers().into_iter().map(|(id, _)| id).collect());
     assert_eq!(bar[..2], [SEARCH_CONTAINER, EXPLORER_CONTAINER]);
