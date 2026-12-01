@@ -336,7 +336,7 @@ impl Workbench {
     /// debugService.ts `runTo`, from Run to Cursor and the gutter's Run to Line.
     pub(super) fn run_to_line(&mut self, uri: &Value, line: u32, column: Option<u32>, window: &mut Window, cx: &mut Context<Self>) {
         let uri_string = crate::debug::uri_string(uri);
-        let path = PathBuf::from(uri["path"].as_str().unwrap_or_default());
+        let path = PathBuf::from(crate::uri::json_fs_path(uri));
         let exists = self.debug.model.breakpoints_in(&uri_string).any(|breakpoint| breakpoint.line_number() == line && (column.is_none() || breakpoint.column() == column));
         let mut breakpoint = None;
         let mut sends = Vec::new();

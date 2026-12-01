@@ -161,6 +161,12 @@ pub fn fs_path(scheme: &str, authority: &str, path: &str) -> String {
     fs_path_on(scheme, authority, path, cfg!(windows))
 }
 
+/// `fsPath` of `UriComponents` as JSON.
+pub fn json_fs_path(uri: &Value) -> String {
+    let part = |key: &str| uri[key].as_str().unwrap_or_default();
+    fs_path(part("scheme"), part("authority"), part("path"))
+}
+
 pub(crate) fn fs_path_on(scheme: &str, authority: &str, path: &str, windows: bool) -> String {
     let bytes = path.as_bytes();
     let value = if !authority.is_empty() && path.len() > 1 && scheme == "file" {

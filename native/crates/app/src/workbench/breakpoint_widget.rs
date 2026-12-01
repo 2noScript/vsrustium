@@ -657,8 +657,8 @@ impl Workbench {
 
     /// `buildBreakpointOptions`: `{relative path}: {line}`.
     fn trigger_label(&self, breakpoint: &Breakpoint) -> String {
-        let path = std::path::Path::new(breakpoint.uri["path"].as_str().unwrap_or_default());
-        format!("{}: {}", crate::quick_input::path_label(path, self.workspace()), breakpoint.line_number())
+        let path = crate::uri::json_fs_path(&breakpoint.uri);
+        format!("{}: {}", crate::quick_input::path_label(std::path::Path::new(&path), self.workspace()), breakpoint.line_number())
     }
 
     fn show_trigger_breakpoint_options(&mut self, position: gpui::Point<gpui::Pixels>, window: &mut Window, cx: &mut Context<Self>) {

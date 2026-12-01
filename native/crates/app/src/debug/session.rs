@@ -50,14 +50,14 @@ impl StackFrame {
     /// The file the frame is in, when it is on disk.
     pub fn path(&self) -> Option<&str> {
         let reference = self.source["sourceReference"].as_i64().unwrap_or(0);
-        self.source["path"].as_str().filter(|path| reference <= 0 && path.starts_with('/'))
+        self.source["path"].as_str().filter(|path| reference <= 0 && std::path::Path::new(path).is_absolute())
     }
 
     /// `Source.name`, else the path's last segment.
     pub fn source_name(&self) -> String {
         match self.source["name"].as_str() {
             Some(name) => name.to_owned(),
-            None => self.source["path"].as_str().and_then(|path| path.rsplit('/').next()).unwrap_or("Unknown Source").to_owned(),
+            None => self.source["path"].as_str().and_then(|path| path.rsplit(std::path::is_separator).next()).unwrap_or("Unknown Source").to_owned(),
         }
     }
 
@@ -494,8 +494,8 @@ fn path_to_uri(source: &mut Value) {
         let rest = rest.strip_prefix("//").unwrap_or(rest);
         let (authority, path) = rest.split_at(rest.find('/').unwrap_or(rest.len()));
         json!({ "$mid": 1, "scheme": scheme, "authority": authority, "path": percent_decode(path), "query": "", "fragment": "" })
-    } else if path.starts_with('/') {
-        json!({ "$mid": 1, "scheme": "file", "authority": "", "path": path, "query": "", "fragment": "" })
+    } else if std::path::Path::new(path).is_absolute() {
+        crate::uri::Uri::file(path).to_json()
     } else {
         return;
     };
@@ -509,7 +509,7 @@ fn uri_to_path(source: &mut Value) {
     }
     let uri = source["path"].clone();
     source["path"] = match uri["scheme"].as_str() {
-        Some("file") => uri["path"].clone(),
+        Some("file") => json!(crate::uri::json_fs_path(&uri)),
         _ => json!(crate::debug::uri_string(&uri)),
     };
 }

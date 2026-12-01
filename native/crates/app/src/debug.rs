@@ -830,7 +830,7 @@ pub fn base_breakpoint(id: String, options: &Value) -> BaseBreakpoint {
 
 /// The folder path of a `file` `UriComponents` the host passes as a workspace folder.
 pub fn configuration_folder(uri: &Value) -> Option<std::path::PathBuf> {
-    (uri["scheme"] == "file").then(|| uri["path"].as_str().map(std::path::PathBuf::from)).flatten()
+    (uri["scheme"] == "file").then(|| std::path::PathBuf::from(crate::uri::json_fs_path(uri)))
 }
 
 /// `URI.parse` of a file URI string; other schemes keep the text after the scheme as their path.
@@ -873,7 +873,7 @@ fn uri_to_json(uri: &Value) -> Value {
     let mut object = Map::new();
     object.insert("$mid".into(), json!(1));
     if uri["scheme"] == "file" {
-        object.insert("fsPath".into(), uri["path"].clone());
+        object.insert("fsPath".into(), json!(crate::uri::json_fs_path(uri)));
     }
     object.insert("external".into(), json!(uri_string(uri)));
     for key in ["path", "scheme", "authority", "query", "fragment"] {

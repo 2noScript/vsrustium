@@ -848,7 +848,8 @@ impl Workbench {
     fn breakpoints_at_top_frame(&self, session_id: &str, thread_id: i64) -> Vec<String> {
         let Some(frame) = self.debug.session(session_id).and_then(|session| session.thread(thread_id)).and_then(|thread| thread.frames.first()) else { return Vec::new() };
         let Some(path) = frame.path() else { return Vec::new() };
-        let in_file = self.debug.model.breakpoints.iter().filter(|breakpoint| breakpoint.uri["scheme"] == "file" && breakpoint.uri["path"] == path);
+        let frame_uri = crate::editor::uri_string("file", std::path::Path::new(path));
+        let in_file = self.debug.model.breakpoints.iter().filter(|breakpoint| breakpoint.uri["scheme"] == "file" && breakpoint.uri_string() == frame_uri);
         let at_frame = in_file.filter(|breakpoint| (frame.line..=frame.end_line).contains(&breakpoint.line_number()) && breakpoint.column().is_none_or(|column| (frame.column..=frame.end_column).contains(&column)));
         at_frame.map(|breakpoint| breakpoint.id().to_owned()).collect()
     }
@@ -1520,7 +1521,7 @@ fn launch_vs_code_args(arguments: &Value) -> Vec<String> {
 /// The DAP `Source` of a breakpoint's resource: a file's path, else the URI string.
 pub(super) fn source_of_uri(uri: &Value) -> Value {
     let path = match uri["scheme"].as_str() {
-        Some("file") => uri["path"].clone(),
+        Some("file") => json!(crate::uri::json_fs_path(uri)),
         _ => json!(crate::debug::uri_string(uri)),
     };
     let name = uri["path"].as_str().and_then(|path| path.rsplit('/').next()).unwrap_or_default();

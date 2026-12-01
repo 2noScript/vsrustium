@@ -867,9 +867,9 @@ impl Workbench {
             let id = breakpoint.id().to_owned();
             let dirty = self.editors.editors.iter().chain(&self.editors.models).any(|editor| editor.document().uri_string() == breakpoint.uri_string() && editor.is_dirty());
             let (icon, _) = super::breakpoint_widget::breakpoint_icon(breakpoint, model, debug_active, dirty);
-            let path = breakpoint.uri["path"].as_str().unwrap_or_default();
-            let name = path.rsplit('/').next().unwrap_or_default().to_owned();
-            let folder = self.relative_folder_label(path);
+            let path = crate::uri::json_fs_path(&breakpoint.uri);
+            let name = path.rsplit(std::path::is_separator).next().unwrap_or_default().to_owned();
+            let folder = self.relative_folder_label(&path);
             let line = breakpoint.line_number();
             let uri = breakpoint.uri.clone();
             rows.push(
@@ -880,7 +880,7 @@ impl Workbench {
                     .child(div().flex_1().min_w_0().ml(px(6.)).overflow_hidden().whitespace_nowrap().text_ellipsis().text_size(px(12.)).text_color(description).child(folder))
                     .child(div().flex_none().mr(px(8.)).px(px(4.)).rounded(px(11.)).text_size(px(11.)).bg(self.color("badge.background")).text_color(self.color("badge.foreground")).child(line.to_string()))
                     .on_click(cx.listener(move |workbench, _: &ClickEvent, window, cx| {
-                        let Some(path) = uri["path"].as_str().map(std::path::PathBuf::from).filter(|_| uri["scheme"] == "file") else { return };
+                        let Some(path) = (uri["scheme"] == "file").then(|| std::path::PathBuf::from(crate::uri::json_fs_path(&uri))) else { return };
                         workbench.open_file(path.clone(), false, window, cx);
                         let line = line as usize;
                         workbench.select_range(&path, crate::anything_quick_access::TextRange { start_line_number: line, start_column: 1, end_line_number: line, end_column: 1 }, cx);
