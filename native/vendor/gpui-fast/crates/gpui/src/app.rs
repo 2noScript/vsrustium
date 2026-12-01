@@ -2337,17 +2337,23 @@ impl App {
             } else {
                 #[cfg(any(test, feature = "test-support"))]
                 if matches!(self.mode, GpuiMode::Test { .. }) {
-                    for window in self
+                    let dirty_windows = self
                         .windows
                         .values()
                         .filter_map(|window| {
                             let window = window.as_deref()?;
                             window.invalidator.is_dirty().then_some(window.handle)
                         })
-                        .collect::<Vec<_>>()
-                    {
-                        self.update_window(window, |_, window, cx| window.draw(cx).clear(cx))
-                            .unwrap();
+                        .collect::<Vec<_>>();
+                    if dirty_windows.is_empty() {
+                        crate::fast::retained::check_settled_frames(self);
+                    }
+                    for window in dirty_windows {
+                        self.update_window(window, |_, window, cx| {
+                            window.draw(cx).clear(cx);
+                            crate::fast::retained::note_test_frame(window);
+                        })
+                        .unwrap();
                     }
                 }
 

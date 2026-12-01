@@ -21,6 +21,8 @@ mod codicons;
 // wu's gpui_platform `current_headless_renderer` is Metal only, None elsewhere.
 #[cfg(all(test, target_os = "macos"))]
 mod corner_lab;
+#[cfg(test)]
+mod retained_check;
 mod command_palette;
 mod commands;
 mod custom_tree;
