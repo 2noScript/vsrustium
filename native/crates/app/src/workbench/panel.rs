@@ -84,7 +84,7 @@ pub(super) struct Panel {
     panel_bar: CompositeBar,
     auxiliary_bar: CompositeBar,
     /// The part a dragged view container is over (`CompositeDragAndDropObserver` `onDragEnter`).
-    drop_target: Option<Part>,
+    pub(super) drop_target: Option<Part>,
 }
 
 /// A part title's action bars (actionbar.ts), one tab stop each: the composite bar's tabs and the global actions.
@@ -472,27 +472,22 @@ impl Workbench {
         let view_actions = merged_view.or(active).zip(view_actions);
         self.pane_composite_card(part, background)
             .on_drag_move(cx.listener(move |workbench, event: &DragMoveEvent<DraggedComposite>, _, cx| {
-                let over = event.bounds.contains(&event.event.position);
-                let target = if over { Some(part) } else { workbench.panel.drop_target.filter(|target| *target != part) };
-                if workbench.panel.drop_target != target {
-                    workbench.panel.drop_target = target;
-                    cx.notify();
-                }
+                workbench.track_part_drop_target(part, event.bounds.contains(&event.event.position), cx);
             }))
+            .on_drag_move(cx.listener(move |workbench, event: &DragMoveEvent<super::view_panes::DraggedPane>, _, cx| {
+                let over = event.bounds.contains(&event.event.position) && workbench.can_move_view(event.drag(cx).id);
+                workbench.track_part_drop_target(part, over, cx);
+            }))
+            // paneCompositePart.ts `createEmptyPaneMessage` registers the whole part as a composite bar drop target.
             .on_drop(cx.listener(move |workbench, dragged: &DraggedComposite, window, cx| {
                 workbench.panel.drop_target = None;
                 workbench.drop_composite(dragged.id, part, None, window, cx);
             }))
-            .child(self.pane_composite_title(part, tabs, view_actions, actions, drop_feedback, cx).on_drop(cx.listener(move |workbench, dragged: &super::view_panes::DraggedPane, _, cx| {
-                workbench.drop_view_on_location(dragged.id, part, cx);
-            }))
-            // compositeBar.ts `CompositeBarDndCallbacks.onDrop`: a composite dropped past the tabs goes after the last one.
-            .on_drop(cx.listener(move |workbench, dragged: &DraggedComposite, window, cx| {
-                cx.stop_propagation();
+            .on_drop(cx.listener(move |workbench, dragged: &super::view_panes::DraggedPane, _, cx| {
                 workbench.panel.drop_target = None;
-                let last = workbench.part_tabs(part).last().map(|tab| (tab.id, false));
-                workbench.drop_composite(dragged.id, part, last, window, cx);
-            })))
+                workbench.drop_view_on_location(dragged.id, part, None, cx);
+            }))
+            .child(self.with_bar_end_drop(self.pane_composite_title(part, tabs, view_actions, actions, drop_feedback, cx), part, cx))
             .child(div().relative().flex_1().min_h_0().flex().flex_col().child(size_tracker(content_bounds)).child(content).children(progress_bars))
     }
 
@@ -513,21 +508,30 @@ impl Workbench {
             let after_explorer = usize::from(views.first() == Some(&super::testing_view::TESTING_VIEW));
             views.insert(after_explorer, super::testing_coverage_view::TEST_COVERAGE_VIEW);
         }
-        if let [view] = views[..] {
-            let pane = self.movable_view_pane(view, window, cx);
-            return (pane.body, pane.actions);
-        }
         // viewPaneContainer.ts `orientation`: a top or bottom panel lays its panes side by side.
         let part = self.container_location(container);
         let horizontal = part == Part::Panel && self.arrangement().panel.is_horizontal();
+        let panes_of = super::view_locations::pane_container(container);
+        if let [view] = views[..] {
+            let pane = self.movable_view_pane(view, window, cx);
+            let body = div().id(view).relative().flex_1().min_h_0().flex().flex_col().child(pane.body);
+            return (self.with_pane_drop(body, panes_of, view, horizontal, cx).into_any_element(), pane.actions);
+        }
         let content = self.composite_bar(part).content_bounds.get().size;
         let size = f32::from(if horizontal { content.width } else { content.height });
-        let panes_of = super::view_locations::pane_container(container);
         self.layout_panes(panes_of, size, views.iter().map(|&view| (view, self.view_collapsed_by_default(view))).collect(), horizontal, cx);
         let panes = views.into_iter().map(|view| self.movable_view_pane(view, window, cx)).collect();
         let ordered = self.ordered_panes(&self.panes(panes_of).view.as_ref().expect("laid out above").ids(), panes, window, cx);
         let more = self.has_view_toggle(panes_of.key()).then(|| self.action_bar_item(container, "more", self.view_container_more_actions(panes_of.key(), cx), cx).into_any_element());
         (self.pane_view_element(panes_of, ordered, window, cx).into_any_element(), more)
+    }
+
+    fn track_part_drop_target(&mut self, part: Part, over: bool, cx: &mut Context<Self>) {
+        let target = if over { Some(part) } else { self.panel.drop_target.filter(|target| *target != part) };
+        if self.panel.drop_target != target {
+            self.panel.drop_target = target;
+            cx.notify();
+        }
     }
 
     fn composite_bar(&self, part: Part) -> &CompositeBar {
@@ -648,11 +652,6 @@ impl Workbench {
             .children(badge)
             .child(self.panel_tab_hover(view, window))
             .on_drag(dragged, |dragged, _, _, cx| cx.new(|_| dragged.clone()))
-            // compositeBar.ts: a view dropped on a tab moves into that container.
-            .on_drop(cx.listener(move |workbench, dragged: &super::view_panes::DraggedPane, _, cx| {
-                cx.stop_propagation();
-                workbench.drop_view_on_container(dragged.id, id, cx);
-            }))
             .on_click(cx.listener(move |workbench, _, window, cx| match workbench.panel.views.iter().find(|view| view.id == id) {
                 Some(view) => (view.open)(workbench, window, cx),
                 None => workbench.show_view_container(id, cx),

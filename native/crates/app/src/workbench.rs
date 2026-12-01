@@ -1651,14 +1651,7 @@ impl Workbench {
                 .child(self.action_hover(title, command, hover))
                 .relative()
                 .children(self.container_activity_badge(command))
-                .when(view.is_some(), |icon| icon.on_click(cx.listener(move |workbench, event: &ClickEvent, window, cx| workbench.activity_item_clicked(active, command, event, window, cx))))
-                // compositeBar.ts `CompositeBarDndCallbacks.drop` on an item: the view moves into that container.
-                .when(command != "workbench.view.extensions", |icon| {
-                    icon.on_drop(cx.listener(move |workbench, dragged: &view_panes::DraggedPane, _, cx| {
-                        cx.stop_propagation();
-                        workbench.drop_view_on_container(dragged.id, command, cx);
-                    }))
-                });
+                .when(view.is_some(), |icon| icon.on_click(cx.listener(move |workbench, event: &ClickEvent, window, cx| workbench.activity_item_clicked(active, command, event, window, cx))));
             (command, item)
         }).collect();
         items.extend(self.testing_activity_item(hover, window, cx).map(|item| ("workbench.view.testing", item)));
@@ -1697,14 +1690,7 @@ impl Workbench {
                     .children(items.into_iter().map(|(_, item)| item)),
                 cx,
             ))
-            // compositeBar.ts `CompositeBarDndCallbacks.drop`: a view dropped on the bar moves to a new side bar entry.
-            .on_drop(cx.listener(|workbench, dragged: &view_panes::DraggedPane, _, cx| workbench.drop_view_on_location(dragged.id, layout::Part::SideBar, cx)))
-            // compositeBar.ts `CompositeBarDndCallbacks.onDrop`: a composite dropped past the items goes after the last one.
-            .on_drop(cx.listener(|workbench, dragged: &panel::DraggedComposite, window, cx| {
-                let unpinned = workbench.unpinned_containers(layout::Part::SideBar);
-                let last = workbench.activity_bar_containers().into_iter().map(|(id, _)| id).rfind(|id| !unpinned.iter().any(|other| other == id));
-                workbench.drop_composite(dragged.id, layout::Part::SideBar, last.map(|id| (id, false)), window, cx);
-            }))
+            .map(|bar| self.with_bar_end_drop(bar, layout::Part::SideBar, cx))
             .on_mouse_down(MouseButton::Right, cx.listener(|workbench, event: &MouseDownEvent, window, cx| workbench.show_activity_bar_context_menu(event.position, window, cx)))
             .child(self.action_bar("global-activity", true, div().child(self.action_bar_item("global-activity", "manage",
                 self.icon(self.manage_activity_icon(), 36., 24., self.activity_item_foreground("global-activity", "manage", window, cx))

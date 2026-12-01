@@ -89,7 +89,8 @@ impl Workbench {
         let line = div().absolute().left_0().right_0().h(px(1.)).bg(self.connected_pane_tab_border());
         let line = if footer { line.top_0() } else { line.bottom_0() };
         let strip = div().relative().h(px(32.)).flex_none().flex().bg(self.tab_strip_background()).child(line);
-        self.action_bar(COMPACT_ACTIVITY_BAR, false, strip, cx).children(tabs)
+        let bar = self.action_bar(COMPACT_ACTIVITY_BAR, false, strip, cx).children(tabs);
+        self.with_bar_end_drop(bar, super::layout::Part::SideBar, cx)
     }
 
     /// `compact_activity_icon`'s glyph as a drag image.

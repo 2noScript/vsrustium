@@ -305,22 +305,16 @@ impl Workbench {
         id
     }
 
-    /// A view header dropped on a composite bar: the view moves to a new entry there and opens.
-    pub(super) fn drop_view_on_location(&mut self, view: &'static str, part: Part, cx: &mut Context<Self>) {
+    /// compositeBar.ts `CompositeDragAndDrop.drop` of a `view` on `part`'s bar: the view moves to a new container
+    /// there, which takes the drop position next to `target` (`moveComposite`) and opens.
+    pub(super) fn drop_view_on_location(&mut self, view: &'static str, part: Part, target: Option<(&'static str, bool)>, cx: &mut Context<Self>) {
         if !self.can_move_view(view) {
             return;
         }
         let container = self.move_view_to_location(view, part, cx);
-        self.open_view_container_of(container, view, cx);
-    }
-
-    /// A view dropped on a container's activity bar item or panel tab moves into it and opens there.
-    pub(super) fn drop_view_on_container(&mut self, view: &'static str, container: &'static str, cx: &mut Context<Self>) {
-        let Some(movable) = self.movable_view(view) else { return };
-        if self.view_container(&movable) == container {
-            return;
+        if let Some((target, before)) = target {
+            self.place_bar_item(part, container, target, before);
         }
-        self.move_view_to_container(view, container, cx);
         self.open_view_container_of(container, view, cx);
     }
 

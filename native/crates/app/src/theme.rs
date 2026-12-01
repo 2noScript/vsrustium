@@ -680,6 +680,7 @@ fn registry_default(key: &str, kind: ThemeKind) -> ColorValue {
         "sideBarSectionHeader.border" => (Key("contrastBorder"), Key("contrastBorder"), Key("contrastBorder")),
         "editorGroup.dropBackground" => (Transparent(&Hex("#53595D"), 0.5), Transparent(&Hex("#2677CB"), 0.18), None),
         "sideBar.dropBackground" => (Key("editorGroup.dropBackground"), Key("editorGroup.dropBackground"), Key("editorGroup.dropBackground")),
+        "panelSection.dropBackground" => (Key("editorGroup.dropBackground"), Key("editorGroup.dropBackground"), Key("editorGroup.dropBackground")),
         "list.inactiveSelectionBackground" => (Hex("#37373D"), Hex("#E4E6F1"), None),
         "modernTab.activeBackground" => (Key("list.inactiveSelectionBackground"), Key("list.inactiveSelectionBackground"), Key("list.inactiveSelectionBackground")),
         // oneOf(list.inactiveSelectionForeground, foreground), and the first has no default.
@@ -976,7 +977,7 @@ fn hc_light_default(key: &str) -> ColorValue {
         "editorGroup.border" => Key("contrastBorder"),
         "sideBySideEditor.horizontalBorder" | "sideBySideEditor.verticalBorder" => Key("editorGroup.border"),
         "editorGroup.dropBackground" => Transparent(&Hex("#0F4A85"), 0.5),
-        "sideBar.dropBackground" => Key("editorGroup.dropBackground"),
+        "sideBar.dropBackground" | "panelSection.dropBackground" => Key("editorGroup.dropBackground"),
         "disabledForeground" => Hex("#7F7F7F"),
         "icon.foreground" => Hex("#292929"),
         "editorGutter.foldingControlForeground" => Key("icon.foreground"),

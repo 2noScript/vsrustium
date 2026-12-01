@@ -4,7 +4,7 @@
 
 use std::collections::HashMap;
 
-use gpui::{AppContext, Bounds, Context, Div, InteractiveElement, MouseButton, MouseDownEvent, ParentElement, Pixels, Point, SharedString, Stateful, StatefulInteractiveElement, Window, prelude::FluentBuilder};
+use gpui::{App, AppContext, Bounds, Context, Div, InteractiveElement, MouseButton, MouseDownEvent, ParentElement, Pixels, Point, SharedString, Stateful, StatefulInteractiveElement, Window, prelude::FluentBuilder};
 use serde_json::{Value, json};
 
 use super::Workbench;
@@ -151,10 +151,7 @@ impl Workbench {
         if self.container_location(container) != part {
             self.move_view_container(container, part, window, cx);
             let Some((target, before)) = target else { return };
-            let mut ids: Vec<_> = self.bar_items(part).into_iter().map(|(item, _)| item).filter(|item| *item != id).collect();
-            let index = ids.iter().position(|item| *item == target).map_or(ids.len(), |index| index + usize::from(!before));
-            ids.insert(index, id);
-            self.save_bar_items(part, &ids, &self.unpinned_containers(part));
+            self.place_bar_item(part, id, target, before);
             return cx.notify();
         }
         let Some((target, before)) = target else { return };
@@ -177,6 +174,14 @@ impl Workbench {
         self.save_bar_items(part, &ids, &unpinned);
         self.open_bar_composite(id, part, window, cx);
         self.focus_pane_composite(part, window, cx);
+    }
+
+    /// `getTargetIndex`: `id` goes into `part`'s stored bar order before or after `target`.
+    pub(super) fn place_bar_item(&self, part: Part, id: &'static str, target: &'static str, before: bool) {
+        let mut ids: Vec<_> = self.bar_items(part).into_iter().map(|(item, _)| item).filter(|item| *item != id).collect();
+        let index = ids.iter().position(|item| *item == target).map_or(ids.len(), |index| index + usize::from(!before));
+        ids.insert(index, id);
+        self.save_bar_items(part, &ids, &self.unpinned_containers(part));
     }
 
     /// viewDescriptorService.ts `getViewContainerBadgeEnablementState`.
@@ -374,12 +379,39 @@ impl Workbench {
     pub(super) fn with_composite_drop(&self, item: Stateful<Div>, bar: &'static str, id: &'static str, part: Part, cx: &mut Context<Self>) -> Stateful<Div> {
         item.on_drop(cx.listener(move |workbench, dragged: &DraggedComposite, window, cx| {
             cx.stop_propagation();
-            let bounds = workbench.drawn_action_bar_item_bounds(bar, id, cx);
-            let pointer = window.mouse_position();
-            // The activity bar is the one vertical composite bar.
-            let before = if bar == "activity" { pointer.y <= bounds.center().y } else { pointer.x <= bounds.center().x };
+            let before = workbench.drops_before(bar, id, window, cx);
             workbench.drop_composite(dragged.id, part, Some((id, before)), window, cx);
         }))
+        .on_drop(cx.listener(move |workbench, dragged: &super::view_panes::DraggedPane, window, cx| {
+            cx.stop_propagation();
+            let before = workbench.drops_before(bar, id, window, cx);
+            workbench.drop_view_on_location(dragged.id, part, Some((id, before)), cx);
+        }))
+    }
+
+    /// compositeBar.ts `CompositeBarDndCallbacks.onDrop`: a composite or a view dropped on `part`'s bar past its items
+    /// goes after the last one.
+    pub(super) fn with_bar_end_drop<E: InteractiveElement>(&self, bar: E, part: Part, cx: &mut Context<Self>) -> E {
+        let last = move |workbench: &Self| {
+            let unpinned = workbench.unpinned_containers(part);
+            workbench.bar_items(part).into_iter().map(|(id, _)| id).rfind(|id| !unpinned.iter().any(|other| other == id)).map(|id| (id, false))
+        };
+        bar.on_drop(cx.listener(move |workbench, dragged: &DraggedComposite, window, cx| {
+            cx.stop_propagation();
+            workbench.panel.drop_target = None;
+            workbench.drop_composite(dragged.id, part, last(workbench), window, cx);
+        }))
+        .on_drop(cx.listener(move |workbench, dragged: &super::view_panes::DraggedPane, _, cx| {
+            cx.stop_propagation();
+            workbench.drop_view_on_location(dragged.id, part, last(workbench), cx);
+        }))
+    }
+
+    /// Whether the pointer is in the first half of `bar`'s item `id`; the activity bar is the one vertical bar.
+    fn drops_before(&self, bar: &'static str, id: &'static str, window: &Window, cx: &App) -> bool {
+        let bounds = self.drawn_action_bar_item_bounds(bar, id, cx);
+        let pointer = window.mouse_position();
+        if bar == "activity" { pointer.y <= bounds.center().y } else { pointer.x <= bounds.center().x }
     }
 
     /// paneCompositeBar.ts: a container at its default location with one view whose default container is another

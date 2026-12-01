@@ -155,7 +155,7 @@ fn a_view_alone_in_a_new_side_bar_entry_is_not_offered_another_one(cx: &mut Test
 }
 
 #[gpui::test]
-fn outline_header_dragged_onto_the_source_control_item_moves_it_there(cx: &mut TestAppContext) {
+fn outline_header_dragged_onto_the_source_control_item_gets_a_new_container_before_it(cx: &mut TestAppContext) {
     let profile = Arc::new(Mutex::new(Storage::in_memory()));
     let (workbench, cx) = open(profile.clone(), cx);
     let header = cx.debug_bounds("pane-header-outline").unwrap().center();
@@ -165,10 +165,13 @@ fn outline_header_dragged_onto_the_source_control_item_moves_it_there(cx: &mut T
     cx.simulate_mouse_move(item, gpui::MouseButton::Left, gpui::Modifiers::none());
     cx.simulate_mouse_up(item, gpui::MouseButton::Left, gpui::Modifiers::none());
     cx.run_until_parked();
-    assert_eq!(stored(&profile)["viewLocations"], json!({ OUTLINE_VIEW: SCM_CONTAINER }));
-    let scm = workbench.read_with(cx, |workbench, _| (workbench.side_bar_view, workbench.panes(PaneContainer::Scm).view.as_ref().unwrap().ids().to_vec()));
-    assert_eq!(scm.0, SideBarView::Scm);
-    assert_eq!(scm.1.last(), Some(&OUTLINE_VIEW));
+    // compositeBar.ts `CompositeDragAndDrop.drop` of a `view` on an item: `moveViewToLocation`, then `moveComposite`.
+    let container = workbench.read_with(cx, |workbench, _| workbench.view_container(&workbench.movable_view(OUTLINE_VIEW).unwrap()));
+    assert!(is_generated_container(container), "{container}");
+    let order: Vec<_> = workbench.read_with(cx, |workbench, _| workbench.activity_bar_containers().into_iter().map(|(id, _)| id).collect());
+    let scm = order.iter().position(|id| *id == SCM_CONTAINER).unwrap();
+    assert_eq!(order[scm - 1], container, "{order:?}");
+    assert_eq!(workbench.read_with(cx, |workbench, _| workbench.side_bar_view), SideBarView::Generated(container));
 }
 
 #[gpui::test]
@@ -563,4 +566,45 @@ fn the_extensions_and_testing_containers_move_to_the_panel_and_the_secondary_sid
     cx.run_until_parked();
     assert_eq!(stored(&profile)["viewContainerLocations"], json!({}));
     assert_eq!(workbench.read_with(cx, |workbench, _| workbench.side_bar_view), SideBarView::Testing);
+}
+
+#[gpui::test]
+fn a_view_dropped_on_a_bar_item_gets_a_new_container_at_the_drop_position(cx: &mut TestAppContext) {
+    let (workbench, cx) = open(Arc::new(Mutex::new(Storage::in_memory())), cx);
+    workbench.update(cx, |workbench, cx| workbench.drop_view_on_location(OUTLINE_VIEW, Part::SideBar, Some((SEARCH_CONTAINER, false)), cx));
+    cx.run_until_parked();
+    workbench.read_with(cx, |workbench, _| {
+        let container = workbench.view_container(&workbench.movable_view(OUTLINE_VIEW).unwrap());
+        assert!(is_generated_container(container), "{container}");
+        let order: Vec<_> = workbench.activity_bar_containers().into_iter().map(|(id, _)| id).collect();
+        let search = order.iter().position(|id| *id == SEARCH_CONTAINER).unwrap();
+        assert_eq!(order.get(search + 1), Some(&container), "{order:?}");
+        assert_eq!(workbench.side_bar_view, SideBarView::Generated(container));
+    });
+}
+
+#[gpui::test]
+fn a_container_dropped_on_a_pane_merges_its_views_beside_it(cx: &mut TestAppContext) {
+    let profile = Arc::new(Mutex::new(Storage::in_memory()));
+    let (workbench, cx) = open(profile.clone(), cx);
+    workbench.read_with(cx, |workbench, _| {
+        assert!(!workbench.can_merge_container(EXPLORER_CONTAINER, EXPLORER_CONTAINER));
+        assert!(!workbench.can_merge_container(MARKERS_CONTAINER_ID, crate::workbench::extensions_view::VIEWLET_ID));
+        assert!(!workbench.can_merge_container(crate::workbench::extensions_view::VIEWLET_ID, EXPLORER_CONTAINER));
+    });
+    let target = crate::workbench::view_panes::EMPTY_VIEW;
+    workbench.update(cx, |workbench, cx| workbench.merge_container_into(MARKERS_CONTAINER_ID, PaneContainer::Explorer, Some((target, true)), cx));
+    cx.run_until_parked();
+    assert_eq!(explorer_panes(&workbench, cx), [target, MARKERS_VIEW_ID, OUTLINE_VIEW, TIMELINE_VIEW]);
+    assert_eq!(stored(&profile)["viewLocations"], json!({ MARKERS_VIEW_ID: EXPLORER_CONTAINER }));
+    assert!(workbench.read_with(cx, |workbench, _| !workbench.part_tabs(Part::Panel).iter().any(|tab| tab.id == MARKERS_CONTAINER_ID)));
+}
+
+#[gpui::test]
+fn a_header_dropped_on_a_panel_view_shown_alone_moves_into_its_container(cx: &mut TestAppContext) {
+    let (workbench, cx) = open(Arc::new(Mutex::new(Storage::in_memory())), cx);
+    let output = crate::workbench::output_view::OUTPUT_VIEW_ID;
+    workbench.update(cx, |workbench, cx| workbench.drop_pane_from_container(OUTLINE_VIEW, pane_container(output), output, false, cx));
+    cx.run_until_parked();
+    assert!(workbench.read_with(cx, |workbench, _| workbench.view_container(&workbench.movable_view(OUTLINE_VIEW).unwrap()) == output));
 }

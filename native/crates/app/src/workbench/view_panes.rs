@@ -9,7 +9,7 @@ use std::rc::Rc;
 
 use gpui::{
     AnyElement, AppContext, Bounds, Context, Div, DragMoveEvent, FocusHandle, FontWeight, InteractiveElement, IntoElement, KeyDownEvent, MouseButton, MouseDownEvent, MouseMoveEvent, MouseUpEvent, ParentElement, Pixels, Render, Rgba,
-    StatefulInteractiveElement, Styled, Task, Window, canvas, div, prelude::FluentBuilder, px, svg,
+    Stateful, StatefulInteractiveElement, Styled, Task, Window, canvas, div, prelude::FluentBuilder, px, svg,
 };
 use serde_json::{Value, json};
 
@@ -546,7 +546,8 @@ impl Workbench {
     /// before it or after it by the half it was dropped on.
     pub(super) fn drop_pane_from_container(&mut self, dragged: &'static str, container: PaneContainer, target: &'static str, below: bool, cx: &mut Context<Self>) {
         self.panes_mut(container).drop = None;
-        let mut ids = self.panes(container).view.as_ref().expect("panes are laid out before they draw").ids().to_vec();
+        // A panel container with one view draws it merged, without a pane view.
+        let mut ids = self.panes(container).view.as_ref().map_or(vec![target], |view| view.ids().to_vec());
         let index = ids.iter().position(|&id| id == target).expect("the target is a pane") + usize::from(below);
         ids.insert(index, dragged);
         let key = format!("{}.hidden", container_storage_id(container.key()));
@@ -554,6 +555,27 @@ impl Workbench {
         global.extend(ids.iter().enumerate().map(|(order, id)| json!({ "id": id, "isHidden": false, "order": order })));
         self.profile_storage.lock().unwrap().set(&key, Value::Array(global).to_string());
         self.move_view_to_container(dragged, container.container_id(), cx);
+    }
+
+    /// viewPaneContainer.ts `onDrop` of a `composite` on a pane: the container's views move into `container`, its
+    /// first one beside `target`.
+    pub(super) fn merge_container_into(&mut self, dragged: &'static str, container: PaneContainer, target: Option<(&'static str, bool)>, cx: &mut Context<Self>) {
+        if !self.can_merge_container(dragged, container.container_id()) {
+            return;
+        }
+        let views = self.views_in(dragged);
+        for (index, view) in views.iter().enumerate() {
+            match target {
+                Some((target, below)) if index == 0 => self.drop_pane_from_container(view.id, container, target, below, cx),
+                _ => self.move_view_to_container(view.id, container.container_id(), cx),
+            }
+        }
+    }
+
+    /// Whether `dragged`'s views can all move into `container`; the port cannot move the Testing views, and the
+    /// Extensions container takes none (`rejectAddedViews`).
+    pub(super) fn can_merge_container(&self, dragged: &str, container: &str) -> bool {
+        dragged != container && container != EXTENSIONS_CONTAINER && dragged != TESTING_CONTAINER && !self.views_in(dragged).is_empty()
     }
 
     /// A `ViewPaneContainer` in the side bar, laid out by `layout_view_panes`: the composite title, then the panes
@@ -581,8 +603,8 @@ impl Workbench {
             // paneviewlet.css: a merged view's progress bar sits 2px above its pane, over the title's bottom.
             // explorerView.ts `PRESERVE_MERGED_WORKSPACE_NAME_CASE_CLASS`: the folder's name keeps its case.
             let title = self.side_bar_title_shared(self.view_header_text(&title, id == FILE_VIEW), false).children(self.scoped_progress_bar(id).map(|bar| bar.bottom_0())).when(id == FILE_VIEW, |title| title.child(self.explorer_title_actions(window, cx))).children(pane.actions.map(|actions| self.action_bar(id, false, div().flex().flex_none().child(actions), cx))).children(more);
-            let body = div().flex_1().min_h_0().flex().flex_col().child(pane.body);
-            return frame.child(title).child(body);
+            let body = div().id(id).relative().flex_1().min_h_0().flex().flex_col().child(pane.body);
+            return frame.child(title).child(self.with_pane_drop(body, container, id, false, cx));
         }
         let bar = container.key();
         let title = self.side_bar_title_text(crate::nls::localize_in(container.container_id(), title).into_owned()).child(self.container_title_more(container, bar, cx));
@@ -645,14 +667,11 @@ impl Workbench {
     /// its header turned into a column (paneview.css `.pane.horizontal:not(.expanded)`).
     #[allow(clippy::too_many_arguments)]
     fn pane(&self, container: PaneContainer, id: &'static str, size: f32, header: Div, body: Option<AnyElement>, horizontal: bool, cx: &mut Context<Self>) -> AnyElement {
-        let drop = self.panes(container).drop.filter(|(target, _)| *target == id && cx.has_active_drag()).map(|(_, below)| below);
-        let overlay = self.color("sideBar.dropBackground");
         let tracked = self.panes(container).bounds.clone();
-        let outline = self.theme.color("contrastActiveBorder");
         let first = self.panes(container).view.as_ref().is_some_and(|view| view.ids().first() == Some(&id));
         let left_border = self.theme.color("panelSection.border").filter(|_| horizontal && !first);
         let collapsed_column = horizontal && body.is_none();
-        div()
+        let pane = div()
             .id(id)
             .relative()
             .when(horizontal, |pane| pane.w(px(size)).h_full())
@@ -666,40 +685,70 @@ impl Workbench {
             .child(header)
             .when_some(body, |pane, body| pane.child(div().flex_1().min_h_0().flex().flex_col().child(body)))
             .child(canvas(move |bounds, _, _| _ = tracked.borrow_mut().insert(id, bounds), |_, _, _, _| ()).absolute().inset_0())
-            .on_hover(cx.listener(|_, _: &bool, _, cx| cx.notify()))
-            .on_drag_move(cx.listener(move |workbench, event: &DragMoveEvent<DraggedPane>, _, cx| {
-                if !event.bounds.contains(&event.event.position) {
-                    return;
-                }
-                let dragged = event.drag(cx);
-                let below = match horizontal {
-                    true => event.event.position.x >= event.bounds.center().x,
-                    false => event.event.position.y >= event.bounds.center().y,
-                };
-                let accepts = dragged.container == container || workbench.can_move_view(dragged.id);
-                let drop = (accepts && dragged.id != id).then_some((id, below));
-                let panes = workbench.panes_mut(container);
-                if panes.drop != drop {
-                    panes.drop = drop;
-                    cx.notify();
-                }
-            }))
-            .on_drop(cx.listener(move |workbench, dragged: &DraggedPane, _, cx| {
-                let below = workbench.panes(container).drop.filter(|(target, _)| *target == id).map(|(_, below)| below);
-                match below {
-                    Some(below) if dragged.container != container => workbench.drop_pane_from_container(dragged.id, container, id, below, cx),
-                    Some(below) => workbench.drop_pane(container, dragged.id, id, below, cx),
-                    None => workbench.panes_mut(container).drop = None,
-                }
-            }))
-            .when_some(drop, |pane, below| {
-                let half = match horizontal {
-                    true => div().absolute().top_0().bottom_0().w(gpui::relative(0.5)).bg(overlay).when(below, |half| half.right_0()).when(!below, |half| half.left_0()),
-                    false => div().absolute().left_0().right_0().h(gpui::relative(0.5)).bg(overlay).when(below, |half| half.bottom_0()).when(!below, |half| half.top_0()),
-                };
-                pane.child(half.when_some(outline, |half, color| half.border_2().border_dashed().border_color(color)))
-            })
-            .into_any_element()
+            .on_hover(cx.listener(|_, _: &bool, _, cx| cx.notify()));
+        self.with_pane_drop(pane, container, id, horizontal, cx).into_any_element()
+    }
+
+    /// viewPaneContainer.ts `registerTarget` on a pane's `dropTargetElement` with its `ViewPaneDropOverlay`: a view
+    /// header or a container's composite dropped on the first or second half of pane `id` moves there.
+    pub(super) fn with_pane_drop(&self, pane: Stateful<Div>, container: PaneContainer, id: &'static str, horizontal: bool, cx: &mut Context<Self>) -> Stateful<Div> {
+        let drop = self.panes_laid_out(container).then(|| self.panes(container).drop).flatten();
+        let drop = drop.filter(|(target, _)| *target == id && cx.has_active_drag()).map(|(_, below)| below);
+        let panel = self.container_location(container.container_id()) == super::layout::Part::Panel;
+        let overlay = self.color(if panel { "panelSection.dropBackground" } else { "sideBar.dropBackground" });
+        let outline = self.theme.color("contrastActiveBorder");
+        let below_pointer = move |event_bounds: Bounds<Pixels>, position: gpui::Point<Pixels>| match horizontal {
+            true => position.x >= event_bounds.center().x,
+            false => position.y >= event_bounds.center().y,
+        };
+        pane.on_drag_move(cx.listener(move |workbench, event: &DragMoveEvent<DraggedPane>, _, cx| {
+            if !event.bounds.contains(&event.event.position) {
+                return;
+            }
+            let dragged = event.drag(cx);
+            let accepts = dragged.container == container || workbench.can_move_view(dragged.id);
+            workbench.set_pane_drop(container, (accepts && dragged.id != id).then_some((id, below_pointer(event.bounds, event.event.position))), cx);
+        }))
+        .on_drag_move(cx.listener(move |workbench, event: &DragMoveEvent<super::panel::DraggedComposite>, _, cx| {
+            if !event.bounds.contains(&event.event.position) {
+                return;
+            }
+            let accepts = workbench.can_merge_container(event.drag(cx).id, container.container_id());
+            workbench.set_pane_drop(container, accepts.then_some((id, below_pointer(event.bounds, event.event.position))), cx);
+        }))
+        .on_drop(cx.listener(move |workbench, dragged: &DraggedPane, _, cx| {
+            cx.stop_propagation();
+            let below = workbench.panes_mut(container).drop.filter(|(target, _)| *target == id).map(|(_, below)| below);
+            match below {
+                Some(below) if dragged.container != container => workbench.drop_pane_from_container(dragged.id, container, id, below, cx),
+                Some(below) => workbench.drop_pane(container, dragged.id, id, below, cx),
+                None => workbench.panes_mut(container).drop = None,
+            }
+        }))
+        .on_drop(cx.listener(move |workbench, dragged: &super::panel::DraggedComposite, _, cx| {
+            cx.stop_propagation();
+            workbench.panel.drop_target = None;
+            let below = workbench.panes_mut(container).drop.filter(|(target, _)| *target == id).map(|(_, below)| below);
+            workbench.panes_mut(container).drop = None;
+            if let Some(below) = below {
+                workbench.merge_container_into(dragged.id, container, Some((id, below)), cx);
+            }
+        }))
+        .when_some(drop, |pane, below| {
+            let half = match horizontal {
+                true => div().absolute().top_0().bottom_0().w(gpui::relative(0.5)).bg(overlay).when(below, |half| half.right_0()).when(!below, |half| half.left_0()),
+                false => div().absolute().left_0().right_0().h(gpui::relative(0.5)).bg(overlay).when(below, |half| half.bottom_0()).when(!below, |half| half.top_0()),
+            };
+            pane.child(half.when_some(outline, |half, color| half.border_2().border_dashed().border_color(color)))
+        })
+    }
+
+    fn set_pane_drop(&mut self, container: PaneContainer, drop: Option<(&'static str, bool)>, cx: &mut Context<Self>) {
+        let panes = self.panes_mut(container);
+        if panes.drop != drop {
+            panes.drop = drop;
+            cx.notify();
+        }
     }
 
     pub(super) fn pane_header_focused(&self, id: &'static str, window: &Window) -> bool {
