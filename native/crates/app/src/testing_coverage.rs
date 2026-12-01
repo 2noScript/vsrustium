@@ -276,17 +276,17 @@ fn tree_path_to_uri(path: &[String]) -> CoverageUri {
 }
 
 /// configuration.ts `TestingDisplayedCoveragePercent`, the `testing.displayedCoveragePercent` values.
-pub fn displayed_stat(file: &FileCoverage, method: &str) -> f64 {
+pub fn displayed_stat(statement: CoverageCount, branch: Option<CoverageCount>, declaration: Option<CoverageCount>, method: &str) -> f64 {
     match method {
-        "statement" => file.statement.percent(),
+        "statement" => statement.percent(),
         "minimum" => {
-            let mut value = file.statement.percent();
-            for count in [file.branch, file.declaration].into_iter().flatten() {
+            let mut value = statement.percent();
+            for count in [branch, declaration].into_iter().flatten() {
                 value = value.min(count.percent());
             }
             value
         }
-        _ => file.total_percent(),
+        _ => total_coverage_percent(statement, branch, declaration),
     }
 }
 
@@ -370,6 +370,14 @@ impl HitCount {
     pub fn is_hit(self) -> bool {
         self != HitCount::Times(0) && self != HitCount::Ran(false)
     }
+
+    /// `+hits` of a count or a boolean.
+    pub fn as_number(self) -> u64 {
+        match self {
+            HitCount::Times(times) => times,
+            HitCount::Ran(ran) => ran as u64,
+        }
+    }
 }
 
 /// `IBranchCoverage`.
@@ -395,6 +403,8 @@ pub struct CoverageDetail {
     pub name: String,
     pub count: HitCount,
     pub location: CoverageRange,
+    /// The wire location was an `IPosition`, which holds no other detail.
+    pub position: bool,
     pub branches: Vec<BranchCoverage>,
 }
 
@@ -406,8 +416,64 @@ impl CoverageDetail {
             label: branch["label"].as_str().map(str::to_owned),
             location: CoverageRange::from_location(&branch["location"]),
         });
-        Some(CoverageDetail { kind, name: value["name"].as_str().unwrap_or_default().to_owned(), count: HitCount::from_value(&value["count"]), location: CoverageRange::from_location(&value["location"])?, branches: branches.collect() })
+        Some(CoverageDetail { kind, name: value["name"].as_str().unwrap_or_default().to_owned(), count: HitCount::from_value(&value["count"]), location: CoverageRange::from_location(&value["location"])?, position: value["location"]["lineNumber"].is_u64(), branches: branches.collect() })
     }
+
+    /// testCoverageView.ts `DeclarationCoverageNode.contains`: `containsRange`, or `containsPosition` of a position.
+    fn contains(&self, other: &CoverageDetail) -> bool {
+        let end = if other.position { other.location.start } else { other.location.end };
+        !self.position && self.location.contains(other.location.start) && self.location.contains(end)
+    }
+}
+
+/// testCoverageView.ts `DeclarationCoverageNode`: a declaration detail, the details its range holds, and the
+/// declarations nested in it.
+#[derive(Clone, Debug, PartialEq)]
+pub struct DeclarationNode {
+    pub detail: usize,
+    contained: Vec<usize>,
+    pub children: Vec<DeclarationNode>,
+}
+
+impl DeclarationNode {
+    /// `attributableCoverage`: the statements and branches inside a hit declaration with a range.
+    pub fn attributable(&self, details: &[CoverageDetail]) -> Option<(CoverageCount, CoverageCount)> {
+        let own = &details[self.detail];
+        if own.position || !own.count.is_hit() {
+            return None;
+        }
+        let (mut statement, mut branch) = (CoverageCount::default(), CoverageCount::default());
+        for &index in &self.contained {
+            let detail = &details[index];
+            if detail.kind != DetailType::Statement {
+                continue;
+            }
+            statement.covered += detail.count.is_hit() as u64;
+            statement.total += 1;
+            for coverage in &detail.branches {
+                branch.covered += coverage.count.is_hit() as u64;
+                branch.total += 1;
+            }
+        }
+        Some((statement, branch))
+    }
+}
+
+/// testCoverageView.ts `updateWithDetails`: each declaration under the first one at each level that holds it.
+pub fn declaration_tree(details: &[CoverageDetail]) -> Vec<DeclarationNode> {
+    let mut roots: Vec<DeclarationNode> = Vec::new();
+    for (index, detail) in details.iter().enumerate() {
+        if detail.kind != DetailType::Declaration {
+            continue;
+        }
+        let mut level = &mut roots;
+        while let Some(parent) = level.iter().position(|parent| parent.contained.contains(&index)) {
+            level = &mut level[parent].children;
+        }
+        let contained = (0..details.len()).filter(|&other| detail.contains(&details[other])).collect();
+        level.push(DeclarationNode { detail: index, contained, children: Vec::new() });
+    }
+    roots
 }
 
 /// codeCoverageDecorations.ts `DetailRange`: a detail (`branch` set for one of a statement's branches) over a range

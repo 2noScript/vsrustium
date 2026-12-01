@@ -195,3 +195,67 @@ fn the_high_contrast_gutter_draws_borders_instead_of_fills(cx: &mut TestAppConte
         assert!(style.background.is_none(), "no fill");
     });
 }
+
+/// testCoverageView.ts `updateWithDetails`: an expanded file with declarations asks for its details and lists them,
+/// each under the declaration holding it, collapsed, with the statements and branches inside it as its coverage and
+/// sorted by the view's order.
+#[gpui::test]
+fn an_expanded_file_lists_its_declarations(cx: &mut TestAppContext) {
+    use crate::workbench::testing_coverage_view::SortOrder;
+    let (workbench, cx, host) = workbench_with_tests("coverage-declarations", TESTS, cx);
+    let file_id = workbench.update_in(cx, |workbench, window, cx| {
+        add_result(workbench);
+        let coverage = json!({ "id": "f1", "uri": { "scheme": "file", "path": "/w/a.js" }, "statement": { "covered": 1, "total": 2 }, "declaration": { "covered": 1, "total": 3 } });
+        drop(workbench.handle_testing_request(request("$appendCoverage", vec![json!("r1"), json!("t1"), coverage]), window, cx));
+        workbench.open_coverage("r1", 0, false, cx);
+        workbench.set_part_hidden(crate::workbench::layout::Part::SideBar, false, cx);
+        workbench.open_testing_view(true, window, cx);
+        let file = &workbench.coverage_rows()[0];
+        assert_eq!((file.label.as_str(), file.collapsible, file.collapsed), ("a.js", true, true), "files start collapsed");
+        file.id.clone()
+    });
+    cx.update(|window, cx| drop(window.draw(cx)));
+    cx.run_until_parked();
+    assert!(host.try_iter().all(|message| message.method != "$getCoverageDetails"), "a collapsed file loads nothing");
+    workbench.update(cx, |workbench, cx| {
+        workbench.toggle_coverage_row(&file_id);
+        cx.notify();
+    });
+    cx.update(|window, cx| drop(window.draw(cx)));
+    cx.run_until_parked();
+    let sent: Vec<_> = host.try_iter().filter(|message| message.method == "$getCoverageDetails").map(|message| message.args).collect();
+    assert_eq!(sent, vec![vec![json!("f1"), Value::Null]]);
+    let rows = workbench.update(cx, |workbench, _| {
+        let range = |start: u32, end: u32| json!({ "startLineNumber": start, "startColumn": 1, "endLineNumber": end, "endColumn": 1 });
+        let details = [
+            json!({ "type": 0, "name": "outer", "count": 1, "location": range(1, 10) }),
+            json!({ "type": 1, "count": 1, "location": range(2, 2) }),
+            json!({ "type": 1, "count": 0, "location": range(3, 3), "branches": [{ "count": 1 }] }),
+            json!({ "type": 0, "name": "inner", "count": 0, "location": range(4, 6) }),
+            json!({ "type": 0, "name": "alpha", "count": 0, "location": { "lineNumber": 12, "column": 1 } }),
+        ];
+        let details = details.iter().filter_map(crate::testing_coverage::CoverageDetail::from_value).collect();
+        let uri = crate::testing_coverage::CoverageUri::file("/w/a.js");
+        workbench.testing.results[0].tasks[0].coverage.as_mut().expect("coverage").details.insert((uri, None), Some(details));
+        let rows = |workbench: &Workbench| -> Vec<_> {
+            workbench.coverage_rows().into_iter().map(|row| {
+                let tpc = row.declaration.as_ref().and_then(|declaration| declaration.attributable).map(|(statement, branch)| crate::testing_coverage::total_coverage_percent(statement, Some(branch), None));
+                (row.label, row.depth, row.collapsible, row.collapsed, tpc)
+            }).collect()
+        };
+        let by_location = rows(workbench);
+        let outer = workbench.coverage_rows()[1].id.clone();
+        workbench.toggle_coverage_row(&outer);
+        let expanded = rows(workbench);
+        workbench.testing.coverage.sort_order = SortOrder::Name;
+        let by_name: Vec<_> = rows(workbench).into_iter().map(|row| row.0).collect();
+        workbench.testing.coverage.sort_order = SortOrder::Coverage;
+        let by_coverage: Vec<_> = rows(workbench).into_iter().map(|row| row.0).collect();
+        (by_location, expanded, by_name, by_coverage)
+    });
+    let two_of_three = Some(2. / 3.);
+    assert_eq!(rows.0, vec![("a.js".to_owned(), 0, true, false, None), ("outer".to_owned(), 1, true, true, two_of_three), ("alpha".to_owned(), 1, false, false, None)]);
+    assert_eq!(rows.1[2], ("inner".to_owned(), 2, false, false, None), "an uncovered declaration has no attributable coverage");
+    assert_eq!(rows.2, ["a.js", "alpha", "outer", "inner"]);
+    assert_eq!(rows.3, ["a.js", "outer", "inner", "alpha"]);
+}
