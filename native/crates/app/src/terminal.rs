@@ -28,10 +28,8 @@ pub mod serialize_html;
 pub mod shell_integration;
 pub mod skip_shell;
 
-use std::cell::RefCell;
 use std::collections::HashMap;
 use std::path::PathBuf;
-use std::rc::Rc;
 use std::time::{Duration, Instant};
 
 use base64::Engine;
@@ -456,7 +454,8 @@ impl TerminalInstance {
         let mut args = data.split(';');
         let (Some(selection), Some(payload)) = (args.next(), args.next()) else { return };
         if payload == "?" {
-            self.clipboard_loads.push(selection.to_owned());
+            // xterm.js's parser drops C0 controls inside OSC; a CR echoed back in the reply would run a command.
+            self.clipboard_loads.push(selection.chars().filter(|char| !char.is_control()).collect());
             return;
         }
         // `decodeText` failing leaves the text empty.

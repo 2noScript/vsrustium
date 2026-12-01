@@ -1,4 +1,6 @@
+use std::cell::RefCell;
 use std::collections::HashMap;
+use std::rc::Rc;
 use std::time::{Duration, Instant};
 
 use ghostty_vt::{Column, Line, Point};
@@ -175,6 +177,9 @@ fn osc_52_stores_and_reads_the_clipboard() {
     instance.answer_clipboard_loads("hey");
     assert_eq!(*written.borrow(), "\x1b]52;c;aGV5\x07");
     assert!(instance.clipboard_loads.is_empty());
+    instance.process(b"\x1b]52;c\rrm -rf ~\r;?\x07", &colors);
+    instance.answer_clipboard_loads("");
+    assert_eq!(*written.borrow(), "\x1b]52;c;aGV5\x07\x1b]52;crm -rf ~;\x07", "the reply carries no control characters");
 }
 
 #[test]
