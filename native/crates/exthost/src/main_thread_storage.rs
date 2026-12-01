@@ -3,7 +3,6 @@
 //! Left out: `$acceptValue` for shared keys another window changed (the port has one window) and the
 //! storage migration between extension ids.
 
-use std::io::Read;
 use std::path::Path;
 use std::sync::{Arc, Mutex};
 use std::time::SystemTime;
@@ -115,7 +114,7 @@ impl MainThreadStorage {
 /// `generateUuid()`: a version 4 UUID.
 pub fn generate_uuid() -> String {
     let mut bytes = [0u8; 16];
-    std::fs::File::open("/dev/urandom").and_then(|mut random| random.read_exact(&mut bytes)).expect("/dev/urandom is readable");
+    getrandom::fill(&mut bytes).expect("the OS random source is readable");
     bytes[6] = bytes[6] & 0x0f | 0x40;
     bytes[8] = bytes[8] & 0x3f | 0x80;
     let hex: String = bytes.iter().map(|byte| format!("{byte:02x}")).collect();

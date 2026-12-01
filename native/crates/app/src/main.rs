@@ -2,6 +2,8 @@
 //! Usage: vsrustium [folder or .code-workspace file [file]] [--theme <settings id>] [--user-data-dir <dir>] [--screenshot <png>]
 //! [--screenshot-keys "<keystroke> ..."] [--screenshot-input <steps>] [--node] [--export-default-keybindings [<folder>]]
 //!   [--extensionDevelopmentPath=<dir> [--extensionTestsPath=<path>]]: the app exits with the test runner's code.
+// A GUI binary as Electron's, so a start from Explorer opens no console; cli::route_stdio_to_console finds the terminal's.
+#![cfg_attr(windows, windows_subsystem = "windows")]
 
 #[cfg_attr(not(test), expect(dead_code, reason = "the code action menu of milestone 13 is its first desktop caller"))]
 mod action_list;
@@ -171,6 +173,11 @@ use workbench::Workbench;
 
 fn main() -> anyhow::Result<()> {
     perf::mark("code/didStartMain");
+    // electron_main_win.cc: `base::RouteStdioToConsole` unless the CLI started the app with ELECTRON_NO_ATTACH_CONSOLE.
+    #[cfg(windows)]
+    if std::env::var_os("ELECTRON_RUN_AS_NODE").is_some() || std::env::var_os("ELECTRON_NO_ATTACH_CONSOLE").is_none() {
+        cli::route_stdio_to_console();
+    }
     let args: Vec<String> = std::env::args().collect();
     if args.get(1).is_some_and(|arg| arg == update::install::APPLY_UPDATE) {
         return update::install::apply_update(&args[2..]);

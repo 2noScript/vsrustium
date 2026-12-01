@@ -222,10 +222,12 @@ mod tests {
         assert_eq!(archive.read(archive.entry("extension/package.json").unwrap()).unwrap(), b"{}");
         let dir = std::env::temp_dir().join(format!("zip-extract-{}", std::process::id()));
         archive.extract("extension", &dir).unwrap();
+        #[cfg(unix)]
         let mode = std::os::unix::fs::PermissionsExt::mode(&std::fs::metadata(dir.join("bin/tool")).unwrap().permissions());
         let listed = (dir.join("package.json").is_file(), dir.join("extension.vsixmanifest").exists());
         std::fs::remove_dir_all(&dir).unwrap();
         assert_eq!(listed, (true, false));
+        #[cfg(unix)]
         assert_eq!(mode & 0o777, 0o755);
     }
 

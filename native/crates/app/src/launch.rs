@@ -1,41 +1,56 @@
-//! launchMainService.ts and main.ts `claimInstance`: the first instance listens on `<user data>/<version>-main.sock`; a
-//! later start with the same user data hands its arguments and working directory to it and exits.
+//! launchMainService.ts and main.ts `claimInstance`: the first instance listens on `<user data>/<version>-main.sock`
+//! (on Windows the pipe `\\.\pipe\<hash>-<version>-main-sock`); a later start with the same user data hands its
+//! arguments and working directory to it and exits.
 
-#[cfg(unix)]
 use std::io::{BufRead, BufReader, Write};
 #[cfg(unix)]
-use std::os::unix::net::{UnixListener, UnixStream};
+use std::os::unix::net::{UnixListener as Listener, UnixStream as Stream};
 use std::path::{Path, PathBuf};
 
+#[cfg(windows)]
+use exthost::pipe::{Listener, Stream};
 use futures::StreamExt;
-use futures::channel::mpsc::UnboundedReceiver;
-#[cfg(unix)]
-use futures::channel::mpsc::unbounded;
+use futures::channel::mpsc::{UnboundedReceiver, unbounded};
 use gpui::App;
-#[cfg(unix)]
 use serde_json::{Value, json};
 
 /// What a second instance sends: its command line, working directory and whether a terminal's `code` started it
 /// (`isLaunchedFromCli` of its `userEnv`), or a `--status` request answered with the
 /// main process diagnostics (main.ts asks the `diagnostics` channel of the same socket).
-#[cfg_attr(windows, expect(dead_code, reason = "shortcut: built only by the Unix socket until the named pipe lands, port/ledger.md M24 row app/src/launch.rs:5"))]
 pub enum Launch {
     Open { args: Vec<String>, cwd: PathBuf, launched_from_cli: bool },
     Status(futures::channel::oneshot::Sender<crate::diagnostics::MainDiagnostics>),
 }
 
+/// environmentMainService.ts `mainIPCHandle`: ipc.net.ts `createStaticIPCHandle(userDataPath, 'main', version)`.
 pub fn socket_path(user_data: &Path) -> PathBuf {
+    if cfg!(windows) {
+        return windows_pipe_name(user_data, &crate::VERSION);
+    }
     user_data.join(format!("{}-main.sock", *crate::VERSION))
+}
+
+/// `createStaticIPCHandle` on Windows: the first 8 hex digits of the user data path's SHA-256.
+fn windows_pipe_name(user_data: &Path, version: &str) -> PathBuf {
+    use sha2::Digest;
+    let scope = sha2::Sha256::digest(user_data.to_string_lossy().as_bytes());
+    let scope: String = scope[..4].iter().map(|byte| format!("{byte:02x}")).collect();
+    PathBuf::from(format!(r"\\.\pipe\{scope}-{version}-main-sock"))
 }
 
 /// A second instance: true once the running one took the arguments. False when no instance listens (a stale socket is
 /// removed then, as main.ts does on `ECONNREFUSED`).
-#[cfg(unix)]
 pub fn send_to_running_instance(socket: &Path, args: &[String], cwd: &Path) -> bool {
-    let Ok(mut stream) = UnixStream::connect(socket) else {
+    let Ok(mut stream) = Stream::connect(socket) else {
+        #[cfg(unix)]
         let _ = std::fs::remove_file(socket);
         return false;
     };
+    // main.ts `windowsAllowSetForegroundWindow`: the running instance may bring its window to the front.
+    #[cfg(windows)]
+    if let Ok(pid) = stream.server_process_id() {
+        unsafe { windows_sys::Win32::UI::WindowsAndMessaging::AllowSetForegroundWindow(pid) };
+    }
     let launched_from_cli = std::env::var("VSCODE_CLI").is_ok_and(|cli| cli == "1");
     let message = json!({ "args": args, "cwd": cwd, "launchedFromCli": launched_from_cli });
     if writeln!(stream, "{message}").is_err() {
@@ -46,9 +61,8 @@ pub fn send_to_running_instance(socket: &Path, args: &[String], cwd: &Path) -> b
 }
 
 /// `diagnosticsMainService.getMainDiagnostics` of the instance listening on `socket`; None when none listens.
-#[cfg(unix)]
 pub fn request_main_diagnostics(socket: &Path) -> Option<crate::diagnostics::MainDiagnostics> {
-    let mut stream = UnixStream::connect(socket).ok()?;
+    let mut stream = Stream::connect(socket).ok()?;
     writeln!(stream, "{}", json!({ "status": true })).ok()?;
     let mut answer = String::new();
     BufReader::new(stream).read_line(&mut answer).ok()?;
@@ -56,14 +70,19 @@ pub fn request_main_diagnostics(socket: &Path) -> Option<crate::diagnostics::Mai
 }
 
 /// The first instance: each second instance's launch, answered once it is read.
-#[cfg(unix)]
 pub fn listen(socket: &Path) -> Option<UnboundedReceiver<Launch>> {
-    let listener = UnixListener::bind(socket).inspect_err(|error| eprintln!("[launch] listening on {}: {error}", socket.display())).ok()?;
+    #[cfg_attr(unix, expect(unused_mut, reason = "accept takes &mut on Windows"))]
+    let mut listener = Listener::bind(socket).inspect_err(|error| eprintln!("[launch] listening on {}: {error}", socket.display())).ok()?;
     let (sender, receiver) = unbounded();
     std::thread::Builder::new()
         .name("launch".into())
         .spawn(move || {
-            for stream in listener.incoming().flatten() {
+            loop {
+                #[cfg(unix)]
+                let accepted = listener.accept().map(|(stream, _)| stream);
+                #[cfg(windows)]
+                let accepted = listener.accept(None);
+                let Ok(stream) = accepted else { continue };
                 let mut line = String::new();
                 let mut reader = BufReader::new(&stream);
                 if reader.read_line(&mut line).is_err() {
@@ -91,22 +110,6 @@ pub fn listen(socket: &Path) -> Option<UnboundedReceiver<Launch>> {
         })
         .expect("spawn the launch thread");
     Some(receiver)
-}
-
-// shortcut: every start is a first instance on Windows until main.ts `mainIPCHandle`'s named pipe is ported; port/ledger.md M24 row app/src/launch.rs:5.
-#[cfg(windows)]
-pub fn send_to_running_instance(_socket: &Path, _args: &[String], _cwd: &Path) -> bool {
-    false
-}
-
-#[cfg(windows)]
-pub fn request_main_diagnostics(_socket: &Path) -> Option<crate::diagnostics::MainDiagnostics> {
-    None
-}
-
-#[cfg(windows)]
-pub fn listen(_socket: &Path) -> Option<UnboundedReceiver<Launch>> {
-    None
 }
 
 /// Opens each launch until the app quits.
@@ -145,14 +148,24 @@ mod tests {
     use super::*;
 
     #[test]
+    fn the_windows_pipe_is_named_from_the_user_data_hash_as_create_static_ipc_handle() {
+        // Node: createHash('sha256').update('C:\\Users\\Ann\\AppData\\Roaming\\VSRustium').digest('hex').substr(0, 8)
+        let name = windows_pipe_name(Path::new(r"C:\Users\Ann\AppData\Roaming\VSRustium"), "1.147.0");
+        assert_eq!(name, PathBuf::from(r"\\.\pipe\8c531f1c-1.147.0-main-sock"));
+    }
+
+    #[test]
     fn a_second_instance_hands_its_arguments_to_the_first() {
         let dir = std::env::temp_dir().join(format!("vsrustium-launch-{}", std::process::id()));
         std::fs::create_dir_all(&dir).unwrap();
         let socket = socket_path(&dir);
         assert!(!send_to_running_instance(&socket, &[], &dir), "nothing listens yet");
-        std::fs::write(&socket, "").unwrap();
-        assert!(!send_to_running_instance(&socket, &[], &dir));
-        assert!(!socket.exists(), "a stale socket file is removed");
+        #[cfg(unix)]
+        {
+            std::fs::write(&socket, "").unwrap();
+            assert!(!send_to_running_instance(&socket, &[], &dir));
+            assert!(!socket.exists(), "a stale socket file is removed");
+        }
         let mut launches = listen(&socket).unwrap();
         let args = vec!["vsrustium".to_owned(), "folder".to_owned()];
         assert!(send_to_running_instance(&socket, &args, Path::new("/tmp")));

@@ -19,6 +19,7 @@ diff = { path = "../diff" }
 exthost = { path = "../exthost" }
 files = { path = "../files" }
 futures = "0.3"
+getrandom = "0.3"
 icu_collator = "2"
 icu_locale_core = "2"
 icu_segmenter = "2"
@@ -68,6 +69,7 @@ webview2-com = "0.38"
 windows-sys = { version = "0.61", features = [
     "Win32_Foundation",
     "Win32_Security",
+    "Win32_Storage_FileSystem",
     "Win32_System_Console",
     "Win32_System_Diagnostics_ToolHelp",
     "Win32_System_Pipes",

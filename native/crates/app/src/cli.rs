@@ -303,6 +303,35 @@ fn stdin_has_data_within(timeout: Duration) -> bool {
     ready > 0 && std::io::stdin().read(&mut [0]).is_ok_and(|read| read > 0)
 }
 
+/// Chromium's `base::RouteStdioToConsole(false)`: output not redirected goes to the console of the process that
+/// started this GUI binary, when it has one.
+#[cfg(windows)]
+pub fn route_stdio_to_console() {
+    use windows_sys::Win32::Foundation::{GENERIC_READ, GENERIC_WRITE, INVALID_HANDLE_VALUE};
+    use windows_sys::Win32::Storage::FileSystem::{CreateFileW, FILE_SHARE_READ, FILE_SHARE_WRITE, OPEN_EXISTING};
+    use windows_sys::Win32::System::Console::{ATTACH_PARENT_PROCESS, AttachConsole, GetStdHandle, STD_ERROR_HANDLE, STD_HANDLE, STD_OUTPUT_HANDLE, SetStdHandle};
+    let redirected = |id: STD_HANDLE| {
+        let handle = unsafe { GetStdHandle(id) };
+        !handle.is_null() && handle != INVALID_HANDLE_VALUE
+    };
+    if redirected(STD_OUTPUT_HANDLE) || redirected(STD_ERROR_HANDLE) {
+        return;
+    }
+    if unsafe { AttachConsole(ATTACH_PARENT_PROCESS) } == 0 {
+        return;
+    }
+    let name: Vec<u16> = "CONOUT$".encode_utf16().chain([0]).collect();
+    let console = unsafe { CreateFileW(name.as_ptr(), GENERIC_READ | GENERIC_WRITE, FILE_SHARE_READ | FILE_SHARE_WRITE, std::ptr::null(), OPEN_EXISTING, 0, std::ptr::null_mut()) };
+    if console == INVALID_HANDLE_VALUE {
+        return;
+    }
+    // SAFETY: a console handle that lives until the process ends.
+    unsafe {
+        SetStdHandle(STD_OUTPUT_HANDLE, console);
+        SetStdHandle(STD_ERROR_HANDLE, console);
+    }
+}
+
 /// `process.stdout.columns` on a console (libuv's visible window width), else 80 (argv.ts `buildHelpMessage`).
 #[cfg(windows)]
 fn terminal_columns() -> usize {

@@ -241,6 +241,7 @@ dependencies = [
  "files",
  "futures",
  "gdkx11",
+ "getrandom 0.3.4",
  "gpui",
  "gpui_platform",
  "gtk",
@@ -1871,6 +1872,7 @@ dependencies = [
  "files",
  "flate2",
  "futures",
+ "getrandom 0.3.4",
  "md-5",
  "objc2 0.6.5",
  "objc2-foundation 0.3.2",
@@ -6132,6 +6134,7 @@ checksum = "a2eb9349b6444b326872e140eb1cf5e7c522154d69e7a0ffb0fb81c06b37543f"
 name = "storage"
 version = "0.1.0"
 dependencies = [
+ "getrandom 0.3.4",
  "rusqlite",
  "serde",
  "serde_json",

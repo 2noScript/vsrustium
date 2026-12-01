@@ -443,8 +443,7 @@ fn valid_stored_profile(stored: &Value, profiles_home: &Path) -> Option<(String,
 /// hash.ts `hash(generateUuid()).toString(16)`.
 fn new_profile_id() -> String {
     let mut bytes = [0u8; 16];
-    let random = fs::File::open("/dev/urandom").and_then(|mut random| std::io::Read::read_exact(&mut random, &mut bytes));
-    random.expect("/dev/urandom is readable");
+    getrandom::fill(&mut bytes).expect("the OS random source is readable");
     bytes[6] = bytes[6] & 0x0f | 0x40;
     bytes[8] = bytes[8] & 0x3f | 0x80;
     let hex: String = bytes.iter().map(|byte| format!("{byte:02x}")).collect();
