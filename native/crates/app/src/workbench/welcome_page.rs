@@ -433,6 +433,10 @@ impl Workbench {
     fn open_welcome_page(&mut self, preview: bool, window: &mut Window, cx: &mut Context<Self>) {
         self.ensure_walkthroughs(window);
         let path = PathBuf::from(GETTING_STARTED_PATH);
+        // editorGroupFinder.ts `handleModalEditorPart`: the page opens in the main part and closes the modal.
+        if self.setting("workbench.editor.useModal") != json!("all") {
+            self.close_modal_editor(window, cx);
+        }
         self.leave_locked_group(WALKTHROUGH_SCHEME, &path);
         match self.editors.editors.iter().position(|editor| editor.document().is(WALKTHROUGH_SCHEME, &path)) {
             Some(index) => self.editors.activate(index),
