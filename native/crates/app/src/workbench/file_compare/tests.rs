@@ -42,7 +42,7 @@ fn the_compare_commands_open_diff_editors(cx: &mut TestAppContext) {
     workbench.update_in(cx, |workbench, window, cx| workbench.open_file(a.clone(), true, window, cx));
     assert!(ruler_background(cx).is_some(), "the ruler hides the minimap's highlights");
     cx.simulate_input("x");
-    cx.simulate_keystrokes("secondary-k d");
+    cx.simulate_keystrokes(&crate::keybindings::primary_keys("secondary-k d"));
     cx.run_until_parked();
     assert_eq!(ruler_background(cx), None, "a diff's side has no minimap, so its line backgrounds show under the ruler");
     let has_symbols = workbench.update(cx, |workbench, _| {

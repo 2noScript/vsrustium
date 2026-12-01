@@ -51,7 +51,7 @@ fn register_provider(workbench: &gpui::Entity<Workbench>, cx: &mut VisualTestCon
 }
 
 fn resource(dir: &Path) -> Value {
-    Uri::new("file", "", &dir.join("folder/a.bin").to_string_lossy(), "", "").unwrap().to_json()
+    Uri::file(&dir.join("folder/a.bin").to_string_lossy()).to_json()
 }
 
 /// The next message to `method`, the ones before it dropped (their calls cancelled).
@@ -394,7 +394,7 @@ fn reopen_as_text_turns_an_inline_custom_diff_into_the_text_diff(cx: &mut TestAp
     let extension = json!({ "id": "port.test", "location": { "scheme": "file", "path": "/ext" } });
     let args = [extension, json!("test.text"), json!({}), json!({ "supportsInlineDiff": true }), json!(false)];
     let side = |name: &str| crate::diff_editor::Side { scheme: "file".into(), path: dir.join("folder").join(name) };
-    let modified = Uri::new("file", "", &dir.join("folder/b.txt").to_string_lossy(), "", "").unwrap().to_json();
+    let modified = Uri::file(&dir.join("folder/b.txt").to_string_lossy()).to_json();
     workbench.update_in(cx, |workbench, window, cx| {
         drop(workbench.handle_custom_editors_request("$registerTextEditorProvider", &args, window, cx));
         drop(workbench.open_custom_editor("test.text".into(), modified, Some((side("a.txt"), None)), json!({}), window, cx));
@@ -422,7 +422,7 @@ fn the_modal_header_of_a_custom_diff_offers_reopen_as_text(cx: &mut TestAppConte
     let extension = json!({ "id": "port.test", "location": { "scheme": "file", "path": "/ext" } });
     let args = [extension, json!("test.text"), json!({}), json!({ "supportsInlineDiff": true }), json!(false)];
     let side = |name: &str| crate::diff_editor::Side { scheme: "file".into(), path: dir.join("folder").join(name) };
-    let modified = Uri::new("file", "", &dir.join("folder/b.txt").to_string_lossy(), "", "").unwrap().to_json();
+    let modified = Uri::file(&dir.join("folder/b.txt").to_string_lossy()).to_json();
     workbench.update_in(cx, |workbench, window, cx| {
         workbench.update_setting("workbench.editor.useModal", json!("all"));
         drop(workbench.handle_custom_editors_request("$registerTextEditorProvider", &args, window, cx));

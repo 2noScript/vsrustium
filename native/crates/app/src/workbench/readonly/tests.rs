@@ -106,7 +106,7 @@ fn an_edit_in_a_read_only_editor_shows_why_and_escape_closes_it(cx: &mut TestApp
     cx.run_until_parked();
     assert!(!visible(cx), "leaveEditorMessage");
 
-    cx.simulate_keystrokes("secondary-backspace");
+    cx.simulate_keystrokes(&crate::keybindings::primary_keys("secondary-backspace"));
     cx.run_until_parked();
     assert!(!visible(cx), "deleteAllLeft has precondition writable: nothing runs, nothing shows");
     cx.simulate_keystrokes("delete");

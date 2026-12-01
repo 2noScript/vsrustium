@@ -37,7 +37,7 @@ fn answer(request: &mut HostMessage, items: Value) {
 }
 
 fn file_uri(path: &Path) -> Value {
-    json!({ "$mid": 1, "scheme": "file", "authority": "", "path": path.to_string_lossy(), "query": "", "fragment": "" })
+    crate::uri::Uri::file(&path.to_string_lossy()).to_json()
 }
 
 fn titles(actions: Vec<MenuAction>) -> Vec<String> {
@@ -100,7 +100,7 @@ fn the_workspace_timeline_shows_without_an_editor_and_pins(cx: &mut TestAppConte
     });
     cx.run_until_parked();
     let requests = timeline_requests(&receiver);
-    assert_eq!(requests.last().unwrap().args[1]["path"], json!(dir.join("a.txt").to_string_lossy()));
+    assert_eq!(requests.last().unwrap().args[1]["path"], file_uri(&dir.join("a.txt"))["path"]);
     workbench.update_in(cx, |workbench, window, cx| {
         assert!(!workbench.timeline.model.workspace);
         assert!(title_menu(workbench, window).contains(&"Pin Workspace Timeline".to_string()));

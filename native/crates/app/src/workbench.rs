@@ -2382,13 +2382,13 @@ mod tests {
         cx.simulate_keystrokes("down end");
         cx.simulate_input("!");
         assert_eq!(text(cx), "ab\ncd!");
-        cx.simulate_keystrokes("shift-home secondary-c");
+        cx.simulate_keystrokes(&crate::keybindings::primary_keys("shift-home secondary-c"));
         assert_eq!(cx.read_from_clipboard().and_then(|item| item.text()).as_deref(), Some("cd!"));
         cx.simulate_keystrokes("backspace");
         assert_eq!(text(cx), "ab\n");
-        cx.simulate_keystrokes("secondary-z secondary-z enter tab");
+        cx.simulate_keystrokes(&crate::keybindings::primary_keys("secondary-z secondary-z enter tab"));
         assert_eq!(text(cx), "ab\ncd\n    ");
-        cx.simulate_keystrokes("secondary-s");
+        cx.simulate_keystrokes(&crate::keybindings::primary_keys("secondary-s"));
         assert_eq!(std::fs::read_to_string(&file).unwrap(), "ab\ncd\n    ");
         assert!(workbench.read_with(cx, |workbench, _| !workbench.editors.active().unwrap().is_dirty()));
         let methods: Vec<_> = receiver.try_iter().map(|message| message.method).collect();
@@ -2422,12 +2422,12 @@ mod tests {
         });
         receiver.try_iter().count();
 
-        cx.simulate_keystrokes("secondary-s");
+        cx.simulate_keystrokes(&crate::keybindings::primary_keys("secondary-s"));
         assert_eq!(std::fs::read_to_string(&file).unwrap(), "ab\ncd\n");
         assert!(workbench.read_with(cx, |workbench, _| !workbench.editors.active().unwrap().is_dirty()));
         let methods: Vec<_> = receiver.try_iter().map(|message| message.method).collect();
         assert_eq!(methods.iter().filter(|method| **method == "$acceptModelChanged").count(), 2);
-        cx.simulate_keystrokes("secondary-z");
+        cx.simulate_keystrokes(&crate::keybindings::primary_keys("secondary-z"));
         assert_eq!(workbench.read_with(cx, |workbench, _| workbench.editors.active().unwrap().document().lines.join("\n")), "ab  \ncd\n\n\n");
         std::fs::remove_dir_all(dir).unwrap();
     }
@@ -2460,7 +2460,7 @@ mod tests {
 
         // wordHighlighter.ts stops the highlights once no code editor has the focus.
         // toggleTabFocusMode.ts: Ctrl+M outside macOS.
-        let toggle_tab_focus = if cfg!(target_os = "macos") { "ctrl-shift-m tab" } else { "ctrl-m tab" };
+        let toggle_tab_focus = if matches!(crate::keybindings::OS, crate::keybindings::Os::Macintosh) { "ctrl-shift-m tab" } else { "ctrl-m tab" };
         cx.simulate_keystrokes(toggle_tab_focus);
         assert_eq!(state(cx), ("ab".to_string(), 0, true, Some(json!(true))));
         cx.simulate_keystrokes("shift-tab");
@@ -2480,7 +2480,7 @@ mod tests {
         let file = dir.join("a.txt");
         std::fs::write(&file, "abc").unwrap();
         let user_file = dir.join("keybindings.json");
-        let primary = if cfg!(target_os = "macos") { "cmd" } else { "ctrl" };
+        let primary = if matches!(crate::keybindings::OS, crate::keybindings::Os::Macintosh) { "cmd" } else { "ctrl" };
         let rules = format!(
             r#"// keybindings.json is JSONC
             [{{ "key": "end", "command": "-cursorEnd" }}, {{ "key": "{primary}+k {primary}+e", "command": "cursorEnd", "when": "editorTextFocus && mine" }}]"#
@@ -2498,19 +2498,19 @@ mod tests {
 
         cx.simulate_keystrokes("end");
         assert_eq!(column(cx), 0, "the user removed the default End binding");
-        cx.simulate_keystrokes("secondary-k secondary-e");
+        cx.simulate_keystrokes(&crate::keybindings::primary_keys("secondary-k secondary-e"));
         assert_eq!(column(cx), 0, "the chord's when clause needs the `mine` context key");
         workbench.update_in(cx, |workbench, window, cx| workbench.execute_command("_setContext", vec!["mine".into(), true.into()], window, cx));
-        cx.simulate_keystrokes("secondary-k");
-        let ctrl_k = if cfg!(target_os = "macos") { "⌘K" } else { "Ctrl+K" };
+        cx.simulate_keystrokes(&crate::keybindings::primary_keys("secondary-k"));
+        let ctrl_k = if matches!(crate::keybindings::OS, crate::keybindings::Os::Macintosh) { "⌘K" } else { "Ctrl+K" };
         assert_eq!(status(cx), Some(format!("({ctrl_k}) was pressed. Waiting for second key of chord...")));
-        cx.simulate_keystrokes("secondary-e");
+        cx.simulate_keystrokes(&crate::keybindings::primary_keys("secondary-e"));
         assert_eq!(column(cx), 3);
         assert_eq!(status(cx), None, "leaving chord mode drops its message");
-        cx.simulate_keystrokes("secondary-k x");
+        cx.simulate_keystrokes(&crate::keybindings::primary_keys("secondary-k x"));
         let message = workbench.read_with(cx, |workbench, _| workbench.status_message.as_ref().map(|(message, _)| message.clone()));
         assert_eq!(message, Some(format!("The key combination ({ctrl_k}, X) is not a command.")));
-        cx.simulate_keystrokes("secondary-k secondary-w");
+        cx.simulate_keystrokes(&crate::keybindings::primary_keys("secondary-k secondary-w"));
         assert!(workbench.read_with(cx, |workbench, _| workbench.editors.editors.is_empty()), "workbench.action.closeAllEditors");
         std::fs::remove_dir_all(dir).unwrap();
     }
@@ -2535,22 +2535,22 @@ mod tests {
         let hidden = |cx: &mut gpui::VisualTestContext| workbench.read_with(cx, |workbench, _| workbench.editors.active().unwrap().folding.hidden().to_vec());
         let cursors = |cx: &mut gpui::VisualTestContext| workbench.read_with(cx, |workbench, _| workbench.editors.active().unwrap().selections.len());
 
-        cx.simulate_keystrokes("secondary-k secondary-0");
+        cx.simulate_keystrokes(&crate::keybindings::primary_keys("secondary-k secondary-0"));
         assert_eq!(hidden(cx), [1..4, 5..6], "editor.foldAll");
-        cx.simulate_keystrokes("secondary-k secondary-j");
+        cx.simulate_keystrokes(&crate::keybindings::primary_keys("secondary-k secondary-j"));
         assert!(hidden(cx).is_empty(), "editor.unfoldAll");
         // folding.ts: editor.fold and editor.unfold are Ctrl+Shift+[ and ] outside macOS.
-        let (fold, unfold) = if cfg!(target_os = "macos") { ("alt-cmd-[", "alt-cmd-]") } else { ("ctrl-shift-[", "ctrl-shift-]") };
+        let (fold, unfold) = if matches!(crate::keybindings::OS, crate::keybindings::Os::Macintosh) { ("alt-cmd-[", "alt-cmd-]") } else { ("ctrl-shift-[", "ctrl-shift-]") };
         cx.simulate_keystrokes(fold);
         assert_eq!(hidden(cx), [1..4], "editor.fold");
         cx.simulate_keystrokes(unfold);
         assert!(hidden(cx).is_empty(), "editor.unfold");
-        cx.simulate_keystrokes("down secondary-k secondary-[");
+        cx.simulate_keystrokes(&crate::keybindings::primary_keys("down secondary-k secondary-["));
         assert_eq!(hidden(cx), [2..3], "editor.foldRecursively");
-        cx.simulate_keystrokes("secondary-k secondary-]");
+        cx.simulate_keystrokes(&crate::keybindings::primary_keys("secondary-k secondary-]"));
         assert!(hidden(cx).is_empty(), "editor.unfoldRecursively");
 
-        cx.simulate_keystrokes("alt-secondary-down");
+        cx.simulate_keystrokes(&crate::keybindings::primary_keys("alt-secondary-down"));
         assert_eq!(cursors(cx), 2, "editor.action.insertCursorBelow");
         cx.simulate_keystrokes("escape");
         assert_eq!(cursors(cx), 1, "removeSecondaryCursors wins over cancelSelection with several cursors");
@@ -2559,7 +2559,7 @@ mod tests {
         cx.simulate_keystrokes("up");
         cx.simulate_keystrokes(fold);
         receiver.try_iter().count();
-        cx.simulate_keystrokes("secondary-a");
+        cx.simulate_keystrokes(&crate::keybindings::primary_keys("secondary-a"));
         cx.simulate_input("x");
         let visible_ranges: Vec<_> = receiver.try_iter().filter(|message| message.method == "$acceptEditorPropertiesChanged" && !message.args[1]["visibleRanges"].is_null()).collect();
         assert_eq!(visible_ranges.len(), 1, "{visible_ranges:?}");
@@ -2586,7 +2586,7 @@ mod tests {
         // The keys of the pixel-check "folded" window, dispatched like `--screenshot-keys` in main.rs.
         cx.update(|window, cx| {
             // cursorBottom and editor.fold are Ctrl+End and Ctrl+Shift+[ outside macOS.
-            let keys = if cfg!(target_os = "macos") { "cmd-down up alt-cmd-[ up up up up up up up up up up up up alt-cmd-[" } else { "ctrl-end up ctrl-shift-[ up up up up up up up up up up up up ctrl-shift-[" };
+            let keys = if matches!(crate::keybindings::OS, crate::keybindings::Os::Macintosh) { "cmd-down up alt-cmd-[ up up up up up up up up up up up up alt-cmd-[" } else { "ctrl-end up ctrl-shift-[ up up up up up up up up up up up up ctrl-shift-[" };
             for key in keys.split(' ') {
                 window.dispatch_keystroke(gpui::Keystroke::parse(key).unwrap(), cx);
             }
@@ -2628,14 +2628,14 @@ mod tests {
             })
         };
 
-        cx.simulate_keystrokes("right secondary-k secondary-b");
+        cx.simulate_keystrokes(&crate::keybindings::primary_keys("right secondary-k secondary-b"));
         assert_eq!(state(cx).0, Some(Position::new(0, 1)), "editor.action.setSelectionAnchor");
         assert_eq!(workbench.read_with(cx, |workbench, _| workbench.accessibility.alert.clone().unwrap().0), "Anchor set at 1:2");
         cx.simulate_input("ab");
         assert_eq!(state(cx).0, Some(Position::new(0, 3)), "typing at the anchor pushes it");
         cx.simulate_keystrokes("escape");
         assert_eq!(state(cx).0, None, "editor.action.cancelSelectionAnchor");
-        cx.simulate_keystrokes("secondary-k secondary-b down secondary-k secondary-k");
+        cx.simulate_keystrokes(&crate::keybindings::primary_keys("secondary-k secondary-b down secondary-k secondary-k"));
         assert_eq!(state(cx), (None, vec![Selection { anchor: Position::new(0, 3), head: Position::new(1, 3) }]), "editor.action.selectFromAnchorToCursor");
         std::fs::remove_dir_all(dir).unwrap();
     }
@@ -2704,24 +2704,24 @@ mod tests {
         cx.run_until_parked();
         let lines = |cx: &mut gpui::VisualTestContext| workbench.read_with(cx, |workbench, _| workbench.editors.active().unwrap().document().lines.clone());
 
-        cx.simulate_keystrokes("secondary-/");
+        cx.simulate_keystrokes(&crate::keybindings::primary_keys("secondary-/"));
         assert_eq!(lines(cx), ["// let a = 1;", "    let b = 2;"], "editor.action.commentLine");
-        cx.simulate_keystrokes("secondary-/");
+        cx.simulate_keystrokes(&crate::keybindings::primary_keys("secondary-/"));
         assert_eq!(lines(cx), ["let a = 1;", "    let b = 2;"], "editor.action.commentLine removes");
-        cx.simulate_keystrokes("secondary-a secondary-k secondary-c");
+        cx.simulate_keystrokes(&crate::keybindings::primary_keys("secondary-a secondary-k secondary-c"));
         assert_eq!(lines(cx), ["// let a = 1;", "//     let b = 2;"], "editor.action.addCommentLine");
-        cx.simulate_keystrokes("secondary-k secondary-u");
+        cx.simulate_keystrokes(&crate::keybindings::primary_keys("secondary-k secondary-u"));
         assert_eq!(lines(cx), ["let a = 1;", "    let b = 2;"], "editor.action.removeCommentLine");
         cx.simulate_keystrokes("shift-alt-a");
         assert_eq!(lines(cx), ["/* let a = 1;", "    let b = 2; */"], "editor.action.blockComment");
-        cx.simulate_keystrokes("secondary-z");
+        cx.simulate_keystrokes(&crate::keybindings::primary_keys("secondary-z"));
         assert_eq!(lines(cx), ["let a = 1;", "    let b = 2;"], "undo");
 
         let second = dir.join("b.ts");
         std::fs::write(&second, "export function main() {\n\treturn 42;\n}\n").unwrap();
         cx.update(|window, cx| workbench.update(cx, |workbench, cx| workbench.open_file(second.clone(), true, window, cx)));
         cx.run_until_parked();
-        cx.simulate_keystrokes("down end secondary-/ shift-alt-a secondary-a secondary-k secondary-c");
+        cx.simulate_keystrokes(&crate::keybindings::primary_keys("down end secondary-/ shift-alt-a secondary-a secondary-k secondary-c"));
         assert_eq!(lines(cx), ["// export function main() {", "// \t// return 42;/*  */", "// }", ""], "the reference's steps");
         std::fs::remove_dir_all(dir).unwrap();
     }
@@ -2750,14 +2750,14 @@ mod tests {
         cx.simulate_keystrokes("shift-alt-down");
         assert_eq!(lines(cx), ["two", "one", "one", "three"], "editor.action.copyLinesDownAction");
         // linesOperations.ts binds joinLines on macOS only.
-        match cfg!(target_os = "macos") {
+        match matches!(crate::keybindings::OS, crate::keybindings::Os::Macintosh) {
             true => cx.simulate_keystrokes("ctrl-j"),
             false => workbench.update_in(cx, |workbench, window, cx| drop(workbench.execute_command("editor.action.joinLines", Vec::new(), window, cx))),
         }
         assert_eq!(lines(cx), ["two", "one", "one three"], "editor.action.joinLines");
-        cx.simulate_keystrokes("shift-secondary-k");
+        cx.simulate_keystrokes(&crate::keybindings::primary_keys("shift-secondary-k"));
         assert_eq!(lines(cx), ["two", "one"], "editor.action.deleteLines");
-        cx.simulate_keystrokes("secondary-]");
+        cx.simulate_keystrokes(&crate::keybindings::primary_keys("secondary-]"));
         assert_eq!(lines(cx), ["two", "    one"], "editor.action.indentLines");
         std::fs::remove_dir_all(dir).unwrap();
     }
@@ -2820,7 +2820,7 @@ mod tests {
         cx.simulate_input("a");
         cx.simulate_keystrokes("shift-tab");
         cx.simulate_input("the");
-        cx.simulate_keystrokes("alt-secondary-enter");
+        cx.simulate_keystrokes(&crate::keybindings::primary_keys("alt-secondary-enter"));
         assert_eq!(zone(cx).0, 62.);
         let text = workbench.read_with(cx, |workbench, _| workbench.editors.active().unwrap().document().lines.join("\n"));
         assert_eq!(text, "a cat\nand a dog\na end");

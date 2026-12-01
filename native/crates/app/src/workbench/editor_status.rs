@@ -720,7 +720,7 @@ mod tests {
         run("workbench.action.editor.changeLanguageMode", cx);
         pick("Rust", cx);
 
-        cx.simulate_keystrokes("secondary-s");
+        cx.simulate_keystrokes(&crate::keybindings::primary_keys("secondary-s"));
         run("workbench.action.editor.changeEncoding", cx);
         assert_eq!(labels(cx), ["Reopen with Encoding", "Save with Encoding"]);
         pick("Save with Encoding", cx);

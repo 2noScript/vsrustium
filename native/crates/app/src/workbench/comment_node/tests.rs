@@ -42,7 +42,7 @@ fn a_comment_switched_to_editing_runs_the_edit_actions(cx: &mut TestAppContext) 
     assert_eq!(editing(cx), Some((Some(3), "Looks good".to_owned())));
     cx.run_until_parked();
     cx.simulate_input("!");
-    cx.simulate_keystrokes("secondary-enter");
+    cx.simulate_keystrokes(&crate::keybindings::primary_keys("secondary-enter"));
     cx.run_until_parked();
     let thread = json!({ "$mid": 7, "commentControlHandle": 1, "commentThreadHandle": 7 });
     assert_eq!(*ran.lock().unwrap(), vec![json!({ "thread": thread, "commentUniqueId": 3, "text": "Looks good!", "$mid": 11 })]);

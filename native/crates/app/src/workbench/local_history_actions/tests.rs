@@ -109,7 +109,7 @@ fn the_timeline_lists_the_entries_and_their_commands_run(cx: &mut TestAppContext
     });
 
     workbench.update_in(cx, |workbench, window, cx| drop(workbench.execute_command("workbench.action.localHistory.rename", vec![second.clone()], window, cx)));
-    cx.simulate_keystrokes("secondary-a");
+    cx.simulate_keystrokes(&crate::keybindings::primary_keys("secondary-a"));
     cx.simulate_input("Renamed");
     cx.simulate_keystrokes("enter");
     cx.run_until_parked();

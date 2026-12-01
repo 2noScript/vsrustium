@@ -197,7 +197,7 @@ fn settings_json_joins_the_settings_editor_in_the_modal_group(cx: &mut TestAppCo
     workbench.read_with(cx, |workbench, _| assert_eq!(workbench.editors.active().unwrap().document().path, dir.join("settings.json")));
     assert!(cx.debug_bounds("settings-sash").is_none());
 
-    cx.simulate_keystrokes("secondary-w");
+    cx.simulate_keystrokes(&crate::keybindings::primary_keys("secondary-w"));
     cx.run_until_parked();
     assert!(cx.debug_bounds("settings-sash").is_some(), "the Settings editor shows again");
     workbench.update_in(cx, |workbench, window, _| assert!(workbench.settings_editor.search_focus.is_focused(window)));
@@ -296,7 +296,7 @@ fn open_modal_editor_in_main_window_moves_its_editors_to_the_main_part(cx: &mut 
     });
     assert!(cx.debug_bounds("modal-editor").is_none());
 
-    cx.simulate_keystrokes("secondary-w");
+    cx.simulate_keystrokes(&crate::keybindings::primary_keys("secondary-w"));
     cx.run_until_parked();
     assert!(cx.debug_bounds("settings-sash").is_some(), "the Settings editor draws in the main part");
     assert!(cx.debug_bounds("modal-editor").is_none());
@@ -324,7 +324,7 @@ fn the_workspace_trust_editor_moves_to_the_main_part(cx: &mut TestAppContext) {
     assert!(cx.debug_bounds("modal-editor").is_none());
     assert!(cx.debug_bounds("workspace-trust-editor").is_some(), "the Workspace Trust editor draws in the main part");
 
-    cx.simulate_keystrokes("secondary-w");
+    cx.simulate_keystrokes(&crate::keybindings::primary_keys("secondary-w"));
     cx.run_until_parked();
     workbench.read_with(cx, |workbench, _| assert!(!workbench.trust_editor.open && workbench.settings_editor.open));
 }
@@ -336,7 +336,7 @@ fn the_settings_editor_joins_the_keyboard_shortcuts_editor(cx: &mut TestAppConte
     run(&workbench, "workbench.action.openGlobalKeybindings", cx);
     run(&workbench, "workbench.action.openSettings2", cx);
     assert!(cx.debug_bounds("settings-sash").is_some());
-    cx.simulate_keystrokes("secondary-w");
+    cx.simulate_keystrokes(&crate::keybindings::primary_keys("secondary-w"));
     cx.run_until_parked();
     assert!(cx.debug_bounds("settings-sash").is_none());
     workbench.update_in(cx, |workbench, window, _| {

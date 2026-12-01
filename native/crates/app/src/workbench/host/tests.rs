@@ -47,7 +47,7 @@ fn launch_vs_code_opens_an_extension_development_window_with_the_debug_flags(cx:
     assert_eq!((response["command"].clone(), response["success"].clone()), (json!("launchVSCode"), json!(true)));
     let opened: Vec<_> = vcx.windows().into_iter().filter_map(|handle| handle.downcast::<Workbench>()).filter_map(|handle| handle.read_with(vcx, |workbench, _| workbench.development.clone().map(|development| (development.extension_path, workbench.extension_host_debug.clone()))).ok().flatten()).collect();
     let env = [("A".to_owned(), "1".to_owned())].into_iter().collect();
-    assert_eq!(opened, [(PathBuf::from("/tmp/ext"), ExtensionHostDebug { port: Some(9229), break_on_start: true, debug_id: Some("s".into()), env })]);
+    assert_eq!(opened, [(std::path::absolute("/tmp/ext").unwrap(), ExtensionHostDebug { port: Some(9229), break_on_start: true, debug_id: Some("s".into()), env })]);
 }
 
 /// debugService.ts `onDidEndAdapter` (#3905): the end of a 'Run Without Debugging' extension host session closes its

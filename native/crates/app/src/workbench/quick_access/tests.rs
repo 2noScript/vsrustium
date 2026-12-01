@@ -51,7 +51,7 @@ fn command_palette_runs_an_extension_command_and_remembers_it(cx: &mut TestAppCo
     });
     cx.run_until_parked();
 
-    cx.simulate_keystrokes("shift-secondary-p");
+    cx.simulate_keystrokes(&crate::keybindings::primary_keys("shift-secondary-p"));
     let (value, placeholder) = workbench.read_with(cx, |workbench, _| {
         let input = workbench.quick_inputs.current().unwrap();
         (input.input_box.value.clone(), input.placeholder.clone())
@@ -76,7 +76,7 @@ fn command_palette_runs_an_extension_command_and_remembers_it(cx: &mut TestAppCo
     assert_eq!(stored("commandPalette.mru.counter").as_deref(), Some("42"));
     assert!(workbench.read_with(cx, |workbench, _| workbench.quick_inputs.current().is_none()));
 
-    cx.simulate_keystrokes("shift-secondary-p");
+    cx.simulate_keystrokes(&crate::keybindings::primary_keys("shift-secondary-p"));
     let reopened = workbench.read_with(cx, labels);
     assert_eq!(reopened[0], "--recently used--Port: Say Hello");
     assert!(reopened[1].starts_with("--other commands--"), "{reopened:?}");
@@ -87,10 +87,10 @@ fn command_palette_runs_an_extension_command_and_remembers_it(cx: &mut TestAppCo
         let item = &input.rows[input.order[0]].item;
         (item.label.clone(), item.keybinding.clone())
     });
-    let primary = if cfg!(target_os = "macos") { "⌘" } else { "Ctrl" };
+    let primary = if matches!(crate::keybindings::OS, crate::keybindings::Os::Macintosh) { "⌘" } else { "Ctrl" };
     assert_eq!(row, ("Preferences: Color Theme".to_string(), vec![vec![primary.to_string(), "K".to_string()], vec![primary.to_string(), "T".to_string()]]));
 
-    cx.simulate_keystrokes("secondary-a backspace");
+    cx.simulate_keystrokes(&crate::keybindings::primary_keys("secondary-a backspace"));
     cx.simulate_input(">zzzz");
     assert_eq!(workbench.read_with(cx, labels), ["No matching commands"]);
     cx.simulate_keystrokes("enter");
@@ -167,11 +167,11 @@ fn help_lists_the_providers_and_shows_the_picked_one(cx: &mut TestAppContext) {
         })
     };
 
-    cx.simulate_keystrokes("secondary-p");
+    cx.simulate_keystrokes(&crate::keybindings::primary_keys("secondary-p"));
     cx.simulate_input("?");
     let (value, placeholder, rows) = picker(cx);
     assert_eq!((value.as_str(), placeholder.as_str()), ("?", "Type '?' to get help on the actions you can take from here."));
-    let keys = if cfg!(target_os = "macos") {
+    let keys = if matches!(crate::keybindings::OS, crate::keybindings::Os::Macintosh) {
         [r#"[["⌘", "P"]]"#, r#"[["⌃", "G"]]"#, r#"[["⇧", "⌘", "O"]]"#, r#"[["⌘", "T"]]"#, r#"[["⇧", "⌘", "P"]]"#, r#"[["⌥", "⌘", "Tab"]]"#]
     } else {
         [r#"[["Ctrl", "P"]]"#, r#"[["Ctrl", "G"]]"#, r#"[["Ctrl", "Shift", "O"]]"#, r#"[["Ctrl", "T"]]"#, r#"[["Ctrl", "Shift", "P"]]"#, r#"[["Ctrl", "K"], ["Ctrl", "P"]]"#]
@@ -194,7 +194,7 @@ fn help_lists_the_providers_and_shows_the_picked_one(cx: &mut TestAppContext) {
     cx.simulate_keystrokes("down enter");
     assert_eq!(picker(cx).0, ":", "accept shows the picked provider");
 
-    cx.simulate_keystrokes("escape secondary-p");
+    cx.simulate_keystrokes(&crate::keybindings::primary_keys("escape secondary-p"));
     cx.simulate_input("?>");
     cx.run_until_parked();
     assert_eq!(picker(cx).0, ">", "a typed prefix shows its provider");
@@ -272,11 +272,11 @@ fn the_view_picker_groups_views_by_container_and_opens_the_pick(cx: &mut TestApp
     ]);
     cx.simulate_input("explorer");
     assert_eq!(workbench.read_with(cx, labels), ["--Side Bar--Explorer", "--Side Bar / Explorer--Open Editors", "No Folder Opened", "Outline", "Timeline"], "the container's label matches its views");
-    cx.simulate_keystrokes("secondary-a backspace");
+    cx.simulate_keystrokes(&crate::keybindings::primary_keys("secondary-a backspace"));
     cx.simulate_input("view zzzz");
     assert_eq!(workbench.read_with(cx, labels), ["No matching views"]);
 
-    cx.simulate_keystrokes("secondary-a backspace");
+    cx.simulate_keystrokes(&crate::keybindings::primary_keys("secondary-a backspace"));
     cx.simulate_input("view proble");
     cx.simulate_keystrokes("enter");
     cx.run_until_parked();

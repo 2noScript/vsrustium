@@ -44,7 +44,7 @@ fn find_on_type_and_cursor_move_on_type_off_wait_for_enter(cx: &mut TestAppConte
     };
 
     assert_eq!(found(cx), ("and".into(), 1, (1, 0)), "seeded from the word at the cursor");
-    cx.simulate_keystrokes("secondary-a");
+    cx.simulate_keystrokes(&crate::keybindings::primary_keys("secondary-a"));
     cx.simulate_input("dog");
     assert_eq!(found(cx), ("and".into(), 1, (1, 0)), "typing does not search");
     cx.simulate_keystrokes("enter");
@@ -147,7 +147,7 @@ fn each_group_keeps_its_own_find_widget_and_shares_the_history(cx: &mut TestAppC
     assert_eq!(workbench.read_with(cx, |workbench, _| workbench.editors.id), right);
     workbench.update_in(cx, |workbench, window, cx| drop(workbench.execute_command("actions.find", vec![], window, cx)));
     cx.run_until_parked();
-    cx.simulate_keystrokes("secondary-a");
+    cx.simulate_keystrokes(&crate::keybindings::primary_keys("secondary-a"));
     cx.simulate_input("dog");
     cx.executor().advance_clock(std::time::Duration::from_millis(500));
     cx.run_until_parked();

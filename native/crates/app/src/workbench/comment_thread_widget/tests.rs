@@ -83,7 +83,7 @@ fn an_expanded_thread_shows_a_zone_and_replies_run_the_form_actions(cx: &mut Tes
     });
     cx.simulate_keystrokes("backspace backspace backspace backspace backspace");
     assert_eq!(zones(&workbench, cx)[0].1, replying);
-    cx.simulate_keystrokes("secondary-enter");
+    cx.simulate_keystrokes(&crate::keybindings::primary_keys("secondary-enter"));
     cx.run_until_parked();
     let thread = json!({ "$mid": 7, "commentControlHandle": 1, "commentThreadHandle": 7 });
     assert_eq!(*ran.lock().unwrap(), vec![json!({ "thread": thread, "text": "Agreed\n!", "$mid": 9 })]);
