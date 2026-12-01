@@ -93,6 +93,8 @@ On the Studio at 99caa36b7ed (vsrustium/main after testing results, inline and v
 
 The target is met exactly, as in the first completion check: #49125 is pending, the Studio window had no focus.
 
+Rerun at 2cb63eb702e (vsrustium/main after pill tabs, the settings import layout and the top bar's extension icons, which touch the extension host pipe), same build steps, `port/tools/api-tests` under `port/tools/gui-lock.sh` on the host desktop (the VM lane has no cargo): api-folder 322/45/35 (exit 1 after 66 s), the removed features and `env.remoteName` as above, the target's suites 319/27/0 with #49125 passing (the window had focus, as in the second completion check); api-workspace 4/0/0 (exit 0 after 1 s).
+
 ## Milestone 11: tree views and editor groups
 
 `MOCHA_GREP="vscode API - tree|vscode API - window" SUITE_TIMEOUT=600 port/tools/api-tests` on the Studio, the working tree after the panel commit d1e955ab4cf with tree views and decorations: api-folder 33 passing, 0 pending, 11 failing (exit 1 after 10s). All four tree.test.ts cases pass (`TreeView - element already registered`, `... after rapid root refresh`, `... during switch and update`, `... after refresh`). The 11 failing are window.test.ts cases that open editors in view columns, which `$tryShowTextDocument` ignored then, plus `Tabs - vscode.open & vscode.diff` (fake-fs, `_workbench.diff`) and `showWorkspaceFolderPick` (`_workbench.pickWorkspaceFolder` not found).

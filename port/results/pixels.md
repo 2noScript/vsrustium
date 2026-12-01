@@ -4,23 +4,24 @@
 
 ## Third completion check, milestone 20
 
-Full `port/tools/pixel-check` on the Studio host lane at 99caa36b7ed (vsrustium/main after testing results, inline and view coverage, the Windows seams and the README and benchmark), release build with `--features screenshot` made in a build slot before the lane, 1.147.0 reference (`~/Developer/vscode-ref`).
+Full `port/tools/pixel-check` on the Studio host lane at 99caa36b7ed (vsrustium/main after testing results, inline and view coverage, the Windows seams and the README and benchmark) and again at 2cb63eb702e (vsrustium/main after pill tabs, the settings import layout and the top bar's extension icons), release build with `--features screenshot` made in a build slot before the lane, 1.147.0 reference (`~/Developer/vscode-ref`). The table is the 2cb63eb702e run.
 
 | window | dark | light | hc | hclight |
 |---|---|---|---|---|
 | empty | 123853 | 123689 | 120493 | 120464 |
 | folder | 124161 | 123939 | 120842 | 120719 |
-| file | 5439 | 4947 | 2936 | 3622 |
-| main | 5346 | 4837 | 2411 | 3440 |
+| file | 5439 | 4947 | 2936 | 4513 |
+| main | 5346 | 4837 | 3973 | 3440 |
 | multiroot | 124271 | 123979 | 120937 | 120760 |
 | folded | 8017 | 15704 | 5010 | 6670 |
 | find | 9045 | 15674 | 6483 | 14794 |
 | quickopen | 38472 | 52935 | 6395 | 19837 |
-| split | 8474 | 8609 | 5077 | 9746 |
-| panel | 12106 | 12696 | 19843 | 22454 |
+| split | 8474 | 8609 | 5077 | 10695 |
+| panel | 12107 | 12696 | 19843 | 22454 |
 
-- 35 of the 40 counts are the second completion check's exactly; main hc is 1562 lower (it moves between runs: 2549, 3973). panel is 1, 2, 4 and 2 above (12105, 12694, 19839, 22452) and below the first completion check's (12209, 12782, 20041, 22667); not located, run-to-run noise of the terminal panel below its 50000 anti-aliased pixels.
-- No regression and no new cause: what is left is the letterpress, the remote indicator and the regions of the earlier tables.
+- The 99caa36b7ed run differs in four counts: file hclight 3622, main hc 2411, split hclight 9746, panel dark 12106. main hc moves between runs (2549, 3973 before). panel is 1, 2, 4 and 2 above the second completion check's (12105, 12694, 19839, 22452) and below the first's (12209, 12782, 20041, 22667); not located, run-to-run noise of the terminal panel below its 50000 anti-aliased pixels.
+- Cause, the reference capture: `WINDOWS="file split" THEMES=hclight port/tools/pixel-check` run twice at 2cb63eb702e gave file 3622 and 3622, split 10704 and 9746. The two port frames of split are identical (0 pixels differ); the two reference frames differ in 1264 pixels: in one the reference shows the status bar's "Activating Extensions..." item and an overview ruler mark (the hclight ruler artifact of milestone 7). `ref-screenshot` does not wait for extension activation to end, so these counts move with its timing, not with the port.
+- No regression: what is left is the letterpress, the remote indicator, the reference timing above and the regions of the earlier tables.
 
 ## Second completion check, milestone 20
 
