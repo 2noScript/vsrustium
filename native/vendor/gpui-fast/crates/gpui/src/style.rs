@@ -480,6 +480,10 @@ pub struct TextStyle {
 
     /// The number of lines to display before truncating the text
     pub line_clamp: Option<usize>,
+
+    /// CSS's strut: the parent's font size, which sets the line's height and baseline when this text is an inline
+    /// span with its own `font-size`, so the span sits on the parent's baseline.
+    pub strut_size: Option<AbsoluteLength>,
 }
 
 impl Default for TextStyle {
@@ -501,6 +505,7 @@ impl Default for TextStyle {
             text_overflow: None,
             text_align: TextAlign::default(),
             line_clamp: None,
+            strut_size: None,
         }
     }
 }
@@ -552,7 +557,7 @@ impl TextStyle {
 
     /// Returns the rounded line height in pixels.
     pub fn line_height_in_pixels(&self, rem_size: Pixels) -> Pixels {
-        self.line_height.to_pixels(self.font_size, rem_size).round()
+        self.line_height.to_pixels(self.strut_size.unwrap_or(self.font_size), rem_size).round()
     }
 
     /// Convert this text style into a [`TextRun`], for the given length of the text.

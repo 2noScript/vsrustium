@@ -5940,6 +5940,13 @@ impl Window {
         bounds
     }
 
+    /// How far right of its snapped `layout_bounds` the node's LayoutUnit origin lies. Chromium paints text and
+    /// icon glyphs there, positioned horizontally at subpixels, while the boxes around them snap to device pixels.
+    pub fn layout_subpixel_x(&mut self, layout_id: LayoutId) -> Pixels {
+        let scale_factor = self.scale_factor();
+        self.layout_engine.as_mut().unwrap().subpixel_x(layout_id, scale_factor)
+    }
+
     /// This method should be called during `prepaint`. You can use
     /// the returned [Hitbox] during `paint` or in an event handler
     /// to determine whether the inserted hitbox was the topmost.
@@ -10463,18 +10470,18 @@ mod tests {
                 3.0 => (3, 1),
                 scale => panic!("unexpected scale {scale}"),
             };
+            // Origins round half up (floor(x + 0.5)), strokes half toward zero.
+            let divisor = 4 * denominator;
             let snap = |quarters: i32| {
-                let scaled = quarters * numerator;
-                let divisor = 4 * denominator;
-                let rounded =
-                    scaled.abs() / divisor + i32::from(2 * (scaled.abs() % divisor) > divisor);
-                ScaledPixels((scaled.signum() * rounded) as f32)
+                ScaledPixels((2 * quarters * numerator + divisor).div_euclid(2 * divisor) as f32)
             };
-            let stroke = |quarters| {
+            let stroke = |quarters: i32| {
+                let scaled = quarters * numerator;
+                let rounded = scaled / divisor + i32::from(2 * (scaled % divisor) > divisor);
                 if quarters == 0 {
                     ScaledPixels(0.)
                 } else {
-                    snap(quarters).max(ScaledPixels(1.))
+                    ScaledPixels(rounded as f32).max(ScaledPixels(1.))
                 }
             };
 
