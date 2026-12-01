@@ -178,6 +178,34 @@ fn the_gutter_marks_covered_and_missed_lines(cx: &mut TestAppContext) {
     assert_eq!(lines, vec![(0, true, false), (2, false, true)]);
 }
 
+/// codeCoverageDecorations.ts `apply`: with `testing.coverageMinimapEnabled` each covered or missed line also marks the
+/// minimap's gutter, a line both hit and missed in the miss color.
+#[gpui::test]
+fn the_minimap_marks_covered_and_missed_lines_until_the_setting_turns_off(cx: &mut TestAppContext) {
+    let (workbench, cx, _host) = workbench_with_tests("coverage-minimap", TESTS, cx);
+    let user = std::env::temp_dir().join(format!("vsrustium-coverage-minimap-user-{}", std::process::id()));
+    let (lines, off, colors) = workbench.update_in(cx, |workbench, window, cx| {
+        workbench.settings = std::sync::Arc::new(std::sync::Mutex::new(config::service::Settings::load(config::registry::Registry::with_extensions(&[]), user.clone(), None)));
+        add_result(workbench);
+        let uri = workbench.editors.active().expect("the test file").document().uri();
+        let coverage = json!({ "id": "f1", "uri": uri, "statement": { "covered": 1, "total": 3 } });
+        drop(workbench.handle_testing_request(request("$appendCoverage", vec![json!("r1"), json!("t1"), coverage]), window, cx));
+        workbench.open_coverage("r1", 0, false, cx);
+        let range = |line: u32| json!({ "startLineNumber": line, "startColumn": 1, "endLineNumber": line, "endColumn": 10 });
+        let details = vec![json!({ "type": 1, "count": 1, "location": range(1) }), json!({ "type": 1, "count": 1, "location": range(3) }), json!({ "type": 1, "count": 0, "location": range(3) })];
+        let file = workbench.selected_coverage().expect("open").2.file(&crate::testing_coverage::CoverageUri::from_value(&uri)).expect("the file").clone();
+        let details = details.iter().filter_map(crate::testing_coverage::CoverageDetail::from_value).collect();
+        workbench.testing.results[0].tasks[0].coverage.as_mut().expect("coverage").details.insert((file.uri, None), Some(details));
+        let lines = workbench.coverage_minimap_lines(&uri, 3, cx);
+        workbench.settings.lock().unwrap().update_value_derived("testing.coverageMinimapEnabled", Some(&json!(false))).unwrap();
+        let off = workbench.coverage_minimap_lines(&uri, 3, cx);
+        (lines, off, (workbench.color("testing.coveredMinimapBackground"), workbench.color("testing.uncoveredMinimapBackground")))
+    });
+    std::fs::remove_dir_all(user).unwrap();
+    assert_eq!(lines, vec![(0, 0, colors.0), (2, 2, colors.1)]);
+    assert!(off.is_empty(), "the setting turns the marks off");
+}
+
 /// testing.css `.hc-black .coverage-deco-gutter::before`: in high contrast a covered or missed line number is outlined
 /// 3px above and below and 5px on the left, without a fill.
 #[gpui::test]

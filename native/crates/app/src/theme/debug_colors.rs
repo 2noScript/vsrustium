@@ -43,12 +43,12 @@ pub(super) fn debug_default(key: &str) -> Option<[ColorValue; 4]> {
         }
         "statusBar.debuggingForeground" => [Key("statusBar.foreground"), Key("statusBar.foreground"), Key("statusBar.foreground"), Hex("#FFFFFF")],
         "testing.iconFailed" | "testing.iconErrored" => [Key("list.errorForeground"), Key("list.errorForeground"), Key("list.errorForeground"), Key("list.errorForeground")],
-        // testing/browser/theme.ts: the gutter of codeCoverageDecorations.ts.
-        "testing.coveredGutterBackground" => {
+        // testing/browser/theme.ts: the gutter and minimap of codeCoverageDecorations.ts.
+        "testing.coveredGutterBackground" | "testing.coveredMinimapBackground" => {
             const COVERED: ColorValue = Transparent(&Key("diffEditor.insertedTextBackground"), 0.6);
             [COVERED, COVERED, Key("charts.green"), Key("charts.green")]
         }
-        "testing.uncoveredGutterBackground" => {
+        "testing.uncoveredGutterBackground" | "testing.uncoveredMinimapBackground" => {
             const UNCOVERED: ColorValue = Transparent(&Key("diffEditor.removedTextBackground"), 1.5);
             [UNCOVERED, UNCOVERED, Key("charts.red"), Key("charts.red")]
         }

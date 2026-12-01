@@ -493,6 +493,18 @@ impl Workbench {
         lines
     }
 
+    /// codeCoverageDecorations.ts `apply` with `testing.coverageMinimapEnabled`: each covered or missed line in the
+    /// minimap's gutter, as `(first line, last line, color)`. A line both hit and missed shows the miss.
+    pub(super) fn coverage_minimap_lines(&self, uri: &Value, line_count: usize, cx: &mut Context<Self>) -> Vec<(usize, usize, Rgba)> {
+        if self.setting("testing.coverageMinimapEnabled") == json!(false) {
+            return Vec::new();
+        }
+        let (hit, miss) = (self.color("testing.coveredMinimapBackground"), self.color("testing.uncoveredMinimapBackground"));
+        let mut lines: Vec<_> = self.coverage_lines(uri, line_count, cx).into_iter().map(|(line, marks)| (line, line, if marks.miss { miss } else { hit })).collect();
+        lines.sort_by_key(|(line, ..)| *line);
+        lines
+    }
+
     /// The opened coverage's details of a file for the test filter, loaded on first ask.
     fn coverage_details(&self, file: &FileCoverage, cx: &mut Context<Self>) -> Option<&[CoverageDetail]> {
         let (_, _, coverage) = self.selected_coverage()?;

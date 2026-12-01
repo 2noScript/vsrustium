@@ -298,7 +298,7 @@ impl Workbench {
         let sampling = info.is_sampling.then(|| Rc::new(self.sticky_minimap_sampling(editor, viewport, pixel_ratio, settings.layout)));
         let layout = self.minimap_layout(editor, info, pixel_ratio, viewport, sampling.as_deref());
         let image = self.minimap_image(editor, &info, &layout, sampling.as_deref());
-        let fills = self.minimap_decorations(editor, &info, &layout, sampling.as_deref());
+        let fills = self.minimap_decorations(editor, &info, &layout, sampling.as_deref(), cx);
         let label_options = self.section_header_options();
         let labels = self.minimap_section_labels(editor, &info, pixel_ratio, &layout, &label_options, sampling.as_deref());
         let background = self.minimap_background();
@@ -480,7 +480,7 @@ impl Workbench {
     /// `renderDecorations`: the selections in `minimap.selectionHighlight`, then the word highlights in
     /// `minimap.selectionOccurrenceHighlight`, the collapsed folds' whole lines in `editor.foldBackground` and the find
     /// matches in `minimap.findMatchHighlight`.
-    fn minimap_decorations(&self, editor: &OpenEditor, info: &MinimapLayoutInfo, layout: &MinimapLayout, sampling: Option<&MinimapSampling>) -> Vec<crate::editor::minimap::Fill> {
+    fn minimap_decorations(&self, editor: &OpenEditor, info: &MinimapLayoutInfo, layout: &MinimapLayout, sampling: Option<&MinimapSampling>, cx: &mut Context<Self>) -> Vec<crate::editor::minimap::Fill> {
         // convertModelPositionToViewPosition: a hidden position shows at the end of its fold line.
         let view = |line: usize, column: usize| {
             if editor.folding.is_hidden(line) {
@@ -536,8 +536,12 @@ impl Workbench {
         }
         let tab_size = editor.document().indentation.tab_size;
         let mut fills = decoration_fills(info, layout, self.theme.color("minimap.selectionHighlight"), &selections, &decorations, tab_size, |minimap_line| editor.view_line_text(sampled_view_line(sampling, minimap_line) - 1));
-        // minimap.ts `_renderDecorationsHighlights` for `MinimapPosition.Gutter` (the quick diff's): 2px at x 2.
-        for (start, end, color) in self.quick_diff_minimap_lines(editor) {
+        // minimap.ts `_renderDecorationsHighlights` for `MinimapPosition.Gutter` (the quick diff's and coverage's): 2px
+        // at x 2, in start line order.
+        let mut gutter_lines = self.quick_diff_minimap_lines(editor);
+        gutter_lines.extend(self.coverage_minimap_lines(&editor.document().uri(), editor.document().lines.len(), cx));
+        gutter_lines.sort_by_key(|(start, ..)| *start);
+        for (start, end, color) in gutter_lines {
             let (mut first, mut last) = (view(start, 0).0, view(end, 0).0);
             if let Some(sampling) = sampling {
                 (first, last) = sampling.decoration_lines(first, last);
