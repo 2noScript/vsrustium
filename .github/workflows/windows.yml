@@ -29,29 +29,7 @@ jobs:
       # node_modules paths pass MAX_PATH.
       - run: git config --global core.autocrlf false && git config --global core.longpaths true
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-      - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
-        with:
-          node-version: 24
-      - uses: oven-sh/setup-bun@0c5077e51419868618aeaa5fe8019c62421857d6 # v2
-        with:
-          bun-version: 1.4.5
-      # Pinned by SHA, the action no longer reads the toolchain from its ref.
-      - uses: dtolnay/rust-toolchain@39008827e6b4319a349e9a42dfc90579dd25f1ca # stable
-        with:
-          toolchain: stable
-      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
-        with:
-          workspaces: native
-      - name: VS Code 1.148.0
-        # @vscode/ripgrep's postinstall downloads from the GitHub API, which answers 403 to runners without a token.
-        env:
-          GITHUB_TOKEN: ${{ github.token }}
-        run: |
-          git clone --branch 1.148.0 --depth 1 https://github.com/microsoft/vscode upstream
-          cd upstream
-          VSCODE_SKIP_NODE_VERSION_CHECK=1 npx -y pnpm@12.16.0 install
-          npx -y pnpm@12.16.0 run compile
-      - run: bun port/tools/build-exthost
+      - uses: ./.github/actions/setup
       - run: cargo build --release -p app --locked
         working-directory: native
       # Every failing test in one run, not only the first failing binary's.

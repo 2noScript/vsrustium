@@ -111,6 +111,8 @@ bun port/tools/build-exthost
 native/target/release/vsrustium
 ```
 
+[CI](.github/workflows/ci.yml) runs the ledger, README coverage and license checks, and `cargo test --workspace` on macOS arm64, Linux x64 and arm64, and Windows x64 and arm64, on every push to main and pull request.
+
 `port/tools/package-app` (macOS) and `port/tools/package-linux` make the release app. How the work is tracked and checked: [CONTRIBUTING.md](CONTRIBUTING.md). Security issues: [SECURITY.md](SECURITY.md).
 
 ## License
