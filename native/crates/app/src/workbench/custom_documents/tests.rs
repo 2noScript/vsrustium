@@ -382,3 +382,55 @@ fn two_default_editors_for_a_resource_ask_once_which_to_keep(cx: &mut TestAppCon
     assert!(warnings(cx).is_empty());
     let _ = std::fs::remove_dir_all(dir);
 }
+
+/// customEditors.ts `createDiffEditorInput`: a text custom editor that supports inline diffs resolves the diff in one
+/// webview (`$resolveCustomEditorInlineDiff`); Reopen as Text (`ReOpenInTextEditorAction`) turns it into the text diff.
+#[gpui::test]
+fn reopen_as_text_turns_an_inline_custom_diff_into_the_text_diff(cx: &mut TestAppContext) {
+    let dir = scratch();
+    std::fs::write(dir.join("folder/a.txt"), "a").unwrap();
+    std::fs::write(dir.join("folder/b.txt"), "b").unwrap();
+    let (workbench, receiver, cx) = open(cx, &dir);
+    let extension = json!({ "id": "port.test", "location": { "scheme": "file", "path": "/ext" } });
+    let args = [extension, json!("test.text"), json!({}), json!({ "supportsInlineDiff": true }), json!(false)];
+    let side = |name: &str| crate::diff_editor::Side { scheme: "file".into(), path: dir.join("folder").join(name) };
+    let modified = Uri::new("file", "", &dir.join("folder/b.txt").to_string_lossy(), "", "").unwrap().to_json();
+    workbench.update_in(cx, |workbench, window, cx| {
+        drop(workbench.handle_custom_editors_request("$registerTextEditorProvider", &args, window, cx));
+        drop(workbench.open_custom_editor("test.text".into(), modified, Some((side("a.txt"), None)), json!({}), window, cx));
+    });
+    cx.run_until_parked();
+    let message = next(&receiver, "$resolveCustomEditorInlineDiff");
+    answer(message, Value::Null, cx);
+    let shown = |cx: &mut VisualTestContext| workbench.read_with(cx, |workbench, _| {
+        let diff = workbench.editors.active_diff().expect("an active diff");
+        (diff.custom.as_ref().map(|custom| (custom.view_type.clone(), custom.inline)), diff.name(), workbench.active_custom_editor_text_diff())
+    });
+    assert_eq!(shown(cx), (Some(("test.text".to_owned(), true)), "a.txt - b.txt".to_owned(), true));
+    run(&workbench, "workbench.action.reopenTextEditor", cx);
+    assert_eq!(shown(cx), (None, "a.txt \u{2194} b.txt".to_owned(), false));
+    let _ = std::fs::remove_dir_all(dir);
+}
+
+/// editor.contribution.ts Reopen as Text has `enableInModalMode`: a custom diff in the modal part shows it in the header.
+#[gpui::test]
+fn the_modal_header_of_a_custom_diff_offers_reopen_as_text(cx: &mut TestAppContext) {
+    let dir = scratch();
+    std::fs::write(dir.join("folder/a.txt"), "a").unwrap();
+    std::fs::write(dir.join("folder/b.txt"), "b").unwrap();
+    let (workbench, receiver, cx) = open(cx, &dir);
+    let extension = json!({ "id": "port.test", "location": { "scheme": "file", "path": "/ext" } });
+    let args = [extension, json!("test.text"), json!({}), json!({ "supportsInlineDiff": true }), json!(false)];
+    let side = |name: &str| crate::diff_editor::Side { scheme: "file".into(), path: dir.join("folder").join(name) };
+    let modified = Uri::new("file", "", &dir.join("folder/b.txt").to_string_lossy(), "", "").unwrap().to_json();
+    workbench.update_in(cx, |workbench, window, cx| {
+        workbench.update_setting("workbench.editor.useModal", json!("all"));
+        drop(workbench.handle_custom_editors_request("$registerTextEditorProvider", &args, window, cx));
+        drop(workbench.open_custom_editor("test.text".into(), modified, Some((side("a.txt"), None)), json!({}), window, cx));
+    });
+    cx.run_until_parked();
+    answer(next(&receiver, "$resolveCustomEditorInlineDiff"), Value::Null, cx);
+    assert_eq!(workbench.read_with(cx, |workbench, _| workbench.editors.id), crate::editor::MODAL_GROUP);
+    assert!(cx.debug_bounds("modal-editor-action-workbench.action.reopenTextEditor").is_some());
+    let _ = std::fs::remove_dir_all(dir);
+}

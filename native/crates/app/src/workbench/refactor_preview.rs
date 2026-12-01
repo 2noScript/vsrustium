@@ -427,7 +427,7 @@ impl Workbench {
         let original = Side { scheme, path: path.clone() };
         let modified = Side { scheme: PREVIEW_SCHEME.into(), path };
         let label = format!("{} (Refactor Preview)", original.name());
-        self.show_diff_editor(original, modified, Some(label), &json!({ "preserveFocus": true, "selection": selection }), window, cx);
+        self.show_diff_editor(original, modified, Some(label), None, &json!({ "preserveFocus": true, "selection": selection }), window, cx);
     }
 
     /// The preview model of `path` with `text`: created once, then replaced whole on each open.

@@ -15,7 +15,7 @@ use crate::workbench::comment_thread_floating::FloatingHost;
 use crate::workbench::hover::{HoverContent, HoverOptions};
 use crate::commands::Outcome;
 use crate::diff_editor::unchanged_regions::UnchangedRegion;
-use crate::diff_editor::{ComputedDiff, DIFF_EDITOR_SCHEME, DiffInput, DiffZone, Side, ZoneContent, ZoneSide, additional_heights, diff_options, range_alignment, view_zones};
+use crate::diff_editor::{ComputedDiff, CustomDiff, DIFF_EDITOR_SCHEME, DiffInput, DiffZone, Side, ZoneContent, ZoneSide, additional_heights, diff_options, range_alignment, view_zones};
 use crate::editor::{OpenEditor, Position, TextDocument, VerticalReveal, expand_tabs, column_x};
 use crate::notifications::{Action, Notification, Run, Severity};
 use crate::workbench::host_requests::{selection_range, uri_parts};
@@ -165,10 +165,20 @@ impl Workbench {
                         workbench.try_open_document(uri, &Value::Null, &Value::Null, false, cx)?;
                     }
                 }
-                workbench.show_diff_editor(sides.0, sides.1, label, &options, window, cx);
-                Ok(Value::Null)
+                if let Some(view_type) = workbench.custom_diff_editor_for(&sides.1) {
+                    return Ok(workbench.open_custom_editor(view_type, modified, Some((sides.0, label)), options, window, cx));
+                }
+                workbench.show_diff_editor(sides.0, sides.1, label, None, &options, window, cx);
+                Ok(Outcome::done())
             });
-            drop(sender.send(result.unwrap_or_else(|_| Err(exthost::main_thread::serialized_error("Canceled")))));
+            let canceled = || Err(exthost::main_thread::serialized_error("Canceled"));
+            let result = match result {
+                Ok(Ok(Outcome::Pending(opened))) => opened.await.unwrap_or_else(|_| canceled()),
+                Ok(Ok(Outcome::Ready(result))) => result,
+                Ok(Err(error)) => Err(error),
+                Err(_) => canceled(),
+            };
+            drop(sender.send(result));
         })
         .detach();
         Outcome::Pending(receiver)
@@ -176,15 +186,16 @@ impl Workbench {
 
     /// `openEditor` of a `DiffEditorInput`: an open diff editor of the same sides is activated, else a new one
     /// opens (a preview unless `pinned` or `preview: false`).
-    pub(in crate::workbench) fn show_diff_editor(&mut self, original: Side, modified: Side, label: Option<String>, options: &Value, window: &mut Window, cx: &mut Context<Self>) {
+    pub(in crate::workbench) fn show_diff_editor(&mut self, original: Side, modified: Side, label: Option<String>, custom: Option<CustomDiff>, options: &Value, window: &mut Window, cx: &mut Context<Self>) {
         self.activate_column(&options["position"], None);
-        let revealed = self.reveal_group(options, |editor| self.editors.diffs.get(&editor.model_id).is_some_and(|diff| diff.original == original && diff.modified == modified));
+        let same = |diff: &DiffInput| diff.original == original && diff.modified == modified && diff.custom == custom;
+        let revealed = self.reveal_group(options, |editor| self.editors.diffs.get(&editor.model_id).is_some_and(same));
         if let Some(group) = revealed {
             self.activate_group(group);
         } else if !crate::workbench::editor_groups::explicit_group(&options["position"]) {
             self.enter_modal_group_for_all(window, cx);
         }
-        let existing = self.editors.editors.iter().position(|editor| self.editors.diffs.get(&editor.model_id).is_some_and(|diff| diff.original == original && diff.modified == modified));
+        let existing = self.editors.editors.iter().position(|editor| self.editors.diffs.get(&editor.model_id).is_some_and(same));
         let pinned = options["pinned"] == json!(true) || options["preview"] == json!(false);
         match existing {
             Some(index) => {
@@ -197,7 +208,7 @@ impl Workbench {
                 let id = self.editors.diffs.len() + self.editors.editors.len() + 1;
                 let entry = TextDocument::from_text(DIFF_EDITOR_SCHEME, Path::new(&format!("/{id}")), "", "utf8".into(), Some("plaintext"), &self.languages, &self.settings.lock().unwrap());
                 self.leave_locked_group(DIFF_EDITOR_SCHEME, &entry.path);
-                self.editors.open_diff(entry, DiffInput::new(original, modified, label), !pinned);
+                self.editors.open_diff(entry, DiffInput { custom, ..DiffInput::new(original, modified, label) }, !pinned);
             }
         }
         self.marked_text = None;
@@ -439,18 +450,24 @@ impl Workbench {
     /// swap sides, whitespace and collapse unchanged regions.
     pub(in crate::workbench) fn diff_title_actions(&self, cx: &mut Context<Self>) -> Vec<(f64, gpui::Stateful<Div>)> {
         let Some(input) = self.editors.active_diff() else { return Vec::new() };
-        let has_changes = input.diff.as_ref().is_some_and(|diff| !diff.diff.changes.is_empty());
-        let mut actions = vec![
-            (10., "workbench.action.compareEditor.previousChange", "arrow-up", "Previous Change", has_changes, false),
-            (11., "workbench.action.compareEditor.nextChange", "arrow-down", "Next Change", has_changes, false),
-        ];
-        if self.diff_can_swap(input) {
-            actions.push((15., "workbench.action.compareEditor.swapSides", "arrow-swap", "Swap Left and Right Side", true, false));
+        let mut actions = Vec::new();
+        if input.custom.is_some() {
+            // editor.contribution.ts Reopen as Text, when `activeCustomEditorTextDiff`.
+            if self.active_custom_editor_text_diff() {
+                actions.push((16., "workbench.action.reopenTextEditor", "file-code", "Reopen as Text", true, false));
+            }
+        } else {
+            let has_changes = input.diff.as_ref().is_some_and(|diff| !diff.diff.changes.is_empty());
+            actions.push((10., "workbench.action.compareEditor.previousChange", "arrow-up", "Previous Change", has_changes, false));
+            actions.push((11., "workbench.action.compareEditor.nextChange", "arrow-down", "Next Change", has_changes, false));
+            if self.diff_can_swap(input) {
+                actions.push((15., "workbench.action.compareEditor.swapSides", "arrow-swap", "Swap Left and Right Side", true, false));
+            }
+            // editor.contribution.ts: toggled when `config.diffEditor.ignoreTrimWhitespace` is false.
+            let shows_whitespace = self.setting("diffEditor.ignoreTrimWhitespace") == json!(false);
+            actions.push((20., "toggle.diff.ignoreTrimWhitespace", "whitespace", "Show Leading/Trailing Whitespace Differences", true, shows_whitespace));
+            actions.push((22., "diffEditor.toggleCollapseUnchangedRegions", "map", "Toggle Collapse Unchanged Regions", true, false));
         }
-        // editor.contribution.ts: toggled when `config.diffEditor.ignoreTrimWhitespace` is false.
-        let shows_whitespace = self.setting("diffEditor.ignoreTrimWhitespace") == json!(false);
-        actions.push((20., "toggle.diff.ignoreTrimWhitespace", "whitespace", "Show Leading/Trailing Whitespace Differences", true, shows_whitespace));
-        actions.push((22., "diffEditor.toggleCollapseUnchangedRegions", "map", "Toggle Collapse Unchanged Regions", true, false));
         let icon_color = self.color("icon.foreground");
         let disabled_color = self.color("disabledForeground");
         // editorGroupView.ts `highlightToggledItems`: a checked action label gets `actionBar.toggledBackground`.
@@ -480,6 +497,12 @@ impl Workbench {
     /// editor's own `isInDiffEditor`).
     pub(in crate::workbench) fn insert_diff_editor_context(&self, context: &mut std::collections::HashMap<String, Value>) {
         let Some(input) = self.editors.active_diff() else { return };
+        if let Some(custom) = &input.custom {
+            // webviewEditor.ts `WebviewEditor.ID`, sideBySideEditor.ts `SideBySideEditor.ID`.
+            context.insert("activeEditor".into(), json!(if custom.inline { "WebviewEditor" } else { "workbench.editor.sidebysideEditor" }));
+            context.insert("activeCustomEditorTextDiff".into(), json!(self.active_custom_editor_text_diff()));
+            return;
+        }
         context.insert("activeEditor".into(), json!("workbench.editors.textDiffEditor"));
         context.insert("textCompareEditorActive".into(), json!(true));
         context.insert("textCompareEditorVisible".into(), json!(true));

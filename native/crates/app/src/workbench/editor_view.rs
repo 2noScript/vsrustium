@@ -128,6 +128,7 @@ impl Workbench {
                 _ => part.child(self.breadcrumbs(self.active_text_editor_control().unwrap_or(editor), cx).opacity(self.unfocused_editor_opacity(window))),
             })
             .map(|part| match self.editors.active_diff() {
+                Some(crate::diff_editor::DiffInput { custom: Some(custom), .. }) => part.child(self.custom_editor_diff_body(custom.inline, cx)),
                 Some(diff) => part.child(self.diff_editor_body(diff, diff.modified_editor.as_ref().unwrap_or(editor), window, cx)),
                 None if self.playground_active() => part,
                 None if editor.document().scheme == super::modal_editor_group::PREFERENCES_EDITOR_SCHEME => part.children(preferences),
@@ -909,7 +910,9 @@ impl Workbench {
 
     /// The resource the breadcrumbs show: a custom editor's is its resource's (`EditorResourceAccessor.getOriginalUri`).
     pub(super) fn breadcrumbs_resource(&self, editor: &OpenEditor, notebook_path: Option<PathBuf>) -> PathBuf {
-        notebook_path.or_else(|| self.webview_resource(&editor.document().path)).unwrap_or_else(|| editor.document().path.clone())
+        // customEditorDiffInput.ts: a custom editor diff's resource is its modified side.
+        let custom_diff = self.editors.active_diff().filter(|diff| diff.custom.is_some()).map(|diff| diff.modified.path.clone());
+        notebook_path.or(custom_diff).or_else(|| self.webview_resource(&editor.document().path)).unwrap_or_else(|| editor.document().path.clone())
     }
 
     /// breadcrumbsModel.ts `_initFilePathInfo`: the path's items as labels, whether the first is relative to a folder or
@@ -3002,8 +3005,14 @@ impl Workbench {
     /// `getCodeEditor(editorService.activeTextEditorControl)`, which the status bar and breadcrumbs follow: a diff
     /// editor's modified side, also while its original side has the focus.
     pub(super) fn active_text_editor_control(&self) -> Option<&OpenEditor> {
-        if let Some(modified) = self.editors.active_diff().and_then(|diff| diff.modified_editor.as_ref()) {
-            return Some(modified);
+        if let Some(diff) = self.editors.active_diff() {
+            // A custom editor diff shows webviews, no code editor.
+            if diff.custom.is_some() {
+                return None;
+            }
+            if let Some(modified) = &diff.modified_editor {
+                return Some(modified);
+            }
         }
         // mergeEditor.ts `getControl`: the result's editor, also while an input has the focus.
         if self.editors.active_merge().is_some() {

@@ -97,7 +97,8 @@ impl Workbench {
             Some(diff) => {
                 let modified = crate::editor::uri_value(&diff.modified.scheme, &diff.modified.path);
                 let original = crate::editor::uri_value(&diff.original.scheme, &diff.original.path);
-                (modified.clone(), Some((original, modified)), TEXT_EDITOR_ID.to_owned())
+                let current = diff.custom.as_ref().map_or(TEXT_EDITOR_ID, |custom| custom.view_type.as_str());
+                (modified.clone(), Some((original, modified)), current.to_owned())
             }
             None => {
                 let (resource, current) = self.active_editor_type()?;

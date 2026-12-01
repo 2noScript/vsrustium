@@ -1526,7 +1526,7 @@ impl EditorGroup {
         copy.restore_view_state(&view_state, self.viewport);
         let diff = self.diffs.get(&tab_id).map(|diff| {
             let view_state = |editor: &Option<OpenEditor>| editor.as_ref().map(|editor| editor.view_state(self.viewport));
-            (DiffInput { inline_now: diff.inline_now, ..DiffInput::new(diff.original.clone(), diff.modified.clone(), diff.label.clone()) }, view_state(&diff.original_editor), view_state(&diff.modified_editor))
+            (DiffInput { inline_now: diff.inline_now, custom: diff.custom.clone(), ..DiffInput::new(diff.original.clone(), diff.modified.clone(), diff.label.clone()) }, view_state(&diff.original_editor), view_state(&diff.modified_editor))
         });
         if let Some((mut input, original_state, modified_state)) = diff {
             self.attach_side_editors(&mut input);

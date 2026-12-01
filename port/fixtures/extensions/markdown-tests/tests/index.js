@@ -68,7 +68,55 @@ const checks = {
 		});
 		assert.strictEqual(tab.input.uri.toString(), readme().toString());
 	},
+
+	async 'a diff associated with the preview opens side by side'() {
+		await openPreviewDiff(true);
+		const tab = await until('the preview diff tab', () => {
+			const tab = activeTab();
+			return tab?.label.includes('CHANGES') && tab;
+		});
+		assert.strictEqual(describe(tab), 'unknown README.md ↔ CHANGES.md');
+	},
+
+	async 'a diff associated with the preview opens inline'() {
+		await openPreviewDiff(false);
+		const tab = await until('the preview diff tab', () => {
+			const tab = activeTab();
+			return tab?.label.includes('CHANGES') && tab;
+		});
+		assert.strictEqual(describe(tab), 'webview vscode.markdown.preview.editor README.md - CHANGES.md');
+	},
+
+	async 'reopenTextEditor turns the preview diff into the text diff'() {
+		await openPreviewDiff(true);
+		await until('the preview diff tab', () => activeTab()?.label.includes('CHANGES'));
+		await vscode.commands.executeCommand('workbench.action.reopenTextEditor');
+		const tab = await until('the text diff tab', () => {
+			const tab = activeTab();
+			return tab?.input instanceof vscode.TabInputTextDiff && tab;
+		});
+		assert.strictEqual(describe(tab), 'textDiff README.md ↔ CHANGES.md');
+	},
 };
+
+const changes = () => vscode.Uri.joinPath(vscode.workspace.workspaceFolders[0].uri, 'CHANGES.md');
+
+function describe(tab) {
+	const input = tab.input;
+	const kind = input instanceof vscode.TabInputTextDiff ? 'textDiff'
+		: input instanceof vscode.TabInputWebview ? `webview ${input.viewType}`
+			: input instanceof vscode.TabInputCustom ? `custom ${input.viewType}`
+				: input instanceof vscode.TabInputText ? 'text' : 'unknown';
+	return `${kind} ${tab.label}`;
+}
+
+// customEditors.ts `getDiffEditorLayout`: the preview supports both layouts, `diffEditor.renderSideBySide` picks one.
+async function openPreviewDiff(sideBySide) {
+	await vscode.workspace.fs.writeFile(changes(), new TextEncoder().encode('# Changes\n\nOne more line.\n'));
+	await vscode.workspace.getConfiguration('workbench').update('diffEditorAssociations', { '*.md': 'vscode.markdown.preview.editor' }, vscode.ConfigurationTarget.Global);
+	await vscode.workspace.getConfiguration('diffEditor').update('renderSideBySide', sideBySide, vscode.ConfigurationTarget.Global);
+	await vscode.commands.executeCommand('vscode.diff', readme(), changes());
+}
 
 exports.run = async () => {
 	const only = process.env.PORT_WEBVIEW_GREP;

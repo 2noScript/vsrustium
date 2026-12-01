@@ -199,7 +199,8 @@ impl HostSync {
         }
         // `_getActiveEditorFromCodeEditor`: a focused comment editor is a simple widget, the pane's editor stays active.
         let peek_listed = |editor: &OpenEditor| visible.iter().any(|(_, listed, _)| listed.model_id == editor.model_id);
-        let active_id = group.active().filter(|editor| self.is_text(editor)).filter(|editor| editor.peek_preview.is_none() || peek_listed(editor)).or_else(|| group.pane_editor().filter(|editor| self.is_text(editor))).map(snapshot_id);
+        let custom_diff = group.active_tab().and_then(|tab| group.diffs.get(&tab.model_id)).is_some_and(|diff| diff.custom.is_some());
+        let active_id = group.active().filter(|editor| self.is_text(editor)).filter(|editor| editor.peek_preview.is_none() || peek_listed(editor)).or_else(|| group.pane_editor().filter(|editor| self.is_text(editor))).filter(|_| !custom_diff).map(snapshot_id);
         if active_id != self.active_editor || delta.contains_key("removedEditors") || delta.contains_key("addedEditors") {
             delta.insert("newActiveEditor".into(), json!(active_id));
         }
@@ -418,6 +419,10 @@ impl HostSync {
             // The active group is a secondary side outside the grid: its column is its side by side editor's.
             let id = group.side_group_owner(id).unwrap_or(id);
             let Some((editor, viewport)) = group.group_active(id) else { continue };
+            // A custom editor diff draws webviews, no code editor.
+            if group.group_active_tab(id).and_then(|tab| group.diffs.get(&tab.model_id)).is_some_and(|diff| diff.custom.is_some()) {
+                continue;
+            }
             // The cells whose code editor holds their model (notebook_cells), the focused one first.
             let mut cells = group.group_active_tab(id).map(|tab| crate::workbench::notebook_cells(&self.notebooks, group, tab)).unwrap_or_default();
             // The playground's snippet editors too (walkThroughPart.ts `CodeEditorWidget`s).
@@ -772,11 +777,18 @@ fn tab_dto(group: u32, editor: &OpenEditor, active: bool, sync: &HostSync) -> Va
 fn diff_tab_dto(group: u32, editor: &OpenEditor, diff: &DiffInput, active: bool, dirty: bool) -> Value {
     let (original, modified) = (uri_string(&diff.original.scheme, &diff.original.path), uri_string(&diff.modified.scheme, &diff.modified.path));
     let uri = |side: &crate::diff_editor::Side| uri_value(&side.scheme, &side.path);
+    // A `CustomEditorDiffInput` is a webview input (TabInputKind.WebviewEditorInput); a `DiffEditorInput` of
+    // custom editor sides is no text diff (TabInputKind.UnknownInput).
+    let (id, input, editor_id) = match &diff.custom {
+        Some(custom) if custom.inline => (format!("{group}~{0}-workbench.editors.customDiffEditor-{modified}-{original} ", custom.view_type), json!({ "kind": 7, "viewType": custom.view_type }), custom.view_type.as_str()),
+        Some(_) => (format!("{group}~default-workbench.editors.diffEditorInput-{modified}-{original} "), json!({ "kind": 0 }), "default"),
+        None => (format!("{group}~default-workbench.editors.diffEditorInput-{modified}-{original} "), json!({ "kind": 2, "original": uri(&diff.original), "modified": uri(&diff.modified) }), "default"),
+    };
     json!({
-        "id": format!("{group}~default-workbench.editors.diffEditorInput-{modified}-{original} "),
+        "id": id,
         "label": diff.name(),
-        "input": { "kind": 2, "original": uri(&diff.original), "modified": uri(&diff.modified) },
-        "editorId": "default",
+        "input": input,
+        "editorId": editor_id,
         "isActive": active,
         "isPinned": editor.sticky,
         "isPreview": editor.preview,

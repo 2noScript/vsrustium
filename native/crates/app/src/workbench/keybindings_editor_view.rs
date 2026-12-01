@@ -939,7 +939,7 @@ impl Workbench {
         let editor_height = height - 2. - MODAL_HEADER_HEIGHT - 1.;
         let editor = editor(self, width - 2., editor_height, window, cx);
         // The editor actions see the context of the modal group's text editor. editor.contribution.ts
-        // `enableInModalMode`: of the built-in editor title actions only a diff's Previous and Next Change.
+        // `enableInModalMode`: of the built-in editor title actions only a diff's Previous and Next Change and Reopen as Text.
         let (context, diff_actions) = match header.resource {
             Some(_) => self.with_group(crate::editor::MODAL_GROUP, |workbench| (workbench.key_context(window), workbench.diff_title_actions(cx))),
             None => (self.key_context(window), Vec::new()),
@@ -948,6 +948,7 @@ impl Workbench {
             let (title, command) = match order {
                 10. => ("Previous Change", "workbench.action.compareEditor.previousChange"),
                 11. => ("Next Change", "workbench.action.compareEditor.nextChange"),
+                16. => ("Reopen as Text", "workbench.action.reopenTextEditor"),
                 _ => return None,
             };
             Some((order, title.to_string(), action.debug_selector(move || format!("modal-editor-action-{command}"))))

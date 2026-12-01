@@ -66,6 +66,16 @@ pub struct DiffInput {
     pub placed_original_unchanged: Vec<(u32, usize)>,
     /// The scroll both side editors had after the last sync: the side that differs from it scrolled.
     pub synced_scroll: crate::editor::Scroll,
+    /// The custom editor showing the diff in place of the text diff editor (customEditors.ts `createDiffEditorInput`).
+    pub custom: Option<CustomDiff>,
+}
+
+/// A custom editor's diff: its view type, and whether it is one `CustomEditorDiffInput` (inline) rather than a
+/// `DiffEditorInput` of a webview per side.
+#[derive(Clone, PartialEq)]
+pub struct CustomDiff {
+    pub view_type: String,
+    pub inline: bool,
 }
 
 /// The diff of the models' versions it was computed for.
@@ -77,19 +87,25 @@ pub struct ComputedDiff {
 
 impl DiffInput {
     pub fn new(original: Side, modified: Side, label: Option<String>) -> Self {
-        DiffInput { original, modified, label, diff: None, inline_now: false, zones: Vec::new(), placed_zones: Vec::new(), unchanged: Vec::new(), unchanged_key: None, placed_unchanged: Vec::new(), unchanged_cursors: Vec::new(), unchanged_drag: None, symbols: Vec::new(), symbols_version: None, modified_editor: None, original_editor: None, original_focused: false, placed_original_zones: Vec::new(), placed_original_unchanged: Vec::new(), synced_scroll: crate::editor::Scroll::default() }
+        DiffInput { original, modified, label, diff: None, inline_now: false, zones: Vec::new(), placed_zones: Vec::new(), unchanged: Vec::new(), unchanged_key: None, placed_unchanged: Vec::new(), unchanged_cursors: Vec::new(), unchanged_drag: None, symbols: Vec::new(), symbols_version: None, modified_editor: None, original_editor: None, original_focused: false, placed_original_zones: Vec::new(), placed_original_unchanged: Vec::new(), synced_scroll: crate::editor::Scroll::default(), custom: None }
     }
 
-    /// `computeLabels` name: the preferred label, else `original ↔ modified`.
+    /// `computeLabels` name: the preferred label, else `original ↔ modified`; customEditorDiffInput.ts `getName`
+    /// of an inline custom editor diff: `original - modified`.
     pub fn name(&self) -> String {
         match &self.label {
             Some(label) => label.clone(),
+            None if self.custom.as_ref().is_some_and(|custom| custom.inline) => format!("{} - {}", self.original.name(), self.modified.name()),
             None => format!("{} \u{2194} {}", self.original.name(), self.modified.name()),
         }
     }
 
     /// `computeLabels` title (medium verbosity): the sides' paths joined with ` ↔ `, after the preferred label.
     pub fn title(&self, path_label: impl Fn(&Side) -> String) -> String {
+        // customEditorDiffInput.ts `getTitle`: the name, as no description is passed.
+        if self.custom.as_ref().is_some_and(|custom| custom.inline) {
+            return self.name();
+        }
         let (original, modified) = (path_label(&self.original), path_label(&self.modified));
         let title = if original == modified { modified } else { format!("{original} \u{2194} {modified}") };
         match &self.label {

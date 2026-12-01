@@ -8,7 +8,7 @@ use std::path::{Path, PathBuf};
 use exthost::main_thread::serialized_error;
 use files::glob::{self, Options};
 use futures::channel::oneshot;
-use gpui::{Context, Window};
+use gpui::{Context, IntoElement, Window};
 use serde_json::{Value, json};
 
 use super::Workbench;
@@ -16,7 +16,8 @@ use super::host_requests::uri_parts;
 use super::media_preview::{media_kind, media_preview_contributions};
 use super::webview_panels::{WEBVIEW_PANEL_SCHEME, WebviewPanel};
 use crate::commands::Outcome;
-use crate::editor::{ContentChanged, OpenEditor, TextDocument};
+use crate::diff_editor::{CustomDiff, DIFF_EDITOR_SCHEME, Side};
+use crate::editor::{ContentChanged, OpenEditor, TextDocument, uri_value};
 use crate::main_thread_quick_open::Owner;
 use crate::quick_input::{Entry, Event, Item, Kind, QuickInput};
 
@@ -49,7 +50,7 @@ pub struct CustomEditors {
     pending: Vec<PendingOpen>,
     /// Opens answered once their editor's `$resolveCustomEditor` settles (WebviewEditor.setInput awaits `resolveWebview`),
     /// with the options `applyOptions` reveals then.
-    opening: HashMap<String, Vec<(oneshot::Sender<Result<Value, Value>>, Value)>>,
+    pub(super) opening: HashMap<String, Vec<(oneshot::Sender<Result<Value, Value>>, Value)>>,
     next_handle: u64,
     /// The custom documents the host created, by resource and view type (custom_documents.rs).
     pub(super) documents: Vec<super::custom_documents::CustomDocument>,
@@ -64,6 +65,9 @@ struct Provider {
     supports_navigation: bool,
     /// `supportsMultipleEditorsPerDocument`: else an editor of the resource is a singleton the open moves.
     supports_multiple_editors: bool,
+    /// The proposed `customEditorDiffs` capabilities (extHostCustomEditors.ts).
+    supports_inline_diff: bool,
+    supports_side_by_side_diff: bool,
 }
 
 struct PendingOpen {
@@ -71,6 +75,8 @@ struct PendingOpen {
     resource: Value,
     options: Value,
     reply: oneshot::Sender<Result<Value, Value>>,
+    /// A diff's original side and label: the resource is its modified side.
+    diff: Option<(Side, Option<String>)>,
 }
 
 /// The open with picker's resource, the active editor's id, and the editor id of each item handle. `reopen`: the
@@ -94,6 +100,39 @@ pub(super) struct CustomEditor {
     /// The backup a restored editor creates its document from.
     pub(super) backup_id: Option<String>,
     pub(super) navigation: Navigation,
+    /// The part of a diff the panel shows over the diff editor's tab.
+    pub(super) diff: Option<DiffPart>,
+}
+
+/// customEditorDiffInput.ts: a `CustomEditorDiffInput` (`Inline`), a side of a `DiffEditorInput` of
+/// `CustomEditorSideBySideDiffInput`s, or of `CustomEditorInput`s when the provider has no diff capability.
+pub(super) struct DiffPart {
+    pub(super) side: DiffSide,
+    pub(super) original: Value,
+    pub(super) modified: Value,
+    /// The provider resolves the diff (`supportsInlineDiff` or `supportsSideBySideDiff`): its webviews hold both
+    /// sides' documents. Else each side is a plain custom editor of its own resource.
+    pub(super) joint: bool,
+    /// The diff tab's model id: a diff reopened in place has the same path but is another editor.
+    pub(super) tab: u32,
+}
+
+impl CustomEditor {
+    /// The resources whose custom documents the editor holds: a diff's webviews hold both sides'
+    /// (mainThreadCustomEditors.ts `additionalModelRefs`).
+    pub(super) fn resources(&self) -> Vec<&Value> {
+        match &self.diff {
+            Some(part) if part.joint => vec![&part.original, &part.modified],
+            _ => vec![&self.resource],
+        }
+    }
+}
+
+#[derive(Clone, Copy, PartialEq)]
+pub(super) enum DiffSide {
+    Inline,
+    Original,
+    Modified,
 }
 
 /// mainThreadCustomEditors.ts `resolveCustomTextEditorNavigation`: the selection of a custom text editor whose
@@ -126,6 +165,8 @@ impl Workbench {
                 let capabilities = arg(3);
                 let provider = Provider { extension: arg(0), options: arg(2), text: method == "$registerTextEditorProvider", supports_move: capabilities["supportsMove"] == true, supports_navigation: capabilities["supportsNavigation"] == true,
                     supports_multiple_editors: method == "$registerTextEditorProvider" || arg(4) == true,
+                    supports_inline_diff: capabilities["supportsInlineDiff"] == true,
+                    supports_side_by_side_diff: capabilities["supportsSideBySideDiff"] == true,
                 };
                 self.webview_panels.custom_editors.providers.insert(view_type, provider);
                 self.open_pending_custom_editors(window, cx);
@@ -177,7 +218,7 @@ impl Workbench {
                     self.detach_custom_editors(resource);
                     self.open_media_preview(kind, &view_type, resource, &options, window, cx)
                 }
-                None => self.open_custom_editor(view_type, resource.clone(), options, window, cx),
+                None => self.open_custom_editor(view_type, resource.clone(), None, options, window, cx),
             },
             None => {
                 self.detach_custom_editors(resource);
@@ -191,6 +232,13 @@ impl Workbench {
     pub(super) fn custom_editor_for(&self, scheme: &str, path: &Path) -> Option<String> {
         let (view_type, _) = self.default_editor(scheme, path, true, false);
         (view_type != TEXT_EDITOR_ID).then_some(view_type)
+    }
+
+    /// editorResolverService.ts `resolveEditor` of a diff: the custom editor its modified side opens in by the diff
+    /// editor's associations and priorities, None for the text diff editor.
+    pub(super) fn custom_diff_editor_for(&self, modified: &Side) -> Option<String> {
+        let (view_type, _) = self.default_editor(&modified.scheme, &modified.path, true, true);
+        (view_type != TEXT_EDITOR_ID && media_kind(&view_type).is_none() && !self.is_notebook_type(&view_type)).then_some(view_type)
     }
 
     /// `getDefaultEditorSelection` `conflictingDefault`: without a user association for the resource, more than one
@@ -402,6 +450,10 @@ impl Workbench {
         if let Some(model) = self.active_notebook_editor().and_then(|editor| self.host.notebooks.model(&editor.notebook)) {
             return Some((model.uri.clone(), model.view_type.clone()));
         }
+        if let Some(diff) = self.editors.active_diff() {
+            let editor_id = diff.custom.as_ref().map_or(TEXT_EDITOR_ID, |custom| custom.view_type.as_str());
+            return Some((uri_value(&diff.modified.scheme, &diff.modified.path), editor_id.to_owned()));
+        }
         let editor = self.editors.pane_editor()?;
         // terminalMainContribution.ts registers the terminal editor `exclusive`: `getEditors` lists none for it.
         if editor.document().scheme == super::terminal_editor::TERMINAL_EDITOR_SCHEME {
@@ -435,13 +487,28 @@ impl Workbench {
             crate::notebook::NOTEBOOK_EDITOR_SCHEME => !notebook_dirty,
             _ => own_tab && !editor.is_dirty(),
         };
+        // editorCommands.ts `reopenEditorWith` of a diff resolves both sides with the editor: a diff again.
+        let diff = self.editors.active_diff().filter(|diff| uri_value(&diff.modified.scheme, &diff.modified.path) == *resource).map(|diff| (diff.original.clone(), diff.label.clone()));
+        let diff = diff.filter(|_| media_kind(editor_id).is_none() && !self.is_notebook_type(editor_id));
         let group = self.editors.id;
-        let replaced_at = self.editors.active_index().filter(|&index| replaced(&self.editors.editors[index]));
+        let replaced_at = self.editors.active_index().filter(|&index| diff.is_some() || replaced(&self.editors.editors[index]));
         if let Some(index) = replaced_at {
             self.editors.close(index);
-            self.editors_changed(cx);
+            // A diff reopens at once (both editors below sync): the host never sees the group without it.
+            if diff.is_none() {
+                self.editors_changed(cx);
+            }
         }
-        let outcome = self.open_with_resolver(resource, Some(editor_id), json!({ "preserveFocus": preserve_focus }), window, cx);
+        let options = json!({ "preserveFocus": preserve_focus });
+        let outcome = match diff {
+            Some((original, label)) if editor_id == TEXT_EDITOR_ID => {
+                let (scheme, path) = uri_parts(resource).expect("a diff side's resource");
+                self.show_diff_editor(original, Side { scheme: scheme.to_owned(), path }, label, None, &options, window, cx);
+                Outcome::done()
+            }
+            Some(diff) => self.open_custom_editor(editor_id.to_owned(), resource.clone(), Some(diff), options, window, cx),
+            None => self.open_with_resolver(resource, Some(editor_id), options, window, cx),
+        };
         if let Some(index) = replaced_at
             && self.editors.id == group
             && let Some(opened) = self.editors.active_index()
@@ -633,10 +700,10 @@ impl Workbench {
 
     /// Opens `resource` in the custom editor of `view_type` once its provider is registered, activating
     /// `onCustomEditor:<viewType>` for it (customEditors.ts).
-    fn open_custom_editor(&mut self, view_type: String, resource: Value, options: Value, window: &mut Window, cx: &mut Context<Self>) -> Outcome {
+    pub(super) fn open_custom_editor(&mut self, view_type: String, resource: Value, diff: Option<(Side, Option<String>)>, options: Value, window: &mut Window, cx: &mut Context<Self>) -> Outcome {
         drop(self.host.activate_by_event(&format!("onCustomEditor:{view_type}")));
         let (reply, receiver) = oneshot::channel();
-        self.webview_panels.custom_editors.pending.push(PendingOpen { view_type, resource, options, reply });
+        self.webview_panels.custom_editors.pending.push(PendingOpen { view_type, resource, options, reply, diff });
         self.open_pending_custom_editors(window, cx);
         Outcome::Pending(receiver)
     }
@@ -647,7 +714,11 @@ impl Workbench {
             std::mem::take(&mut custom_editors.pending).into_iter().partition(|open| custom_editors.providers.contains_key(&open.view_type));
         custom_editors.pending = waiting;
         for open in ready {
-            match self.show_custom_editor(&open.view_type, &open.resource, &open.options, window, cx) {
+            let shown = match open.diff {
+                Some((original, label)) => self.show_custom_editor_diff(&open.view_type, original, &open.resource, label, &open.options, window, cx),
+                None => self.show_custom_editor(&open.view_type, &open.resource, &open.options, window, cx),
+            };
+            match shown {
                 Ok(handle) if self.webview_panel_mut(&handle).is_some_and(|panel| panel.custom.as_ref().is_some_and(|custom| !custom.resolved)) => {
                     self.webview_panels.custom_editors.opening.entry(handle).or_default().push((open.reply, open.options));
                 }
@@ -671,7 +742,7 @@ impl Workbench {
         let multiple = provider.supports_multiple_editors;
         let title = path.file_name().map(|name| name.to_string_lossy().into_owned()).unwrap_or_default();
         let backup_id = options["backupId"].as_str().map(str::to_owned);
-        let custom = CustomEditor { resource: resource.clone(), resolved: false, backup_id, navigation: Navigation::None };
+        let custom = CustomEditor { resource: resource.clone(), resolved: false, backup_id, navigation: Navigation::None, diff: None };
         let handle = if text {
             // The selection goes to the panel (`$revealCustomTextEditorRange`), not to the text model under it.
             let mut options = options.clone();
@@ -715,6 +786,72 @@ impl Workbench {
         Ok(handle)
     }
 
+    /// customEditors.ts `createDiffEditorInput`: one webview for the inline layout (`CustomEditorDiffInput`), else
+    /// one per side (`CustomEditorSideBySideDiffInput`, or `CustomEditorInput` when the provider has no diff
+    /// capability) over the diff editor's tab. The handle answered is the one whose resolve the open waits for.
+    fn show_custom_editor_diff(&mut self, view_type: &str, original: Side, modified: &Value, label: Option<String>, options: &Value, window: &mut Window, cx: &mut Context<Self>) -> Result<String, Value> {
+        let (scheme, path) = uri_parts(modified)?;
+        let modified_side = Side { scheme: scheme.to_owned(), path };
+        let provider = &self.webview_panels.custom_editors.providers[view_type];
+        // customEditors.ts `getDiffEditorLayout`.
+        let inline = match (provider.supports_inline_diff, provider.supports_side_by_side_diff) {
+            (true, true) => self.setting("diffEditor.renderSideBySide") == json!(false),
+            (inline, _) => inline,
+        };
+        let joint = provider.supports_inline_diff || provider.supports_side_by_side_diff;
+        let (extension, retain, find_enabled) = (provider.extension.clone(), provider.options["retainContextWhenHidden"] == true, provider.options["enableFindWidget"] == true);
+        let original_resource = uri_value(&original.scheme, &original.path);
+        let mut diff_options = options.clone();
+        diff_options["preserveFocus"] = json!(true);
+        let custom = CustomDiff { view_type: view_type.to_owned(), inline };
+        self.show_diff_editor(original.clone(), modified_side.clone(), label, Some(custom), &diff_options, window, cx);
+        let tab = self.editors.active_tab().expect("just shown");
+        let (tab_id, tab_path) = (tab.model_id, tab.document().path.clone());
+        let name = self.editors.diffs[&tab.model_id].name();
+        let sides = match inline {
+            true => vec![(DiffSide::Inline, modified.clone(), name)],
+            false => vec![(DiffSide::Original, original_resource.clone(), original.name()), (DiffSide::Modified, modified.clone(), modified_side.name())],
+        };
+        let mut handle = String::new();
+        for (side, resource, title) in sides {
+            let shown = self.webview_panels.panels.iter().find(|panel| panel.scheme == DIFF_EDITOR_SCHEME && panel.path == tab_path && panel.custom.as_ref().and_then(|custom| custom.diff.as_ref()).is_some_and(|part| part.side == side && part.tab == tab_id));
+            handle = match shown {
+                Some(panel) => panel.handle.clone(),
+                None => {
+                    let diff = DiffPart { side, original: original_resource.clone(), modified: modified.clone(), joint, tab: tab_id };
+                    let custom = CustomEditor { resource, resolved: false, backup_id: None, navigation: Navigation::None, diff: Some(diff) };
+                    let handle = self.next_custom_editor_handle();
+                    let mut panel = WebviewPanel::new(handle.clone(), DIFF_EDITOR_SCHEME.into(), tab_path.clone(), view_type, title, &extension, Value::Null, retain, Some(custom));
+                    panel.find_enabled = find_enabled;
+                    self.webview_panels.panels.push(panel);
+                    handle
+                }
+            };
+        }
+        self.editors_changed(cx);
+        if options["preserveFocus"] != true {
+            self.focus_webview_panel(&handle, window, cx);
+        }
+        Ok(handle)
+    }
+
+    /// customEditors.ts `getActiveCustomEditorTextDiff`: the active diff is a custom text editor's own diff.
+    pub(super) fn active_custom_editor_text_diff(&self) -> bool {
+        let Some(custom) = self.editors.active_diff().and_then(|diff| diff.custom.as_ref()) else { return false };
+        let provider = self.webview_panels.custom_editors.providers.get(&custom.view_type);
+        provider.is_some_and(|provider| provider.text && (provider.supports_inline_diff || provider.supports_side_by_side_diff))
+    }
+
+    /// A custom editor diff's webview, or its sides' split as a side by side editor's.
+    pub(super) fn custom_editor_diff_body(&self, inline: bool, cx: &mut Context<Self>) -> gpui::Div {
+        let tab = self.editors.active_tab().expect("the diff editor's tab");
+        let side = |side| self.webview_body(|panel| panel.shows(tab) && panel.custom.as_ref().and_then(|custom| custom.diff.as_ref()).is_some_and(|part| part.side == side));
+        match inline {
+            true => side(DiffSide::Inline),
+            false => self.side_by_side_split(side(DiffSide::Original).into_any_element(), side(DiffSide::Modified).into_any_element(), cx),
+        }
+    }
+
     /// A custom document's own editor: a webview panel with the placeholder model `webview-panel/webview-<viewType>-<handle>`.
     pub(super) fn add_custom_document_editor(&mut self, view_type: &str, title: String, extension: &Value, retain: bool, custom: Option<CustomEditor>, preview: bool) -> String {
         let handle = self.next_custom_editor_handle();
@@ -741,10 +878,30 @@ impl Workbench {
     /// Disposes the custom text editors' webviews `detached` picks: their tabs show the text editor again.
     fn detach_custom_text_editors(&mut self, detached: impl Fn(&WebviewPanel) -> bool) {
         let panels = std::mem::take(&mut self.webview_panels.panels);
+        let mut closed = Vec::new();
         for panel in panels {
             match panel.editor.is_some() && detached(&panel) {
-                true => self.host.send("ExtHostWebviewPanels", "$onDidDisposeWebviewPanel", vec![json!(panel.handle)]),
+                true => {
+                    self.host.send("ExtHostWebviewPanels", "$onDidDisposeWebviewPanel", vec![json!(panel.handle)]);
+                    closed.push(panel);
+                }
                 false => self.webview_panels.panels.push(panel),
+            }
+        }
+        self.release_custom_documents(closed);
+    }
+
+    /// The custom documents of closed panels that no open panel holds are disposed (the model reference released).
+    pub(super) fn release_custom_documents(&mut self, closed: Vec<WebviewPanel>) {
+        for panel in closed {
+            let Some(custom) = panel.custom.filter(|custom| custom.resolved) else { continue };
+            for resource in custom.resources() {
+                let held = self.webview_panels.panels.iter().any(|other| other.view_type == panel.view_type && other.custom.as_ref().is_some_and(|other| other.resources().contains(&resource)));
+                if held || self.custom_document_index(resource, &panel.view_type).is_none() {
+                    continue;
+                }
+                self.custom_document_disposed(resource, &panel.view_type);
+                self.host.send("ExtHostCustomEditors", "$disposeCustomDocument", vec![resource.clone(), json!(panel.view_type)]);
             }
         }
     }
@@ -770,11 +927,36 @@ impl Workbench {
 
     /// customEditorInput.ts `copy`: the copy of a custom text editor's tab that a split makes gets a webview of its own.
     pub(super) fn copy_custom_text_editor(&mut self, source: u32, copy: u32) {
+        self.copy_custom_editor_diff(source, copy);
         let Some(panel) = self.webview_panels.panels.iter().find(|panel| panel.editor == Some(source)) else { return };
         let resource = panel.custom.as_ref().expect("a custom text editor's panel").resource.clone();
-        let custom = CustomEditor { resource, resolved: false, backup_id: None, navigation: Navigation::None };
+        let custom = CustomEditor { resource, resolved: false, backup_id: None, navigation: Navigation::None, diff: None };
         let view_type = panel.view_type.clone();
         self.attach_custom_text_editor(copy, &view_type, custom).expect("the resource of an open panel");
+    }
+
+    /// customEditorDiffInput.ts `copy`: a split custom editor diff gets webviews of its own.
+    fn copy_custom_editor_diff(&mut self, source: u32, copy: u32) {
+        let is_side = |panel: &&WebviewPanel| panel.custom.as_ref().and_then(|custom| custom.diff.as_ref()).is_some_and(|part| part.tab == source);
+        let sides: Vec<_> = self
+            .webview_panels
+            .panels
+            .iter()
+            .filter(is_side)
+            .map(|side| {
+                let custom = side.custom.as_ref().expect("a diff side");
+                let part = custom.diff.as_ref().expect("a diff side");
+                let diff = DiffPart { side: part.side, original: part.original.clone(), modified: part.modified.clone(), joint: part.joint, tab: copy };
+                (side.scheme.clone(), side.path.clone(), side.view_type.clone(), side.title.clone(), side.find_enabled, custom.resource.clone(), diff)
+            })
+            .collect();
+        for (scheme, path, view_type, title, find_enabled, resource, diff) in sides {
+            let custom = CustomEditor { resource, resolved: false, backup_id: None, navigation: Navigation::None, diff: Some(diff) };
+            let (extension, retain) = self.custom_editor_provider(&view_type).expect("the provider of an open diff");
+            let mut panel = WebviewPanel::new(self.next_custom_editor_handle(), scheme, path, &view_type, title, &extension, Value::Null, retain, Some(custom));
+            panel.find_enabled = find_enabled;
+            self.webview_panels.panels.push(panel);
+        }
     }
 
     pub(super) fn next_custom_editor_handle(&mut self) -> String {
@@ -786,44 +968,71 @@ impl Workbench {
     /// created first, once per resource and view type. The host has the text editor's document already, since
     /// `editors_changed` sent it on the same channel.
     pub(super) fn resolve_custom_editors(&mut self, cx: &mut Context<Self>) {
-        let active = self.webview_panels.panels.iter().position(|panel| self.editors.active().is_some_and(|editor| panel.shows(editor)));
+        let active = self.webview_panels.panels.iter().position(|panel| !panel.is_diff_side() && self.editors.active().is_some_and(|editor| panel.shows(editor)));
         let providers = &self.webview_panels.custom_editors.providers;
-        let mut resolves = Vec::new();
+        let (mut resolves, mut paired) = (Vec::new(), Vec::new());
         for index in 0..self.webview_panels.panels.len() {
             let panel = &self.webview_panels.panels[index];
             let Some(provider) = providers.get(&panel.view_type) else { continue };
             let Some(custom) = panel.custom.as_ref().filter(|custom| !custom.resolved) else { continue };
-            let document_open = self.webview_panels.panels.iter().any(|other| {
-                other.view_type == panel.view_type && other.custom.as_ref().is_some_and(|other| other.resolved && other.resource == custom.resource)
-            });
-            let create = (!provider.text && !document_open).then(|| vec![custom.resource.clone(), json!(panel.view_type), json!(custom.backup_id), Value::Null]);
-            let init = json!({ "title": panel.title, "contentOptions": {}, "options": provider.options, "active": active == Some(index) });
+            let document_open = |resource: &Value| {
+                self.webview_panels.panels.iter().any(|other| other.view_type == panel.view_type && other.custom.as_ref().is_some_and(|other| other.resolved && other.resources().contains(&resource)))
+            };
+            let creates: Vec<Vec<Value>> = match provider.text {
+                true => Vec::new(),
+                false => custom.resources().into_iter().filter(|resource| !document_open(resource)).map(|resource| vec![resource.clone(), json!(panel.view_type), json!(custom.backup_id), Value::Null]).collect(),
+            };
+            let init = |panel: &WebviewPanel, index| json!({ "title": panel.title, "contentOptions": {}, "options": provider.options, "active": active == Some(index) });
             // `editorGroupToColumn`: the index in grid order of the group that shows the editor.
             let group = self.webview_editor_group(&panel.handle).map(|(group, _)| group);
             let column = group.and_then(|group| self.groups_in_grid_order().iter().position(|id| *id == group)).unwrap_or(0);
-            let resolve = vec![custom.resource.clone(), json!(panel.handle), json!(panel.view_type), init, json!(column)];
-            let navigate = (provider.text && provider.supports_navigation).then(|| custom.resource.clone());
-            resolves.push((panel.handle.clone(), panel.view_type.clone(), create, resolve, navigate));
+            let (method, resolve) = match &custom.diff {
+                Some(part) if part.side == DiffSide::Inline => {
+                    ("$resolveCustomEditorInlineDiff", vec![part.original.clone(), part.modified.clone(), json!(panel.handle), json!(panel.view_type), init(panel, index), json!(column)])
+                }
+                // mainThreadCustomEditors.ts `resolveCustomEditorSideBySideDiff`: one call for both sides' webviews.
+                Some(part) if part.joint => {
+                    if part.side == DiffSide::Original {
+                        continue;
+                    }
+                    let is_original = |other: &WebviewPanel| other.path == panel.path && other.custom.as_ref().is_some_and(|other| !other.resolved && other.diff.as_ref().is_some_and(|part| part.side == DiffSide::Original));
+                    let Some(original_index) = self.webview_panels.panels.iter().position(is_original) else { continue };
+                    let original = &self.webview_panels.panels[original_index];
+                    let handles = json!({ "original": original.handle, "modified": panel.handle });
+                    let inits = json!({ "original": init(original, original_index), "modified": init(panel, index) });
+                    paired.push(original_index);
+                    ("$resolveCustomEditorSideBySideDiff", vec![part.original.clone(), part.modified.clone(), handles, json!(panel.view_type), inits, json!(column)])
+                }
+                _ => ("$resolveCustomEditor", vec![custom.resource.clone(), json!(panel.handle), json!(panel.view_type), init(panel, index), json!(column)]),
+            };
+            let navigate = (provider.text && provider.supports_navigation && custom.diff.is_none()).then(|| custom.resource.clone());
+            resolves.push((panel.handle.clone(), panel.view_type.clone(), creates, method, resolve, navigate));
             self.webview_panels.panels[index].custom.as_mut().expect("checked above").resolved = true;
         }
-        for (handle, view_type, create, resolve, navigate) in resolves {
-            let document = create.as_ref().map(|args| (args[0].clone(), args[2].is_string()));
-            let created = create.map(|args| self.host.call("ExtHostCustomEditors", "$createCustomDocument", args));
+        for index in paired {
+            self.webview_panels.panels[index].custom.as_mut().expect("a diff side").resolved = true;
+        }
+        for (handle, view_type, creates, method, resolve, navigate) in resolves {
+            let created: Vec<_> = creates.into_iter().map(|args| ((args[0].clone(), args[2].is_string()), self.host.call("ExtHostCustomEditors", "$createCustomDocument", args))).collect();
             // mainThreadCustomEditors.ts resolves the editor once `$createCustomDocument` answered: the host's
             // `$resolveCustomEditor` looks the document up.
             cx.spawn(async move |workbench, cx| {
                 let canceled = |_| Err(serialized_error("Canceled"));
-                let result = match created {
-                    Some(created) => created.await.unwrap_or_else(canceled),
-                    None => Ok(Value::Null),
-                };
-                if let (Ok(created), Some((resource, from_backup))) = (&result, document) {
-                    let editable = created["editable"] == true;
-                    let view_type = view_type.clone();
-                    let _ = workbench.update(cx, |workbench, cx| workbench.custom_document_created(resource, view_type, editable, from_backup, cx));
+                let mut result = Ok(Value::Null);
+                for ((resource, from_backup), created) in created {
+                    match created.await.unwrap_or_else(canceled) {
+                        Ok(created) => {
+                            let (editable, view_type) = (created["editable"] == true, view_type.clone());
+                            let _ = workbench.update(cx, |workbench, cx| workbench.custom_document_created(resource, view_type, editable, from_backup, cx));
+                        }
+                        Err(error) => {
+                            result = Err(error);
+                            break;
+                        }
+                    }
                 }
                 let result = match result {
-                    Ok(_) => match workbench.update(cx, |workbench, _| workbench.host.call("ExtHostCustomEditors", "$resolveCustomEditor", resolve)) {
+                    Ok(_) => match workbench.update(cx, |workbench, _| workbench.host.call("ExtHostCustomEditors", method, resolve)) {
                         Ok(resolved) => resolved.await.unwrap_or_else(canceled),
                         Err(_) => return,
                     },
@@ -845,6 +1054,7 @@ impl Workbench {
                         workbench.apply_custom_editor_options(&handle, &options);
                         let _ = reply.send(Ok(Value::Null));
                     }
+                    workbench.sync_webview_panels();
                 });
             })
             .detach();

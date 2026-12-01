@@ -144,8 +144,8 @@ impl Workbench {
                 _ => "Keyboard Shortcuts".into(),
             },
             None => super::preferences::editor_label(&editor.document())
-                .or_else(|| self.webview_title(&editor.document().path))
                 .or_else(|| self.diff_name(editor))
+                .or_else(|| self.webview_title(&editor.document().path))
                 .or_else(|| editor.text_model().preferred_name.clone())
                 .unwrap_or_else(|| editor.document().name()),
         }

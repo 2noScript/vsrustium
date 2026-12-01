@@ -82,6 +82,7 @@ impl Workbench {
             workbench.reopen_active_editor_with(args.first().and_then(Value::as_str).map(str::to_owned), window, cx)
         });
         self.commands.register("workbench.action.reopenWithEditor", |workbench, _, window, cx| workbench.reopen_active_editor_with(None, window, cx));
+        self.commands.register("workbench.action.reopenTextEditor", |workbench, _, window, cx| workbench.reopen_active_editor_with(Some(super::custom_editors::TEXT_EDITOR_ID.to_owned()), window, cx));
         self.commands.register("explorer.openWith", |workbench, args, window, cx| {
             if let Some(resource) = workbench.resource_for_command(&args, window) {
                 workbench.show_open_with_picker_for(&resource, window, cx);

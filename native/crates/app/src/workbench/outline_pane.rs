@@ -375,7 +375,9 @@ impl Workbench {
     fn breadcrumb_outline_path(&self, editor: &crate::editor::OpenEditor) -> Option<(Vec<&crate::outline_model::OutlineElement>, bool)> {
         let Status::Ready { model_id, outline, .. } = &self.outline_pane.status else { return None };
         let symbol_path = self.setting("breadcrumbs.symbolPath");
-        if *model_id != editor.model_id || symbol_path == "off" {
+        // A custom editor diff has no code editor to outline.
+        let custom_diff = self.editors.active_diff().is_some_and(|diff| diff.custom.is_some());
+        if *model_id != editor.model_id || symbol_path == "off" || custom_diff {
             return None;
         }
         let position = self.outline_position(editor)?;

@@ -560,7 +560,10 @@ impl Workbench {
             context.insert("editorTabMovesFocus".into(), json!(self.tab_focus_mode()));
             context.insert("editorColumnSelection".into(), self.setting("editor.columnSelection"));
             context.insert("foldingEnabled".into(), self.setting("editor.folding"));
-            context.insert("editorLangId".into(), json!(editor.document().language_id));
+            // A custom editor diff has no code editor.
+            if self.editors.active_diff().is_none_or(|diff| diff.custom.is_none()) {
+                context.insert("editorLangId".into(), json!(editor.document().language_id));
+            }
             // ResourceContextKey follows the editor input, not a focused comment editor in it.
             let resource = self.editors.pane_editor().expect("an active editor is in a pane").document();
             context.insert("resourceLangId".into(), json!(resource.language_id));

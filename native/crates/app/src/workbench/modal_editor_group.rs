@@ -250,7 +250,8 @@ impl Workbench {
             };
         }
         let (resource, (json_title, json_command, json_args), uri) = self.with_group(MODAL_GROUP, |workbench| {
-            let editor = workbench.editors.active().expect("an open modal group has an active editor");
+            // An inline custom diff has no code editor, so no `active`.
+            let editor = workbench.editors.active().or(workbench.editors.active_tab()).expect("an open modal group has an active editor");
             let document = editor.document();
             (workbench.modal_resource_label(editor), workbench.modal_editor_title_action(&document.scheme, &document.path), document.uri())
         });
@@ -258,6 +259,9 @@ impl Workbench {
         let focus = self.editor_focus.clone();
         Some(self.modal_editor_part(header, &focus, window, cx, |workbench, _, _, window, cx| {
             let body = |workbench: &mut Self, window: &mut Window, cx: &mut Context<Self>| {
+                if let Some(custom) = workbench.editors.active_diff().and_then(|diff| diff.custom.as_ref()) {
+                    return div().flex_1().min_h_0().flex().flex_col().child(workbench.custom_editor_diff_body(custom.inline, cx));
+                }
                 let secondary = workbench.side_by_side_secondary(window, cx);
                 let editor = workbench.editors.active().expect("an open modal group has an active editor");
                 // `NoEditorTabsControl` keeps the breadcrumbs (breadcrumbs.enabled) without the tabs.

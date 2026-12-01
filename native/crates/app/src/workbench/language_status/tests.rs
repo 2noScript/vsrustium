@@ -234,7 +234,7 @@ fn a_diff_editor_reports_the_limit_of_its_modified_side(cx: &mut TestAppContext)
         std::fs::write(&path, "other\n").unwrap();
         workbench.open_file(path, true, window, cx);
         let modified = active(workbench);
-        workbench.show_diff_editor(original.0, modified.0, None, &Value::Null, window, cx);
+        workbench.show_diff_editor(original.0, modified.0, None, None, &Value::Null, window, cx);
         (original.1, modified.1)
     });
     change_markers(&workbench, cx, &original, 5001);

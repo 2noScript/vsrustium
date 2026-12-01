@@ -599,21 +599,18 @@ impl Workbench {
             std::mem::take(&mut self.webview_panels.panels).into_iter().partition(|panel| panel.scheme == WEBVIEW_VIEW_SCHEME || group_editors.clone().any(|editor| panel.shows(editor)));
         self.webview_panels.panels = open;
         self.release_hidden_webview_panels();
-        for panel in closed.into_iter().filter(|panel| panel.is_extensions()) {
+        let closed: Vec<WebviewPanel> = closed.into_iter().filter(|panel| panel.is_extensions()).collect();
+        for panel in &closed {
             self.host.send("ExtHostWebviewPanels", "$onDidDisposeWebviewPanel", vec![json!(panel.handle)]);
-            // The custom document's last editor closed: its model reference is released.
-            let Some(custom) = panel.custom.filter(|custom| custom.resolved && panel.scheme == WEBVIEW_PANEL_SCHEME) else { continue };
-            let open = self.webview_panels.panels.iter().any(|other| other.view_type == panel.view_type && other.custom.as_ref().is_some_and(|other| other.resource == custom.resource));
-            if !open {
-                self.custom_document_disposed(&custom.resource, &panel.view_type);
-                self.host.send("ExtHostCustomEditors", "$disposeCustomDocument", vec![custom.resource, json!(panel.view_type)]);
-            }
         }
+        // The custom document's last editor closed: its model reference is released.
+        self.release_custom_documents(closed);
         self.host.webview_tabs = self
             .webview_panels
             .panels
             .iter()
-            .filter(|panel| panel.scheme != WEBVIEW_VIEW_SCHEME)
+            // A diff's webviews show in the diff editor's tab, which tells the host its own input.
+            .filter(|panel| panel.scheme != WEBVIEW_VIEW_SCHEME && panel.custom.as_ref().is_none_or(|custom| custom.diff.is_none()))
             .map(|panel| {
                 let tab = match &panel.custom {
                     Some(custom) => WebviewTab {
@@ -630,6 +627,14 @@ impl Workbench {
                 (panel.path.clone(), tab)
             })
             .collect();
+        // The editor becomes active once its custom editor resolved (editorGroupView.ts awaits `setInput`): the
+        // host hears the view states after the resolve, which syncs again. A custom diff tab shown before its webviews
+        // were sent to resolve waits too.
+        let unresolved = |tab: &OpenEditor| !self.webview_panels.panels.iter().any(|panel| panel.shows(tab) && panel.custom.as_ref().is_some_and(|custom| custom.resolved));
+        let custom_diff_opening = self.editors.active_tab().is_some_and(|tab| self.editors.diffs.get(&tab.model_id).is_some_and(|diff| diff.custom.is_some()) && unresolved(tab));
+        if !self.webview_panels.custom_editors.opening.is_empty() || custom_diff_opening {
+            return;
+        }
         let states = Value::Object(self.webview_panel_view_states());
         if states.as_object().is_some_and(serde_json::Map::is_empty) || states == self.webview_panels.view_states {
             return;
@@ -646,9 +651,10 @@ impl Workbench {
         for (column, group) in self.groups_in_grid_order().into_iter().enumerate() {
             let (editors, active_index) = self.editors.group_tabs(group);
             for (index, editor) in editors.iter().enumerate() {
-                let Some(panel) = self.webview_panels.panels.iter().find(|panel| panel.scheme != WEBVIEW_VIEW_SCHEME && panel.is_extensions() && panel.shows(editor)) else { continue };
                 let visible = active_index == Some(index);
-                states.insert(panel.handle.clone(), json!({ "visible": visible, "active": visible && group == active_group, "position": column }));
+                for panel in self.webview_panels.panels.iter().filter(|panel| panel.scheme != WEBVIEW_VIEW_SCHEME && panel.is_extensions() && panel.shows(editor)) {
+                    states.insert(panel.handle.clone(), json!({ "visible": visible, "active": visible && group == active_group && !panel.is_diff_side(), "position": column }));
+                }
             }
         }
         states
@@ -828,13 +834,19 @@ impl WebviewPanel {
         self.media.is_none() && self.carousel.is_none()
     }
 
+    /// One side of a side by side custom editor diff: the diff, not this webview, is the active editor.
+    pub(super) fn is_diff_side(&self) -> bool {
+        self.custom.as_ref().and_then(|custom| custom.diff.as_ref()).is_some_and(|part| part.side != super::custom_editors::DiffSide::Inline)
+    }
+
     pub(super) fn shows(&self, editor: &OpenEditor) -> bool {
         self.covers(&(editor.document().scheme.clone(), editor.document().path.clone(), editor.model_id))
     }
 
     /// Whether the panel shows over the tab of this scheme, path and model id.
     fn covers(&self, (scheme, path, model_id): &(String, PathBuf, u32)) -> bool {
-        self.scheme == *scheme && self.path == *path && self.editor.is_none_or(|editor| editor == *model_id)
+        let tab = self.custom.as_ref().and_then(|custom| custom.diff.as_ref()).map(|part| part.tab);
+        self.scheme == *scheme && self.path == *path && self.editor.or(tab).is_none_or(|editor| editor == *model_id)
     }
 
     /// webviewElement.ts `doUpdateContent`.

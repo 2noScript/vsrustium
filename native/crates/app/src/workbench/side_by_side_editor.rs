@@ -127,6 +127,13 @@ impl Workbench {
     /// sash between them moves; the primary side draws the border (`sideBySideEditor.verticalBorder` left to right,
     /// `.horizontalBorder` top to bottom) inside its size.
     pub(super) fn side_by_side_body(&self, secondary: AnyElement, primary: &OpenEditor, window: &mut Window, cx: &mut Context<Self>) -> Div {
+        let primary = div().flex_1().min_h_0().flex().flex_col().children(self.unicode_banner(primary, cx)).child(self.text_area(primary, window, cx).opacity(self.unfocused_editor_opacity(window)));
+        self.side_by_side_split(secondary, primary.into_any_element(), cx)
+    }
+
+    /// The split of a side by side editor's sides; a custom editor diff's webviews are its sides too
+    /// (binaryDiffEditor.ts `BinaryResourceDiffEditor` is a `SideBySideEditor`).
+    pub(super) fn side_by_side_split(&self, secondary: AnyElement, primary: AnyElement, cx: &mut Context<Self>) -> Div {
         let vertical = self.setting("workbench.editor.splitInGroupLayout") == json!("vertical");
         let entry = self.editors.active_tab().expect("a side by side editor is the active tab").model_id;
         let sizes = self.side_by_side_splits.sizes.clone();
@@ -144,8 +151,7 @@ impl Workbench {
                 false => primary.border_l_1(),
             })
             .border_color(border)
-            .children(self.unicode_banner(primary, cx))
-            .child(self.text_area(primary, window, cx).opacity(self.unfocused_editor_opacity(window)));
+            .child(primary);
         let ratio = self.side_by_side_splits.ratios.get(&entry).copied().unwrap_or(0.5);
         let secondary = div().flex_none().min_w_0().min_h_0().flex().flex_col().child(secondary);
         let secondary = match vertical {

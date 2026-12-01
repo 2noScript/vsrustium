@@ -92,7 +92,7 @@ impl Workbench {
         self.webview_panels.custom_editors.documents.retain(|document| !(document.resource == *resource && document.view_type == view_type));
     }
 
-    fn custom_document_index(&self, resource: &Value, view_type: &str) -> Option<usize> {
+    pub(super) fn custom_document_index(&self, resource: &Value, view_type: &str) -> Option<usize> {
         // The host's `UriComponents` carry `external` and `$mid` the stored resource may lack.
         let key = crate::references_model::uri_key(resource);
         self.webview_panels.custom_editors.documents.iter().position(|document| crate::references_model::uri_key(&document.resource) == key && document.view_type == view_type)
@@ -374,7 +374,7 @@ impl Workbench {
         drop(self.host.activate_by_event(&format!("onCustomEditor:{view_type}")));
         let retain = self.custom_editor_provider(view_type).is_some_and(|(_, retain)| retain);
         let title = meta["customTitle"].as_str().unwrap_or_default().to_owned();
-        let custom = Some(super::custom_editors::CustomEditor { resource, resolved: false, backup_id: Some(backup_id.to_owned()), navigation: super::custom_editors::Navigation::None });
+        let custom = Some(super::custom_editors::CustomEditor { resource, resolved: false, backup_id: Some(backup_id.to_owned()), navigation: super::custom_editors::Navigation::None, diff: None });
         let handle = self.add_custom_document_editor(view_type, title, &meta["extension"], retain, custom, false);
         if let Some(panel) = self.webview_panel_mut(&handle) {
             panel.state = meta["webview"]["state"].clone();
