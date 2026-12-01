@@ -6,7 +6,8 @@ set -euo pipefail
 source "$(dirname "$0")/vscode-src.sh"
 cd "$VSCODE_SRC"
 mkdir -p .build/builtInExtensions
-jq -r '.builtInExtensions[] | "\(.name) \(.version)"' product.json | while read -r name version; do
+# jq on Windows ends lines with CRLF, and the \r in the version made curl exit 3 (malformed URL).
+jq -r '.builtInExtensions[] | "\(.name) \(.version)"' product.json | tr -d '\r' | while read -r name version; do
   target=.build/builtInExtensions/$name
   if [[ "$(jq -r .version "$target/package.json" 2>/dev/null)" == "$version" ]]; then
     continue

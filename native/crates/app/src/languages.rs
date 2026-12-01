@@ -255,7 +255,7 @@ impl Languages {
 
     /// `guessLanguageIdByFilepathOrFirstLine`: `None` when no association matches.
     pub fn guess_language<'a>(&'a self, path: &Path, first_line: &str) -> Option<&'a str> {
-        let path = path.to_string_lossy().to_lowercase();
+        let path = resource_path(path);
         let filename = path.rsplit('/').next().unwrap_or(&path);
         let mut pattern_match: Option<&Association> = None;
         let mut extension_match: Option<&Association> = None;
@@ -290,7 +290,7 @@ impl Languages {
     /// The `files.associations` language of a path (`userConfigured` associations): the longest pattern that
     /// matches, against the whole path when the pattern has a `/`, else the file name, ignoring case.
     pub fn configured_language(associations: &Value, path: &Path) -> Option<String> {
-        let path = path.to_string_lossy().to_lowercase();
+        let path = resource_path(path);
         let filename = path.rsplit('/').next().unwrap_or(&path);
         let mut best: Option<(&str, &str)> = None;
         for (pattern, id) in associations.as_object()? {
@@ -402,6 +402,12 @@ impl Languages {
         let line = self.line_comments.get(id);
         Comments { line: line.map(|(token, _)| token.as_str()), line_no_indent: line.is_some_and(|(_, no_indent)| *no_indent), block: self.block_comment(id) }
     }
+}
+
+/// languagesAssociations.ts matches against the URI's path, lowercased: slashes on Windows too.
+fn resource_path(path: &Path) -> String {
+    let path = path.to_string_lossy().to_lowercase();
+    if cfg!(windows) { path.replace('\\', "/") } else { path }
 }
 
 /// languageService.ts `isValidLanguageExtensionPoint`: why the contributed language is rejected.
