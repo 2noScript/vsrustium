@@ -1896,6 +1896,11 @@ impl Workbench {
             let decoration = self.file_decoration(&path, is_dir);
             let decoration_color = self.decoration_color(decoration.as_ref(), self.setting("explorer.decorations.colors") != Value::Bool(false));
             let badge = self.decoration_badge(decoration.as_ref(), foreground).filter(|_| self.setting("explorer.decorations.badges") != Value::Bool(false));
+            // The decoration color is the label's, not the bars' beside it.
+            let bars_color = selection_foreground.filter(|_| is_selected).unwrap_or(foreground);
+            let coverage_bars = self.explorer_coverage_bars(&path).map(|bars| bars.text_color(bars_color));
+            // testing.css `.explorer-item-with-test-coverage .monaco-icon-label::after`: 12px between the badge and the bars.
+            let badge = badge.map(|badge| if coverage_bars.is_some() { badge.mr(px(12.)) } else { badge });
             let has_nests = row.has_nests;
             let (twistie_path, row_expanded) = (path.clone(), row.expanded);
             let twistie_element = |chevron| {
@@ -1947,6 +1952,7 @@ impl Workbench {
                     }
                 })
                 .children(badge)
+                .children(coverage_bars)
                 .when_some(decoration_color, |row, color| row.text_color(color))
                 // explorerviewlet.css: .explorer-item.cut is at half opacity. Its 0.3 for the other rows while a name is
                 // edited needs `.explorer-folders-view` twice in the ancestry, which the reference DOM never has.

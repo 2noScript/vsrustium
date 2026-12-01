@@ -52,7 +52,6 @@ impl CoverageUri {
         CoverageUri { scheme: text("scheme"), authority: text("authority"), path: text("path") }
     }
 
-    #[cfg(test)]
     pub fn file(path: &str) -> Self {
         CoverageUri { scheme: "file".into(), authority: String::new(), path: path.to_owned() }
     }

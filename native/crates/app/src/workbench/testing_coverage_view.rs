@@ -96,6 +96,12 @@ impl Workbench {
             workbench.pick_coverage_sort_order(window, cx);
             Outcome::done()
         });
+        self.commands.register("testing.toggleCoverageInExplorer", |workbench, _, _, cx| {
+            let shown = workbench.setting("testing.showCoverageInExplorer") != false;
+            workbench.update_setting("testing.showCoverageInExplorer", json!(!shown));
+            cx.notify();
+            Outcome::done()
+        });
         self.commands.register("testing.coverageViewCollapseAll", |workbench, _, _, cx| {
             let expanded: Vec<String> = workbench.coverage_rows().into_iter().filter(|row| row.collapsible && !row.collapsed).map(|row| row.id).collect();
             for id in expanded {
@@ -402,13 +408,13 @@ impl Workbench {
                     true => self.icon("check", 16., 16., foreground),
                     false => self.icon("circle-outline", 16., 16., self.color("testing.iconUnset")),
                 };
-                let bars = declaration.attributable.map(|(statement, branch)| self.coverage_bars(statement, Some(branch), None));
+                let bars = declaration.attributable.map(|(statement, branch)| self.coverage_bars(statement, Some(branch), None, false));
                 let location = declaration.detail.location;
                 let end = if declaration.detail.position { location.start } else { location.end };
                 let selection = json!({ "startLineNumber": location.start.line, "startColumn": location.start.column, "endLineNumber": end.line, "endColumn": end.column });
                 (Some(icon), bars, json!({ "selection": selection, "selectionRevealType": 3 }))
             }
-            None => (None, (file.kind != crate::testing_coverage::CoverageKind::Bypassed).then(|| self.coverage_bars(file.statement, file.branch, file.declaration)), Value::Null),
+            None => (None, (file.kind != crate::testing_coverage::CoverageKind::Bypassed).then(|| self.coverage_bars(file.statement, file.branch, file.declaration, false)), Value::Null),
         };
         let open = (!row.folder).then(|| file.uri.clone());
         element.child(twistie).children(icon).child(label).children(bars).on_click(cx.listener(move |workbench, _: &ClickEvent, window, cx| {
@@ -423,17 +429,33 @@ impl Workbench {
         }))
     }
 
-    /// testCoverageBars.ts `ManagedTestCoverageBars` without `compact`: the displayed percent at precision 2, then the
-    /// statement, function and branch bars (testing.css `.test-coverage-bars`).
-    fn coverage_bars(&self, statement: CoverageCount, branch: Option<CoverageCount>, declaration: Option<CoverageCount>) -> Div {
+    /// testCoverageBars.ts `ManagedTestCoverageBars`: the displayed percent at precision 2, then the statement, function
+    /// and branch bars, or `compact` at precision 0 and one bar of the percent (testing.css `.test-coverage-bars`).
+    fn coverage_bars(&self, statement: CoverageCount, branch: Option<CoverageCount>, declaration: Option<CoverageCount>, compact: bool) -> Div {
         let thresholds = self.setting("testing.coverageBarThresholds");
         let method = self.setting("testing.displayedCoveragePercent");
-        let overall = display_percent(displayed_stat(statement, branch, declaration, method.as_str().unwrap_or("totalCoverage")), 2);
-        let mut bars = div().flex().flex_none().items_center().gap(px(4.)).text_size(px(11.)).mr(px(12.)).child(overall);
+        let overall_stat = displayed_stat(statement, branch, declaration, method.as_str().unwrap_or("totalCoverage"));
+        let overall = display_percent(overall_stat, if compact { 0 } else { 2 });
+        let selector = format!("test-coverage-bars:{overall}");
+        let mut bars = div().flex().flex_none().items_center().gap(px(4.)).text_size(px(11.)).mr(px(12.)).debug_selector(move || selector).child(overall);
+        if compact {
+            return bars.child(self.coverage_bar(overall_stat, false, &thresholds));
+        }
         for count in [Some(statement), declaration, branch].into_iter().flatten() {
             bars = bars.child(self.coverage_bar(count.percent(), count.total == 0, &thresholds));
         }
         bars
+    }
+
+    /// `ExplorerTestCoverageBars`: an Explorer row's compact bars while coverage is open and
+    /// `testing.showCoverageInExplorer` is on.
+    pub(super) fn explorer_coverage_bars(&self, path: &std::path::Path) -> Option<Div> {
+        if self.setting("testing.showCoverageInExplorer") == false {
+            return None;
+        }
+        let (_, _, coverage) = self.selected_coverage()?;
+        let file = coverage.computed_for_uri(&CoverageUri::file(&path.to_string_lossy()))?;
+        Some(self.coverage_bars(file.statement, file.branch, file.declaration, true))
     }
 
     /// `renderBar`: 16px wide, filled to the floored percent, in the threshold's chart color or half the foreground

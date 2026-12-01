@@ -259,3 +259,54 @@ fn an_expanded_file_lists_its_declarations(cx: &mut TestAppContext) {
     assert_eq!(rows.2, ["a.js", "alpha", "outer", "inner"]);
     assert_eq!(rows.3, ["a.js", "outer", "inner", "alpha"]);
 }
+
+/// testCoverageBars.ts `ExplorerTestCoverageBars`: while coverage is open each Explorer row of a file or folder with
+/// coverage shows its compact bars, until Toggle Coverage in Explorer turns `testing.showCoverageInExplorer` off.
+#[gpui::test]
+fn explorer_rows_show_their_coverage(cx: &mut TestAppContext) {
+    let app_root = std::path::Path::new(env!("VSCODE_SRC")).to_path_buf();
+    let theme = crate::theme::load_theme(&[exthost::scan::scan_extension(&app_root.join("extensions/theme-defaults"), true).unwrap()], "Dark Modern").unwrap();
+    let dir = std::env::temp_dir().join(format!("vsrustium-explorer-coverage-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(dir.join("src")).unwrap();
+    std::fs::write(dir.join("src/a.js"), "").unwrap();
+    std::fs::write(dir.join("b.js"), "").unwrap();
+    let dir = dir.canonicalize().unwrap();
+    let (sender, _host) = std::sync::mpsc::channel();
+    let folder = config::workspace::Workspace::folder(dir.clone());
+    let user = std::env::temp_dir().join(format!("vsrustium-explorer-coverage-user-{}", std::process::id()));
+    let settings = std::sync::Arc::new(std::sync::Mutex::new(config::service::Settings::load(config::registry::Registry::with_extensions(&[]), user.clone(), None)));
+    let (workbench, cx) = cx.add_window_view(|_, cx| Workbench::new(theme, app_root, Some(folder), crate::languages::Languages::new(&[]), settings, crate::host_sync::HostSync::new(sender), cx));
+    let draw = |cx: &mut gpui::VisualTestContext| {
+        cx.update(|window, cx| drop(window.draw(cx)));
+        cx.run_until_parked();
+    };
+    workbench.update_in(cx, |workbench, window, cx| {
+        drop(workbench.execute_command("workbench.view.explorer", Vec::new(), window, cx));
+        let mut result = TestResult::new("r1".into(), json!({ "group": 2, "targets": [] }));
+        result.add_task(&json!({ "id": "t1", "name": "Task A", "ctrlId": "c", "running": false }));
+        workbench.testing.results = vec![result];
+        for (id, path, covered, total) in [("f1", "src/a.js", 1, 2), ("f2", "b.js", 1, 4)] {
+            let path = dir.join(path).to_string_lossy().into_owned();
+            drop(workbench.handle_testing_request(request("$appendCoverage", vec![json!("r1"), json!("t1"), file_coverage(id, &path, covered, total)]), window, cx));
+        }
+    });
+    draw(cx);
+    assert!(cx.debug_bounds("test-coverage-bars:50%").is_none(), "nothing before coverage opens");
+    workbench.update(cx, |workbench, cx| {
+        workbench.open_coverage("r1", 0, false, cx);
+        cx.notify();
+    });
+    draw(cx);
+    assert!(cx.debug_bounds("test-coverage-bars:50%").is_some(), "the src folder's computed coverage");
+    assert!(cx.debug_bounds("test-coverage-bars:25%").is_some(), "b.js");
+    let shown = workbench.update_in(cx, |workbench, window, cx| {
+        drop(workbench.execute_command("testing.toggleCoverageInExplorer", Vec::new(), window, cx));
+        workbench.setting("testing.showCoverageInExplorer")
+    });
+    assert_eq!(shown, false);
+    draw(cx);
+    assert!(cx.debug_bounds("test-coverage-bars:25%").is_none(), "hidden by the setting");
+    std::fs::remove_dir_all(dir).unwrap();
+    std::fs::remove_dir_all(user).unwrap();
+}
