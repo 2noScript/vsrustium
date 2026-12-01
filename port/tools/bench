@@ -6,7 +6,8 @@
 #   ready: launch to the start of the first 2 s, after the window, in which the process tree used under 10% of a core in
 #          each 0.5 s
 #   cpu: CPU time of the process tree at ready (processes that exited before are not counted)
-#   idle: CPU of the tree over IDLE_SECONDS after ready, % of a core
+#   idle: CPU of the tree from IDLE_FROM s after launch over IDLE_SECONDS, % of a core: one window for every app, past
+#         startup and extension activation (VS Code 1.148.0 bursts at about 30 s)
 #   memory: footprint(1) summed over the tree after that, and the part of it in extension host processes
 #   quit: the quit Apple event to the launched process until every process of the tree is gone
 # Prints one TSV row per app and metric: the median and the samples.
@@ -14,12 +15,13 @@
 #   APPS="name1=command1;name2=command2" FOLDER=<dir> port/tools/bench
 #   Each command gets --disable-workspace-trust --user-data-dir <dir> --extensions-dir <dir> <FOLDER> appended; the
 #   command must exec the app's binary (the process that owns its windows). SETTINGS (a JSON object) becomes every
-#   app's user settings.json. RUNS (5) and IDLE_SECONDS (10) override the defaults.
+#   app's user settings.json. RUNS (5), IDLE_FROM (60) and IDLE_SECONDS (30) override the defaults.
 set -euo pipefail
 
 source "$(dirname "$0")/gui-lock.sh"
 RUNS=${RUNS:-5}
-IDLE_SECONDS=${IDLE_SECONDS:-10}
+IDLE_FROM=${IDLE_FROM:-60}
+IDLE_SECONDS=${IDLE_SECONDS:-30}
 FOLDER=${FOLDER:?set FOLDER=<folder to open>}
 IFS=';' read -r -a apps <<< "${APPS:?set APPS=\"name=command;...\"}"
 scratch=$(mktemp -d)
@@ -101,9 +103,11 @@ measure_once() {
       return 1
     fi
   done
+  local idle idle_start
+  sleep "$(awk -v s="$start" -v n="$(now)" -v f="$IDLE_FROM" 'BEGIN { d = s + f - n; print (d > 0 ? d : 0) }')"
+  idle_start=$(tree_cpu "$pid")
   sleep "$IDLE_SECONDS"
-  local idle
-  idle=$(awk -v a="$(tree_cpu "$pid")" -v b="$after" -v s="$IDLE_SECONDS" 'BEGIN { printf "%.1f", (a - b) / s * 100 }')
+  idle=$(awk -v a="$(tree_cpu "$pid")" -v b="$idle_start" -v s="$IDLE_SECONDS" 'BEGIN { printf "%.1f", (a - b) / s * 100 }')
   for p in $(descendant_pids "$pid"); do
     kb=$(footprint_kb "$p") || continue
     total=$((total + kb))
