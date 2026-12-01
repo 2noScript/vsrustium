@@ -18,6 +18,7 @@ use serde_json::{Value, json};
 /// What a second instance sends: its command line, working directory and whether a terminal's `code` started it
 /// (`isLaunchedFromCli` of its `userEnv`), or a `--status` request answered with the
 /// main process diagnostics (main.ts asks the `diagnostics` channel of the same socket).
+#[cfg_attr(windows, expect(dead_code, reason = "shortcut: built only by the Unix socket until the named pipe lands, port/ledger.md M24 row app/src/launch.rs:5"))]
 pub enum Launch {
     Open { args: Vec<String>, cwd: PathBuf, launched_from_cli: bool },
     Status(futures::channel::oneshot::Sender<crate::diagnostics::MainDiagnostics>),
