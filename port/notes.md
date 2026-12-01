@@ -971,6 +971,10 @@ What to do (milestone 21, in order):
 - Each new test binary waits about 2.8 s at its first launch for Gatekeeper's scan (syspolicyd `GK performScan`); a second launch takes 0.1 s.
 - Waits outside rustc: `~/.port-bin/cargo` on the Studio lets 3 cargo runs build at once; the rest wait for a slot, up to 80 s in the runs above.
 
+## Test run memory (branch test-sigkill)
+
+- Vendored GPUI: `gpui::run_test` runs the `on_quit` callbacks of the iteration's `TestAppContext`s after its teardown (`quit_unquit_contexts`). wu's `gpui::test` teardown calls `App::quit`, a no-op on `TestPlatform`, so the `VisualTestContext` that `add_window_view` boxes (`into_mut`) and its app were never dropped: about 15 MB per window test, a full `cargo test -p app` peaked at 28.5 GB of footprint and the Studio's memory watchdog (24 GB limit) killed it with SIGKILL. Now 0.9 GB (default threads) and 0.7 GB (4 threads); `a_test_s_app_is_freed_when_the_test_ends` checks it, and GPUI's entity leak detector now runs at each test's end.
+
 ## Rounded corners (branch port-corners)
 
 - Numbers per corner: `port/results/corners.md`. The `corner_lab` test (`port/tools/corner-lab` renders `port/fixtures/corners/lab.json` with the reference's Chromium into `chromium.png`; `cargo test -p app corner_lab` draws the same boxes with GPUI and fails past 4 levels on any pixel, 9 for the `backdrop blur` case and 1 inside its corners) measures the vendored GPUI (`native/vendor/wu`) against Chromium. The rules Chromium follows, now in GPUI:

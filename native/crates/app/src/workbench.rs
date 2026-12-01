@@ -2291,6 +2291,21 @@ mod tests {
         assert_eq!(super::header_case("Explorer: my folder", true, true), "EXPLORER: MY FOLDER");
     }
 
+    /// A test's app, its window and workbench are freed when the test ends. Kept, they added about 15 MB per test until
+    /// the full run passed 24 GB and was killed.
+    #[gpui::test(iterations = 2)]
+    fn a_test_s_app_is_freed_when_the_test_ends(cx: &mut TestAppContext) {
+        thread_local!(static PREVIOUS_APP: std::cell::RefCell<std::rc::Weak<gpui::AppCell>> = Default::default());
+        assert_eq!(PREVIOUS_APP.with_borrow(|app| app.strong_count()), 0, "the previous iteration's app is still alive");
+        PREVIOUS_APP.set(std::rc::Rc::downgrade(&cx.app));
+        let app_root = Path::new(env!("VSCODE_SRC")).to_path_buf();
+        let themes = scan_extension(&app_root.join("extensions/theme-defaults"), true).unwrap();
+        let theme = load_theme(&[themes], "Dark Modern").unwrap();
+        let folder = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../../port/fixtures/workspace");
+        let host = HostSync::new(std::sync::mpsc::channel().0);
+        cx.add_window_view(|_, cx| Workbench::new(theme, app_root.clone(), Some(Workspace::folder(folder)), Languages::new(&[]), crate::default_settings(), host, cx));
+    }
+
     #[gpui::test]
     fn clicking_a_folder_row_toggles_it(cx: &mut TestAppContext) {
         let app_root = Path::new(env!("VSCODE_SRC")).to_path_buf();
