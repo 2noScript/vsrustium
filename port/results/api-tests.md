@@ -79,6 +79,20 @@ On the Studio at d9dfa874f63 (vsrustium/main after the Linux platform, debug mem
 
 The target is met: every test of the target's suites ran and none fails. The one test more passing and one fewer pending than 318/28/0 is #49125, which ran because the Studio window had focus this time (see the parity run above); no regression since the first completion check.
 
+### Third completion check, milestone 20
+
+On the Studio at 99caa36b7ed (vsrustium/main after testing results, inline and view coverage, the Windows seams and the README and benchmark), `port/tools/build-exthost && cargo gc build --release -p app` in a build slot, then `port/tools/api-tests` in the host lane, no MOCHA_GREP.
+
+| suites | passing | pending | failing | not reached |
+|--------|---------|---------|---------|-------------|
+| api-folder, all (exit 1 after 102 s) | 321 | 46 | 35 | 0 |
+| removed features: chat 1/3/4, chat - browser tools 0/0/6, chat - run_in_terminal 0/12/3, lm 0/0/5, vscode API - browser 2/3/15, browser CDP 0/0/1 | 3 | 18 | 34 | 0 |
+| `env.remoteName` (asserts the removed `vscode.github-authentication`) | 0 | 0 | 1 | 0 |
+| the target's suites | 318 | 28 | 0 | 0 |
+| api-workspace (exit 0 after 1 s) | 4 | 0 | 0 | 0 |
+
+The target is met exactly, as in the first completion check: #49125 is pending, the Studio window had no focus.
+
 ## Milestone 11: tree views and editor groups
 
 `MOCHA_GREP="vscode API - tree|vscode API - window" SUITE_TIMEOUT=600 port/tools/api-tests` on the Studio, the working tree after the panel commit d1e955ab4cf with tree views and decorations: api-folder 33 passing, 0 pending, 11 failing (exit 1 after 10s). All four tree.test.ts cases pass (`TreeView - element already registered`, `... after rapid root refresh`, `... during switch and update`, `... after refresh`). The 11 failing are window.test.ts cases that open editors in view columns, which `$tryShowTextDocument` ignored then, plus `Tabs - vscode.open & vscode.diff` (fake-fs, `_workbench.diff`) and `showWorkspaceFolderPick` (`_workbench.pickWorkspaceFolder` not found).

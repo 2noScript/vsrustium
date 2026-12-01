@@ -2,6 +2,26 @@
 
 `port/tools/pixel-check` on the Mac Studio: the reference workbench captured through CDP (`port/tools/ref-screenshot`, 1024x768 at 2x, frozen: solid cursor, reduced motion, no startup editor, `chat.disableAIFeatures`) against the port's frame read back from Metal (`code-gpui --theme <id> --screenshot`, built with `--features screenshot`). Neither capture needs Screen Recording permission. Diff: `native/crates/pixeldiff`, threshold 0, anti-aliased pixels counted apart.
 
+## Third completion check, milestone 20
+
+Full `port/tools/pixel-check` on the Studio host lane at 99caa36b7ed (vsrustium/main after testing results, inline and view coverage, the Windows seams and the README and benchmark), release build with `--features screenshot` made in a build slot before the lane, 1.147.0 reference (`~/Developer/vscode-ref`).
+
+| window | dark | light | hc | hclight |
+|---|---|---|---|---|
+| empty | 123853 | 123689 | 120493 | 120464 |
+| folder | 124161 | 123939 | 120842 | 120719 |
+| file | 5439 | 4947 | 2936 | 3622 |
+| main | 5346 | 4837 | 2411 | 3440 |
+| multiroot | 124271 | 123979 | 120937 | 120760 |
+| folded | 8017 | 15704 | 5010 | 6670 |
+| find | 9045 | 15674 | 6483 | 14794 |
+| quickopen | 38472 | 52935 | 6395 | 19837 |
+| split | 8474 | 8609 | 5077 | 9746 |
+| panel | 12106 | 12696 | 19843 | 22454 |
+
+- 35 of the 40 counts are the second completion check's exactly; main hc is 1562 lower (it moves between runs: 2549, 3973). panel is 1, 2, 4 and 2 above (12105, 12694, 19839, 22452) and below the first completion check's (12209, 12782, 20041, 22667); not located, run-to-run noise of the terminal panel below its 50000 anti-aliased pixels.
+- No regression and no new cause: what is left is the letterpress, the remote indicator and the regions of the earlier tables.
+
 ## Second completion check, milestone 20
 
 Full `port/tools/pixel-check` on the Studio host lane at d9dfa874f63 (vsrustium/main), default 10 windows, before and after one fix.
