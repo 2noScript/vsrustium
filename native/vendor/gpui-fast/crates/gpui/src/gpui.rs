@@ -128,6 +128,7 @@ pub use elements::*;
 pub use executor::*;
 #[doc(hidden)]
 pub use fast::app_borrow::app_is_borrowed;
+pub use fast::backdrop::{BACKDROP_TEXTURE_INDEX, backdrop_blur_radius, backdrop_tint};
 pub use fast::composition::{
     ComposedScene, ComposedSceneLayer, CompositionSurfaceId, CompositionSurfaceKind,
     PlatformCompositionSurface, PlatformCompositionSurfaceContent, PlatformSurfaceAttachment,

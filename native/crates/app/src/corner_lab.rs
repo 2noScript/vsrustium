@@ -64,13 +64,12 @@ fn lab_box(index: usize, case: &Value) -> Div {
         }]);
     }
     // frostedGlass.css's `::before`, as Workbench::frosted_glass paints it.
-    if backdrop.is_some() {
+    if let Some(blur) = backdrop {
         let fill = color(&case["bg"]);
         let radii = gpui::Corners::all(px(radii[0] - borders[0]));
         element = element.child(
             gpui::canvas(|_, _, _| (), move |bounds, _, window, _| {
-                // shortcut: gpui-fast has no backdrop blur yet, the tint alone; the backdrop cases fail until it is ported.
-                window.paint_quad(gpui::fill(bounds, fill).corner_radii(radii));
+                window.paint_backdrop_blur(bounds, radii, px(blur), fill);
             })
             .absolute()
             .inset_0(),

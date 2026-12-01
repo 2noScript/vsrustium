@@ -5187,6 +5187,32 @@ impl Window {
         )
     }
 
+    /// Blur everything already painted beneath `bounds`, then paint `tint` over it; both take the rounded clip together.
+    /// Content painted afterwards stays sharp. Only Metal reads the backdrop: elsewhere, and inside a layer, whose
+    /// tiles do not hold what is under it, the tint is painted as a plain quad.
+    pub fn paint_backdrop_blur(
+        &mut self,
+        bounds: Bounds<Pixels>,
+        corner_radii: Corners<Pixels>,
+        blur_radius: Pixels,
+        tint: impl Into<Hsla>,
+    ) {
+        self.invalidator.debug_assert_paint();
+        if !cfg!(target_os = "macos") || !self.next_frame.scene.fast_top_level() {
+            self.paint_quad(fill(bounds, tint.into()).corner_radii(corner_radii));
+            return;
+        }
+        let scale_factor = self.scale_factor();
+        let sprite = crate::fast::backdrop::sprite(
+            bounds.scale(scale_factor),
+            self.content_mask().scale(scale_factor),
+            corner_radii.scale(scale_factor),
+            blur_radius.scale(scale_factor),
+            tint.into(),
+        );
+        self.next_frame.scene.insert_primitive(sprite);
+    }
+
     /// Paint one or more quads into the scene for the next frame at the current stacking context.
     /// Quads are colored rectangular regions with an optional background, border, and corner radius.
     /// see [`fill`], [`outline`], and [`quad`] to construct this type.
