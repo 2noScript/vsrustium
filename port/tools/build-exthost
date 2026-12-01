@@ -31,12 +31,13 @@ for (const [marker, value] of [['BUILD_INSERT_PRODUCT_CONFIGURATION', product], 
 writeFileSync(meta, source);
 
 // The bundle keeps its packages external; Node and Bun resolve them from out-exthost/node_modules.
-symlinkSync(join(vscodeSrc, 'node_modules'), 'out-exthost/node_modules');
+// A junction on Windows: a directory symlink there needs Developer Mode or an administrator; elsewhere the type is ignored.
+symlinkSync(join(vscodeSrc, 'node_modules'), 'out-exthost/node_modules', 'junction');
 // The host loads AMD modules (iconv-lite-umd, jschardet) from node_modules beside out-exthost (network.ts
 // `nodeModulesPath`), where package-app puts them in the app. A real folder there (a Studio mirror's install from
 // before the split, milestone 22) stays.
 if (!lstatSync('node_modules', { throwIfNoEntry: false })?.isDirectory()) {
 	rmSync('node_modules', { force: true });
-	symlinkSync(join(vscodeSrc, 'node_modules'), 'node_modules');
+	symlinkSync(join(vscodeSrc, 'node_modules'), 'node_modules', 'junction');
 }
 await $`bun build ${build}/src/bootstrap-exthost.ts --target=node --format=esm --packages=external --outdir out-exthost`;

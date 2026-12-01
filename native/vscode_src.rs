@@ -6,6 +6,11 @@ fn emit_vscode_src() -> std::path::PathBuf {
     let repo = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../..");
     let src = repo.join(std::env::var_os("VSCODE_SRC").unwrap_or_else(|| "upstream".into()));
     let src = src.canonicalize().unwrap_or_else(|error| panic!("VSCODE_SRC {}: {error} (README.md: clone VS Code into upstream/)", src.display()));
+    // Windows canonicalizes to `\\?\C:\...`, where the `/` of include_str!(concat!(env!("VSCODE_SRC"), "/src/...")) is no separator.
+    let src = match src.to_str().and_then(|path| path.strip_prefix(r"\\?\")) {
+        Some(path) => std::path::PathBuf::from(path),
+        None => src,
+    };
     println!("cargo::rustc-env=VSCODE_SRC={}", src.display());
     src
 }
