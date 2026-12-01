@@ -22,7 +22,7 @@ These areas have only their section in ARCHITECTURE.md and the `//!` headers of 
 | Area | Start reading at | Note |
 |---|---|---|
 | Terminal | `app/src/terminal.rs` | The backend moves to libghostty-vt on another branch. Write this file after that lands. |
-| Webviews | `app/src/webview.rs` | The three backends merge on another branch. Write this file after that lands. |
+| Webviews | `app/src/webview.rs` | |
 | Files, search and watchers | `files/src/lib.rs`, `search/src/text_search.rs` | |
 | Settings, storage, profiles, keybinding tables | `config/src/service.rs`, `storage/src/lib.rs` | |
 | Platform glue per OS | `app/src/power.rs` as a small example | Windows (M24) and Linux (M23) are in progress. |

@@ -155,7 +155,7 @@ All user data is under `~/.vsrustium` (`--user-data-dir` changes it), in upstrea
 ## Terminal, webviews, updates
 
 - Terminal. `app/src/terminal.rs::TerminalInstance` is one terminal: a pty and a screen. The screen model is the `alacritty_terminal` crate in the role of xterm.js. Shell integration, links and history are in `app/src/terminal`. The view is `app/src/workbench/terminal_view.rs`.
-- Webviews. `app/src/webview.rs` holds the host page protocol that all platforms share. The native view is `app/src/webview/macos.rs` (WKWebView), `app/src/webview/linux.rs` (WebKitGTK) or `app/src/webview/windows.rs` (WebView2). A webview is a native child view placed over the GPUI window. GPUI does not draw it.
+- Webviews. `app/src/webview.rs` holds the host page protocol and the resource serving that all platforms share (`app/src/webview.rs::Resources`). The native view, a `Native` per OS, is `app/src/webview/macos.rs` (WKWebView), `app/src/webview/linux.rs` (WebKitGTK) or `app/src/webview/windows.rs` (WebView2). A webview is a native child view placed over the GPUI window. GPUI does not draw it.
 - Updates. `app/src/update.rs` follows upstream's update service against the port's own feed (`port/notes.md`, "Update feed"). `port/tools/update-check` tests the whole path.
 
 ## The `port/` machinery
@@ -198,4 +198,4 @@ The tools in `port/tools` each start with a header that states their use. The ma
 
 ## In flight
 
-Work on other branches that this file does not describe yet: GPUI moves from the Wu fork (`native/vendor/wu`) to gpui-fast (ledger M26). The terminal backend moves from `alacritty_terminal` to libghostty-vt. The three webview backends merge into `app/src/webview.rs`. Views get drag and drop between containers. Other sessions fix the Windows (M24) and Linux (M23) test suites, and a CI workflow for every push is in review.
+Work on other branches that this file does not describe yet: GPUI moves from the Wu fork (`native/vendor/wu`) to gpui-fast (ledger M26). The terminal backend moves from `alacritty_terminal` to libghostty-vt. Views get drag and drop between containers. Other sessions fix the Windows (M24) and Linux (M23) test suites.
