@@ -9,14 +9,13 @@ use std::cell::{OnceCell, RefCell};
 use std::collections::HashSet;
 use std::net::{Ipv4Addr, SocketAddr, SocketAddrV4};
 use std::os::unix::fs::MetadataExt;
-use std::path::PathBuf;
 use std::pin::Pin;
 use std::rc::Rc;
 use std::sync::OnceLock;
 use std::time::Duration;
 
 use async_openssl::SslStream;
-use futures::channel::{mpsc::UnboundedSender, oneshot};
+use futures::channel::oneshot;
 use futures::io::{AsyncBufRead, AsyncBufReadExt, AsyncWriteExt, BufReader};
 use gpui::{App, Bounds, Pixels, Window};
 use gtk::glib::translate::{FromGlibPtrFull, ToGlibPtr};
@@ -26,7 +25,6 @@ use openssl::pkey::PKey;
 use openssl::ssl::{Ssl, SslContext, SslMethod};
 use openssl::x509::X509;
 use raw_window_handle::{HasWindowHandle, RawWindowHandle};
-use serde_json::{Value, json};
 pub use std::rc::Rc as Retained;
 use webkit2gtk::{
     NetworkProxyMode, NetworkProxySettings, SecurityManagerExt, SettingsExt, UserContentInjectedFrames, UserContentManager, UserContentManagerExt, UserScript, UserScriptInjectionTime, WebContext, WebContextExt, WebInspectorExt,
@@ -34,7 +32,7 @@ use webkit2gtk::{
 };
 use x11::xlib;
 
-use super::{BRIDGE_SCRIPT, FIND_SCRIPT, HOST_SITE, HTTP_LOOPBACK_ONLY_RULES, MESSAGE_HANDLER, RESOURCE_AUTHORITY, ResourceRead, WebviewEvent, host_message, host_page_url, is_contained, mime_type, resource_response, resource_uri};
+use super::{BRIDGE_SCRIPT, HOST_SITE, HTTP_LOOPBACK_ONLY_RULES, MESSAGE_HANDLER, RESOURCE_AUTHORITY, Resources, Response, Webview, is_subdomain};
 
 /// The native view of a webview, which `place` shows.
 pub type View = webkit2gtk::WebView;
@@ -64,30 +62,25 @@ pub fn pump_gtk(cx: &mut App) {
     .detach();
 }
 
-pub struct Webview {
+pub(super) struct Native {
     view: View,
     /// The GTK window the view sits in until a `ClipView` takes it.
     window: gtk::Window,
     content: UserContentManager,
     proxy: gio::SocketService,
-    roots: Rc<RefCell<Vec<files::Resource>>>,
     /// GPUI's X window, which gets the keyboard back.
     parent: xlib::Window,
-    /// Messages for the host page before it posted `webview-ready`, sent in order once it has.
-    pending: Option<Vec<String>>,
 }
 
-impl Webview {
-    /// A hidden webview over `window` loading the host page; `origin` is the webview's `this.origin`, the salt of its host name.
-    pub fn new(window: &Window, id: &str, origin: &str, extension_id: &str, pre_dir: PathBuf, roots: Vec<files::Resource>, events: UnboundedSender<WebviewEvent>) -> Self {
-        let roots = Rc::new(RefCell::new(roots));
+impl Native {
+    pub(super) fn new(window: &Window, resources: Rc<Resources>, url: String) -> Self {
         let context = WebContext::new_ephemeral();
         let (certificate, tls) = proxy_certificate();
         let proxy = gio::SocketService::new();
         let address = gio::InetSocketAddress::new(&gio::InetAddress::new_loopback(gio::SocketFamily::Ipv4), 0);
         let address = proxy.add_address(&address, gio::SocketType::Stream, gio::SocketProtocol::Tcp, None::<&glib::Object>).expect("a loopback port");
         let port = address.downcast::<gio::InetSocketAddress>().expect("an inet address").port();
-        let state = Rc::new(ProxyState { id: id.to_string(), pre_dir, roots: roots.clone(), events: events.clone(), context: context.clone(), certificate, tls, trusted_hosts: RefCell::default(), port });
+        let state = Rc::new(ProxyState { resources: resources.clone(), context: context.clone(), certificate, tls, trusted_hosts: RefCell::default(), port });
         proxy.connect_incoming(move |_, connection, _| {
             glib::MainContext::default().spawn_local(serve(connection.clone(), state.clone()));
             false
@@ -101,12 +94,9 @@ impl Webview {
 
         let content = UserContentManager::new();
         content.register_script_message_handler(MESSAGE_HANDLER);
-        let id_for_messages = id.to_string();
         content.connect_script_message_received(Some(MESSAGE_HANDLER), move |_, result| {
             let Some(text) = result.js_value().map(|value| value.to_string()) else { return };
-            if let Some(event) = host_message(&id_for_messages, &text) {
-                let _ = events.unbounded_send(event);
-            }
+            resources.receive(&text);
         });
         content.add_script(&UserScript::new(BRIDGE_SCRIPT, UserContentInjectedFrames::TopFrame, UserScriptInjectionTime::Start, &[], &[]));
 
@@ -120,36 +110,15 @@ impl Webview {
         let parent = gpui_x_window(window);
         let gtk_window = embedded_window(parent);
         gtk_window.add(&view);
-        load_with_http_rules(&view, &content, host_page_url(id, origin, extension_id));
-        Webview { view, window: gtk_window, content, proxy, roots, parent, pending: Some(Vec::new()) }
+        load_with_http_rules(&view, &content, url);
+        Native { view, window: gtk_window, content, proxy, parent }
     }
 
-    /// `webviewElement.ts` `_send`: posts `{ channel, args }` on the host page's port.
-    pub fn send(&mut self, channel: &str, data: Value) {
-        let script = format!("globalThis.__vscodeWebviewHost.post({}, {})", json!(channel), data);
-        match &mut self.pending {
-            Some(pending) => pending.push(script),
-            None => self.evaluate(&script),
-        }
-    }
-
-    /// The host page posted `webview-ready`: messages queued before go out now.
-    pub fn did_become_ready(&mut self) {
-        for script in self.pending.take().unwrap_or_default() {
-            self.evaluate(&script);
-        }
-    }
-
-    pub fn set_local_resource_roots(&self, roots: Vec<files::Resource>) {
-        *self.roots.borrow_mut() = roots;
-    }
-
-    /// The native view, for `place` from a paint callback.
-    pub fn view(&self) -> View {
+    pub(super) fn view(&self) -> View {
         self.view.clone()
     }
 
-    pub fn hide(&self) {
+    pub(super) fn hide(&self) {
         if !self.view.is_visible() {
             return;
         }
@@ -158,16 +127,8 @@ impl Webview {
         self.window.hide();
     }
 
-    /// `webviewElement.ts` `focus`: the view takes the keyboard and the host page focuses its content frame.
-    pub fn focus(&mut self) {
-        self.take_keyboard();
-        self.send("focus", Value::Null);
-    }
-
-    /// `webviewElement.ts` `cut`, `copy`, `paste`: WebKitGTK's editing commands in the page, as Ctrl+C runs them, for
-    /// the reason macos.rs gives.
-    pub fn clipboard_command(&mut self, command: &str) {
-        self.take_keyboard();
+    /// WebKitGTK's editing commands in the page, as Ctrl+C runs them, for the reason macos.rs gives.
+    pub(super) fn clipboard_command(&self, command: &str) {
         self.view.execute_editing_command(match command {
             "cut" => "Cut",
             "copy" => "Copy",
@@ -176,21 +137,21 @@ impl Webview {
     }
 
     /// Gives the view's X window the keyboard, as a click into it does.
-    pub fn take_keyboard(&self) {
+    pub(super) fn take_keyboard(&self) {
         if !self.has_keyboard() {
             focus_x_window(&self.view);
         }
     }
 
     /// Gives the keyboard back to GPUI's X window.
-    pub fn release_keyboard(&self) {
+    pub(super) fn release_keyboard(&self) {
         if self.has_keyboard() {
             set_input_focus(self.parent);
         }
     }
 
     /// Whether the X window holding the view has the keyboard.
-    pub fn has_keyboard(&self) -> bool {
+    pub(super) fn has_keyboard(&self) -> bool {
         let Some(holder) = x_window_of(&self.view) else { return false };
         let (mut focused, mut revert) = (0, 0);
         // SAFETY: GTK's open X display; the out pointers are locals.
@@ -198,24 +159,8 @@ impl Webview {
         focused == holder
     }
 
-    /// webviewFindWidget.ts `reveal`: the find widget over the host page's top right, its input focused. `styles` is
-    /// `theme_data`; `icons` the arrow-up, arrow-down and close codicons as SVG markup.
-    pub fn show_find(&self, styles: &Value, icons: [String; 3]) {
-        self.take_keyboard();
-        self.evaluate(&format!("({FIND_SCRIPT})({styles}, {}).show()", json!(icons)));
-    }
-
-    pub fn hide_find(&self) {
-        self.evaluate("globalThis.__vscodeFind?.hide()");
-    }
-
-    /// `WebviewFindWidget.find`: the next or previous match of the widget's text.
-    pub fn find(&self, previous: bool) {
-        self.evaluate(&format!("globalThis.__vscodeFind?.find({previous})"));
-    }
-
-    /// The Web Inspector of the view, as the Electron webview's dev tools.
-    pub fn open_inspector(&self) {
+    /// The Web Inspector of the view.
+    pub(super) fn open_inspector(&self) {
         if let Some(settings) = WebViewExt::settings(&self.view) {
             settings.set_enable_developer_extras(true);
         }
@@ -224,7 +169,7 @@ impl Webview {
         }
     }
 
-    fn evaluate(&self, script: &str) {
+    pub(super) fn evaluate(&self, script: &str) {
         self.view.evaluate_javascript(script, None, None, None::<&gio::Cancellable>, |_| {});
     }
 }
@@ -257,7 +202,7 @@ fn load_with_http_rules(view: &webkit2gtk::WebView, content: &UserContentManager
     }
 }
 
-impl Drop for Webview {
+impl Drop for Native {
     fn drop(&mut self) {
         self.content.unregister_script_message_handler(MESSAGE_HANDLER);
         self.release_keyboard();
@@ -304,9 +249,10 @@ impl ClipView {
         let clip = embedded_window(gpui_x_window(window));
         let fixed = gtk::Fixed::new();
         clip.add(&fixed);
-        webview.window.remove(&webview.view);
-        fixed.put(&webview.view, 0, 0);
-        webview.view.show();
+        let native = &webview.native;
+        native.window.remove(&native.view);
+        fixed.put(&native.view, 0, 0);
+        native.view.show();
         fixed.show();
         Rc::new(ClipView { window: clip, fixed, shape: RefCell::default() })
     }
@@ -432,12 +378,7 @@ fn proxy_certificate() -> (gio::TlsCertificate, SslContext) {
 }
 
 struct ProxyState {
-    id: String,
-    /// src/vs/workbench/contrib/webview/browser/pre, the host page's files.
-    pre_dir: PathBuf,
-    roots: Rc<RefCell<Vec<files::Resource>>>,
-    /// Where resources of extension file system providers are asked for.
-    events: UnboundedSender<WebviewEvent>,
+    resources: Rc<Resources>,
     context: WebContext,
     certificate: gio::TlsCertificate,
     tls: SslContext,
@@ -461,8 +402,7 @@ async fn serve(connection: gio::SocketConnection, state: Rc<ProxyState>) {
     let Some(target) = head.line.strip_prefix("CONNECT ").and_then(|rest| rest.split(' ').next()).map(str::to_string) else { return };
     let host = target.rsplit_once(':').map_or(target.as_str(), |(host, _)| host).to_ascii_lowercase();
     let output = connection.output_stream();
-    let is_subdomain = |site: &str| host.strip_suffix(site).is_some_and(|rest| rest.ends_with('.'));
-    if !is_subdomain(HOST_SITE) && !is_subdomain(RESOURCE_AUTHORITY) {
+    if !is_subdomain(&host, HOST_SITE) && !is_subdomain(&host, RESOURCE_AUTHORITY) {
         let Ok(upstream) = gio::SocketClient::new().connect_to_host_future(&target, 443).await else {
             let _ = output.write_all_future(b"HTTP/1.1 502 Bad Gateway\r\n\r\n", glib::Priority::DEFAULT).await;
             return;
@@ -532,39 +472,17 @@ async fn read_line(reader: &mut (impl AsyncBufRead + Unpin)) -> Option<String> {
     }
 }
 
-/// What the service worker answers upstream: the host page's files, and resources as webviewElement.ts `loadResource`
-/// with resourceLoading.ts `loadLocalResource` read them, a `file` one here, another scheme's through the workbench's
-/// file service, where extension file system providers answer.
-async fn answer(state: &ProxyState, host: &str, head: &Head) -> (u16, Vec<(&'static str, String)>, Vec<u8>) {
+/// `Resources::serve` for a GET on a host the proxy terminates.
+async fn answer(state: &ProxyState, host: &str, head: &Head) -> Response {
     let mut parts = head.line.split(' ');
     let (Some("GET"), Some(target)) = (parts.next(), parts.next()) else { return (405, Vec::new(), Vec::new()) };
     let (path, query) = target.split_once('?').unwrap_or((target, ""));
-    let path = crate::uri::percent_decode(path);
-    if host.ends_with(HOST_SITE) {
-        let name = path.trim_start_matches('/');
-        let file = state.pre_dir.join(name);
-        return match (name.contains(".."), std::fs::read(&file)) {
-            (false, Ok(bytes)) => (200, vec![("Content-Type", mime_type(&file).to_string())], bytes),
-            _ => (404, Vec::new(), Vec::new()),
-        };
-    }
-    let Some(resource) = resource_uri(host, &path, &crate::uri::percent_decode(query)) else { return (404, Vec::new(), Vec::new()) };
-    if !is_contained(&resource, &state.roots.borrow()) {
-        return (401, Vec::new(), Vec::new());
-    }
-    let range = head.range.as_deref();
-    if resource.scheme == "file" {
-        let bytes = std::fs::read(&resource.path).ok();
-        return resource_response(&resource.path, bytes, range);
-    }
-    let path = resource.path.clone();
     let (sender, receiver) = oneshot::channel();
-    let respond = Box::new(move |bytes: Option<Vec<u8>>| {
-        let _ = sender.send(bytes);
+    state.resources.serve(host, &crate::uri::percent_decode(path), &crate::uri::percent_decode(query), head.range.clone(), move |response| {
+        let _ = sender.send(response);
     });
-    let read = ResourceRead { resource, respond };
-    let _ = state.events.unbounded_send(WebviewEvent { id: state.id.clone(), channel: "load-resource".into(), data: Value::Null, read: Some(read) });
-    resource_response(&path, receiver.await.ok().flatten(), range)
+    // The workbench dropped the read without an answer.
+    receiver.await.unwrap_or((404, Vec::new(), Vec::new()))
 }
 
 fn reason(status: u16) -> &'static str {

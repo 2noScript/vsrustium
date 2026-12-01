@@ -1,9 +1,13 @@
 //! platform/webview: the host page (src/vs/workbench/contrib/webview/browser/pre/index.html) and what the workbench
 //! answers it, shared by the native views: a WKWebView on macOS (`macos.rs`), a WebKitGTK view on Linux (`linux.rs`), a
-//! WebView2 on Windows (`windows.rs`).
+//! WebView2 on Windows (`windows.rs`). Each `Native` creates, places and focuses its view and hands requests and
+//! messages to `Resources`; everything else is here.
 
-use std::path::{Path, PathBuf};
+use std::cell::RefCell;
+use std::path::{Component, Path, PathBuf};
+use std::rc::Rc;
 
+use futures::channel::mpsc::UnboundedSender;
 use serde_json::{Value, json};
 use sha2::{Digest, Sha256};
 
@@ -14,13 +18,19 @@ mod linux;
 #[cfg(target_os = "macos")]
 mod macos;
 #[cfg(target_os = "linux")]
-pub use linux::{ClipView, Retained, Webview, gpui_x_window, pump_gtk, place, supported};
+use linux::Native;
+#[cfg(target_os = "linux")]
+pub use linux::{ClipView, Retained, View, gpui_x_window, pump_gtk, place, supported};
 #[cfg(target_os = "macos")]
-pub use macos::{ClipView, Retained, Webview, place, supported};
+use macos::Native;
+#[cfg(target_os = "macos")]
+pub use macos::{ClipView, Retained, View, place, supported};
 #[cfg(target_os = "windows")]
 mod windows;
 #[cfg(target_os = "windows")]
-pub use windows::{ClipView, Retained, Webview, place, supported};
+use windows::Native;
+#[cfg(target_os = "windows")]
+pub use windows::{ClipView, Retained, View, place, supported};
 
 /// common/webview.ts `webviewRootResourceAuthority`.
 const RESOURCE_AUTHORITY: &str = "vscode-resource.vscode-cdn.net";
@@ -63,6 +73,166 @@ impl std::fmt::Debug for ResourceRead {
     fn fmt(&self, formatter: &mut std::fmt::Formatter) -> std::fmt::Result {
         formatter.debug_struct("ResourceRead").field("resource", &self.resource).finish_non_exhaustive()
     }
+}
+
+pub struct Webview {
+    native: Native,
+    resources: Rc<Resources>,
+    /// Messages for the host page before it posted `webview-ready`, sent in order once it has.
+    pending: Option<Vec<String>>,
+}
+
+impl Webview {
+    /// A hidden webview over `window` loading the host page; `origin` is the webview's `this.origin`, the salt of its host name.
+    pub fn new(window: &gpui::Window, id: &str, origin: &str, extension_id: &str, pre_dir: PathBuf, roots: Vec<files::Resource>, events: UnboundedSender<WebviewEvent>) -> Self {
+        let resources = Rc::new(Resources { id: id.to_string(), pre_dir, roots: RefCell::new(roots), events });
+        let native = Native::new(window, resources.clone(), host_page_url(id, origin, extension_id));
+        Webview { native, resources, pending: Some(Vec::new()) }
+    }
+
+    /// `webviewElement.ts` `_send`: posts `{ channel, args }` on the host page's port.
+    pub fn send(&mut self, channel: &str, data: Value) {
+        let script = format!("globalThis.__vscodeWebviewHost.post({}, {})", json!(channel), data);
+        match &mut self.pending {
+            Some(pending) => pending.push(script),
+            None => self.native.evaluate(&script),
+        }
+    }
+
+    /// The host page posted `webview-ready`: messages queued before go out now.
+    pub fn did_become_ready(&mut self) {
+        for script in self.pending.take().unwrap_or_default() {
+            self.native.evaluate(&script);
+        }
+    }
+
+    pub fn set_local_resource_roots(&self, roots: Vec<files::Resource>) {
+        *self.resources.roots.borrow_mut() = roots;
+    }
+
+    /// The native view, for `place` from a paint callback.
+    pub fn view(&self) -> View {
+        self.native.view()
+    }
+
+    pub fn hide(&self) {
+        self.native.hide();
+    }
+
+    /// `webviewElement.ts` `focus`: the view takes the keyboard and the host page focuses its content frame.
+    pub fn focus(&mut self) {
+        self.native.take_keyboard();
+        self.send("focus", Value::Null);
+    }
+
+    /// `webviewElement.ts` `cut`, `copy`, `paste`. WebView2's Chromium runs the host page's `execCommand` as Electron's
+    /// does; WebKit's needs clipboard access that every page in the webview would get, so it runs its own command.
+    pub fn clipboard_command(&mut self, command: &str) {
+        self.native.take_keyboard();
+        #[cfg(target_os = "windows")]
+        self.send("execCommand", json!(command));
+        #[cfg(not(target_os = "windows"))]
+        self.native.clipboard_command(command);
+    }
+
+    /// Gives the view the keyboard, as a click into it does.
+    pub fn take_keyboard(&self) {
+        self.native.take_keyboard();
+    }
+
+    /// Gives the keyboard back to GPUI's window.
+    pub fn release_keyboard(&self) {
+        self.native.release_keyboard();
+    }
+
+    pub fn has_keyboard(&self) -> bool {
+        self.native.has_keyboard()
+    }
+
+    /// webviewFindWidget.ts `reveal`: the find widget over the host page's top right, its input focused. `styles` is
+    /// `theme_data`; `icons` the arrow-up, arrow-down and close codicons as SVG markup.
+    pub fn show_find(&self, styles: &Value, icons: [String; 3]) {
+        self.native.take_keyboard();
+        self.native.evaluate(&format!("({FIND_SCRIPT})({styles}, {}).show()", json!(icons)));
+    }
+
+    pub fn hide_find(&self) {
+        self.native.evaluate("globalThis.__vscodeFind?.hide()");
+    }
+
+    /// `WebviewFindWidget.find`: the next or previous match of the widget's text.
+    pub fn find(&self, previous: bool) {
+        self.native.evaluate(&format!("globalThis.__vscodeFind?.find({previous})"));
+    }
+
+    /// The engine's own developer tools, as the Electron webview's.
+    pub fn open_inspector(&self) {
+        self.native.open_inspector();
+    }
+}
+
+type Response = (u16, Vec<(&'static str, String)>, Vec<u8>);
+
+/// What one webview's request and message handlers answer with.
+struct Resources {
+    id: String,
+    /// src/vs/workbench/contrib/webview/browser/pre, the host page's files.
+    pre_dir: PathBuf,
+    roots: RefCell<Vec<files::Resource>>,
+    /// Where host page messages go, and resources of extension file system providers are asked for.
+    events: UnboundedSender<WebviewEvent>,
+}
+
+impl Resources {
+    /// A `{ channel, data }` text the bridge script posted to the native message handler.
+    fn receive(&self, text: &str) {
+        if let Some(event) = host_message(&self.id, text) {
+            let _ = self.events.unbounded_send(event);
+        }
+    }
+
+    /// What the service worker answers upstream for an `https` request: the host page's files, and resources as
+    /// webviewElement.ts `loadResource` with resourceLoading.ts `loadLocalResource` read them, a `file` one here,
+    /// another scheme's through the workbench's file service, where extension file system providers answer. `respond`
+    /// gets the answer now or once the file service read it; `false` for another host, which goes to the network.
+    fn serve(&self, host: &str, path: &str, query: &str, range: Option<String>, respond: impl FnOnce(Response) + 'static) -> bool {
+        if is_subdomain(host, HOST_SITE) {
+            let name = path.trim_start_matches('/');
+            // `join` puts a drive (`C:/`) or UNC path in place of pre_dir: only plain names stay inside it.
+            let inside = Path::new(name).components().all(|component| matches!(component, Component::Normal(_)));
+            let file = self.pre_dir.join(name);
+            respond(match inside.then(|| std::fs::read(&file)) {
+                Some(Ok(bytes)) => (200, vec![("Content-Type", mime_type(&file).to_string())], bytes),
+                _ => (404, Vec::new(), Vec::new()),
+            });
+            return true;
+        }
+        if !is_subdomain(host, RESOURCE_AUTHORITY) {
+            return false;
+        }
+        let Some(resource) = resource_uri(host, path, query) else {
+            respond((404, Vec::new(), Vec::new()));
+            return true;
+        };
+        if !is_contained(&resource, &self.roots.borrow()) {
+            respond((401, Vec::new(), Vec::new()));
+            return true;
+        }
+        if resource.scheme == "file" {
+            let bytes = std::fs::read(crate::uri::fs_path(&resource.scheme, &resource.authority, &resource.path)).ok();
+            respond(resource_response(&resource.path, bytes, range.as_deref()));
+            return true;
+        }
+        let path = resource.path.clone();
+        let respond = Box::new(move |bytes: Option<Vec<u8>>| respond(resource_response(&path, bytes, range.as_deref())));
+        let read = ResourceRead { resource, respond };
+        let _ = self.events.unbounded_send(WebviewEvent { id: self.id.clone(), channel: "load-resource".into(), data: Value::Null, read: Some(read) });
+        true
+    }
+}
+
+fn is_subdomain(host: &str, site: &str) -> bool {
+    host.strip_suffix(site).is_some_and(|rest| rest.ends_with('.'))
 }
 
 /// base/browser/iframe.ts `parentOriginHash`: SHA-256 of `{"parentOrigin":…,"salt":…}` in base 32, 52 digits.
@@ -642,6 +812,44 @@ mod tests {
         assert!(!is_contained_on(&resource("file", "", "/c:/nonexistent-root/mediaX/a.png"), &roots, true));
         assert!(!is_contained_on(&resource("file", "", "/c:/nonexistent-root/media/..\\secret"), &roots, true));
         assert!(!is_contained_on(&resource("file", "", "//host/share/a.png"), &roots, true));
+    }
+
+    #[test]
+    fn serves_only_files_inside_pre_dir_and_the_roots() {
+        let dir = std::env::temp_dir().join(format!("vsrustium-webview-serve-{}", std::process::id()));
+        let (pre_dir, root, outside) = (dir.join("pre"), dir.join("root"), dir.join("outside"));
+        for folder in [&pre_dir, &root, &outside] {
+            std::fs::create_dir_all(folder).unwrap();
+        }
+        std::fs::write(pre_dir.join("index.html"), "host").unwrap();
+        std::fs::write(pre_dir.join("a..b.js"), "dots").unwrap();
+        std::fs::write(root.join("a.png"), "inside").unwrap();
+        std::fs::write(outside.join("secret"), "secret").unwrap();
+        #[cfg(unix)]
+        std::os::unix::fs::symlink(outside.join("secret"), root.join("link")).unwrap();
+        let (events, _receiver) = futures::channel::mpsc::unbounded();
+        let resources = Resources { id: "1".into(), pre_dir, roots: RefCell::new(file_roots(std::slice::from_ref(&root))), events };
+        let status = |host: &str, path: &str| {
+            let answer = Rc::new(RefCell::new(None));
+            let sink = answer.clone();
+            let served = resources.serve(host, path, "", None, move |(status, _, body): Response| *sink.borrow_mut() = Some((status, String::from_utf8(body).unwrap())));
+            served.then(|| answer.take().expect("a synchronous answer"))
+        };
+        let host = format!("x.{HOST_SITE}");
+        assert_eq!(status(&host, "/index.html"), Some((200, "host".into())));
+        assert_eq!(status(&host, "/a..b.js"), Some((200, "dots".into())), "a name with dots is no parent component");
+        // NSURL, the proxy and `https_url_parts` percent-decode first, so `%2e%2e%2f` arrives as `../`.
+        assert_eq!(status(&host, "/../outside/secret").map(|(status, _)| status), Some(404));
+        assert_eq!(status(&host, &format!("/{}", outside.join("secret").display())).map(|(status, _)| status), Some(404));
+        let resource_host = format!("file+.{RESOURCE_AUTHORITY}");
+        let root_path = root.to_string_lossy().replace('\\', "/");
+        assert_eq!(status(&resource_host, &format!("/{}/a.png", root_path.trim_start_matches('/'))), Some((200, "inside".into())));
+        assert_eq!(status(&resource_host, &format!("/{}/../outside/secret", root_path.trim_start_matches('/'))).map(|(status, _)| status), Some(401));
+        assert_eq!(status(&resource_host, &format!("/{}", outside.join("secret").to_string_lossy().replace('\\', "/").trim_start_matches('/'))).map(|(status, _)| status), Some(401));
+        #[cfg(unix)]
+        assert_eq!(status(&resource_host, &format!("/{}/link", root_path.trim_start_matches('/'))).map(|(status, _)| status), Some(401), "a link out of the root resolves outside it");
+        assert_eq!(status("example.com", "/a"), None, "another host goes to the network");
+        std::fs::remove_dir_all(&dir).unwrap();
     }
 
     #[test]

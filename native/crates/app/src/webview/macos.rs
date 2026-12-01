@@ -6,12 +6,10 @@
 
 use std::cell::RefCell;
 use std::collections::HashMap;
-use std::path::PathBuf;
 use std::rc::Rc;
 use std::sync::OnceLock;
 
 use block2::RcBlock;
-use futures::channel::mpsc::UnboundedSender;
 use gpui::{Bounds, Pixels, Window};
 pub use objc2::rc::Retained;
 use objc2::runtime::{AnyClass, Bool, Imp, NSObject, NSObjectProtocol, ProtocolObject, Sel};
@@ -20,15 +18,14 @@ use objc2_app_kit::{NSView, NSWindow};
 use objc2_foundation::{NSData, NSDictionary, NSError, NSHTTPURLResponse, NSObjectNSKeyValueCoding, NSOperationQueue, NSPoint, NSRect, NSSize, NSString, NSURLResponse, NSURLSession, NSURLSessionConfiguration};
 use objc2_web_kit::{WKContentRuleList, WKContentRuleListStore, WKScriptMessage, WKScriptMessageHandler, WKURLSchemeHandler, WKURLSchemeTask, WKUserContentController, WKUserScript, WKUserScriptInjectionTime, WKWebView, WKWebViewConfiguration};
 use raw_window_handle::{HasWindowHandle, RawWindowHandle};
-use serde_json::{Value, json};
 
-use super::{BRIDGE_SCRIPT, FIND_SCRIPT, HOST_SITE, HTTP_LOOPBACK_ONLY_RULES, MESSAGE_HANDLER, RESOURCE_AUTHORITY, ResourceRead, WebviewEvent, host_message, host_page_url, is_contained, mime_type, resource_response, resource_uri};
+use super::{BRIDGE_SCRIPT, HTTP_LOOPBACK_ONLY_RULES, MESSAGE_HANDLER, Resources, Response, Webview};
 
-pub struct Webview {
-    view: Retained<WKWebView>,
-    roots: Rc<RefCell<Vec<files::Resource>>>,
-    /// Messages for the host page before it posted `webview-ready`, sent in order once it has.
-    pending: Option<Vec<String>>,
+/// The native view of a webview, which `place` shows.
+pub type View = Retained<WKWebView>;
+
+pub(super) struct Native {
+    view: View,
 }
 
 /// WebKit needs AppKit's main thread, which unit tests do not run on.
@@ -36,15 +33,13 @@ pub fn supported() -> bool {
     MainThreadMarker::new().is_some()
 }
 
-impl Webview {
-    /// A hidden webview over `window` loading the host page; `origin` is the webview's `this.origin`, the salt of its host name.
-    pub fn new(window: &Window, id: &str, origin: &str, extension_id: &str, pre_dir: PathBuf, roots: Vec<files::Resource>, events: UnboundedSender<WebviewEvent>) -> Self {
+impl Native {
+    pub(super) fn new(window: &Window, resources: Rc<Resources>, url: String) -> Self {
         let mtm = MainThreadMarker::new().expect("webviews live on the main thread");
         allow_https_scheme_handler();
-        let roots = Rc::new(RefCell::new(roots));
         // SAFETY: `mtm` proves the main thread, where WebKit objects are made.
         let configuration = unsafe { WKWebViewConfiguration::new(mtm) };
-        let handler = SchemeHandler::new(mtm, SchemeState { id: id.to_string(), pre_dir, roots: roots.clone(), events: events.clone(), tasks: RefCell::default(), session: OnceLock::new() });
+        let handler = SchemeHandler::new(mtm, SchemeState { resources: resources.clone(), tasks: RefCell::default(), session: OnceLock::new() });
         // SAFETY: allow_https_scheme_handler ran, so WebKit takes a handler for https instead of raising; the configuration retains `handler`.
         unsafe { configuration.setURLSchemeHandler_forURLScheme(Some(ProtocolObject::from_ref(&*handler)), &NSString::from_str("https")) };
         // SAFETY: WKProcessPoolPrivate.h, macOS 10.13+. HTTP_LOOPBACK_ONLY_RULES keep http to loopback.
@@ -54,7 +49,7 @@ impl Webview {
         }
         // SAFETY: a getter on the configuration made above, on the main thread.
         let content = unsafe { configuration.userContentController() };
-        let bridge = MessageHandler::new(mtm, MessageState { id: id.to_string(), events });
+        let bridge = MessageHandler::new(mtm, resources);
         // SAFETY: main thread; the controller retains `bridge` and the script, and MESSAGE_HANDLER is added once per configuration.
         unsafe {
             content.addScriptMessageHandler_name(ProtocolObject::from_ref(&*bridge), &NSString::from_str(MESSAGE_HANDLER));
@@ -74,7 +69,7 @@ impl Webview {
         view.setHidden(true);
         gpui_view(window).addSubview(&view);
 
-        let url = objc2_foundation::NSURL::URLWithString(&NSString::from_str(&host_page_url(id, origin, extension_id))).expect("host page URL");
+        let url = objc2_foundation::NSURL::URLWithString(&NSString::from_str(&url)).expect("host page URL");
         let request = objc2_foundation::NSURLRequest::requestWithURL(&url);
         let loading = view.clone();
         let loaded = RcBlock::new(move |rules: *mut WKContentRuleList, error: *mut NSError| {
@@ -91,35 +86,14 @@ impl Webview {
         // SAFETY: the store copies the block; the strings are alive for the call.
         unsafe { store.compileContentRuleListForIdentifier_encodedContentRuleList_completionHandler(Some(&NSString::from_str("http-loopback-only")), Some(&NSString::from_str(HTTP_LOOPBACK_ONLY_RULES)), Some(&loaded)) };
         // The scheme and message handlers are retained by the configuration the view copied.
-        Webview { view, roots, pending: Some(Vec::new()) }
+        Native { view }
     }
 
-    /// `webviewElement.ts` `_send`: posts `{ channel, args }` on the host page's port.
-    pub fn send(&mut self, channel: &str, data: Value) {
-        let script = format!("globalThis.__vscodeWebviewHost.post({}, {})", json!(channel), data);
-        match &mut self.pending {
-            Some(pending) => pending.push(script),
-            None => self.evaluate(&script),
-        }
-    }
-
-    /// The host page posted `webview-ready`: messages queued before go out now.
-    pub fn did_become_ready(&mut self) {
-        for script in self.pending.take().unwrap_or_default() {
-            self.evaluate(&script);
-        }
-    }
-
-    pub fn set_local_resource_roots(&self, roots: Vec<files::Resource>) {
-        *self.roots.borrow_mut() = roots;
-    }
-
-    /// The native view, for `place` from a paint callback.
-    pub fn view(&self) -> Retained<WKWebView> {
+    pub(super) fn view(&self) -> View {
         self.view.clone()
     }
 
-    pub fn hide(&self) {
+    pub(super) fn hide(&self) {
         if self.view.isHidden() {
             return;
         }
@@ -127,17 +101,8 @@ impl Webview {
         self.view.setHidden(true);
     }
 
-    /// `webviewElement.ts` `focus`: the view takes the keyboard and the host page focuses its content frame.
-    pub fn focus(&mut self) {
-        self.take_keyboard();
-        self.send("focus", Value::Null);
-    }
-
-    /// `webviewElement.ts` `cut`, `copy`, `paste`: WebKit's own editing commands in the page, as Cmd+C runs them.
-    /// The host page's `execCommand` needs `javaScriptCanAccessClipboard` and `DOMPasteAllowed` in WebKit, which would
-    /// let every page in the webview, a Simple Browser site too, read the clipboard.
-    pub fn clipboard_command(&mut self, command: &str) {
-        self.take_keyboard();
+    /// WebKit's own editing commands in the page, as Cmd+C runs them.
+    pub(super) fn clipboard_command(&self, command: &str) {
         let nil = std::ptr::null::<objc2::runtime::AnyObject>();
         // SAFETY: WKWebView answers the NSResponder editing actions, whose sender may be nil.
         unsafe {
@@ -150,14 +115,14 @@ impl Webview {
     }
 
     /// Makes the view the first responder, as a click into it does.
-    pub fn take_keyboard(&self) {
+    pub(super) fn take_keyboard(&self) {
         if let Some(window) = self.view.window().filter(|window| !self.is_first_responder(window)) {
             window.makeFirstResponder(Some(&self.view));
         }
     }
 
     /// Gives the keyboard back to GPUI's view, the view's superview.
-    pub fn release_keyboard(&self) {
+    pub(super) fn release_keyboard(&self) {
         // SAFETY: the view is alive; its superview is GPUI's view or none.
         let (Some(window), Some(mut parent)) = (self.view.window(), unsafe { self.view.superview() }) else { return };
         if let Some(clip) = parent.downcast_ref::<ClipView>() {
@@ -171,7 +136,7 @@ impl Webview {
     }
 
     /// Whether the view or one of its subviews is the window's first responder.
-    pub fn has_keyboard(&self) -> bool {
+    pub(super) fn has_keyboard(&self) -> bool {
         self.view.window().is_some_and(|window| self.is_first_responder(&window))
     }
 
@@ -182,24 +147,8 @@ impl Webview {
         view.isDescendantOf(&self.view)
     }
 
-    /// webviewFindWidget.ts `reveal`: the find widget over the host page's top right, its input focused. `styles` is
-    /// `theme_data`; `icons` the arrow-up, arrow-down and close codicons as SVG markup.
-    pub fn show_find(&self, styles: &Value, icons: [String; 3]) {
-        self.take_keyboard();
-        self.evaluate(&format!("({FIND_SCRIPT})({styles}, {}).show()", json!(icons)));
-    }
-
-    pub fn hide_find(&self) {
-        self.evaluate("globalThis.__vscodeFind?.hide()");
-    }
-
-    /// `WebviewFindWidget.find`: the next or previous match of the widget's text.
-    pub fn find(&self, previous: bool) {
-        self.evaluate(&format!("globalThis.__vscodeFind?.find({previous})"));
-    }
-
-    /// The Web Inspector of the view, as the Electron webview's dev tools; WebKit has no public call to open it.
-    pub fn open_inspector(&self) {
+    /// The Web Inspector of the view; WebKit has no public call to open it.
+    pub(super) fn open_inspector(&self) {
         // SAFETY: `_setDeveloperExtrasEnabled:`, `_inspector` and its `show` exist since macOS 10.14. Without developer
         // extras `show` neither connects nor opens a window, `isInspectable` alone serves remote inspection only.
         unsafe {
@@ -212,13 +161,13 @@ impl Webview {
         }
     }
 
-    fn evaluate(&self, script: &str) {
+    pub(super) fn evaluate(&self, script: &str) {
         // SAFETY: main thread (the view is MainThreadOnly); no completion handler to keep alive.
         unsafe { self.view.evaluateJavaScript_completionHandler(&NSString::from_str(script), None) };
     }
 }
 
-impl Drop for Webview {
+impl Drop for Native {
     fn drop(&mut self) {
         // SAFETY: the view is alive in its own drop, on the main thread.
         let content = unsafe { self.view.configuration().userContentController() };
@@ -298,9 +247,9 @@ impl ClipView {
         let this: Retained<Self> = unsafe { msg_send![super(this), initWithFrame: NSRect::ZERO] };
         this.setClipsToBounds(true);
         this.setHidden(true);
-        webview.view.removeFromSuperview();
-        this.addSubview(&webview.view);
-        webview.view.setHidden(false);
+        webview.native.view.removeFromSuperview();
+        this.addSubview(&webview.native.view);
+        webview.native.view.setHidden(false);
         gpui_view(window).addSubview(&this);
         this
     }
@@ -384,16 +333,11 @@ fn gpui_view(window: &Window) -> Retained<NSView> {
     view.retain()
 }
 
-struct MessageState {
-    id: String,
-    events: UnboundedSender<WebviewEvent>,
-}
-
 define_class!(
     #[unsafe(super(NSObject))]
     #[thread_kind = MainThreadOnly]
     #[name = "CodeGpuiWebviewMessageHandler"]
-    #[ivars = MessageState]
+    #[ivars = Rc<Resources>]
     struct MessageHandler;
 
     // SAFETY: the superclass is NSObject, which implements NSObjectProtocol.
@@ -406,29 +350,21 @@ define_class!(
             // SAFETY: WebKit passes a valid message; `body` returns a retained object.
             let body = unsafe { message.body() };
             let Ok(text) = body.downcast::<NSString>() else { return };
-            let state = self.ivars();
-            if let Some(event) = host_message(&state.id, &text.to_string()) {
-                let _ = state.events.unbounded_send(event);
-            }
+            self.ivars().receive(&text.to_string());
         }
     }
 );
 
 impl MessageHandler {
-    fn new(mtm: MainThreadMarker, state: MessageState) -> Retained<Self> {
-        let this = Self::alloc(mtm).set_ivars(state);
+    fn new(mtm: MainThreadMarker, resources: Rc<Resources>) -> Retained<Self> {
+        let this = Self::alloc(mtm).set_ivars(resources);
         // SAFETY: `init` of NSObject on the object allocated above, whose ivars are set.
         unsafe { msg_send![super(this), init] }
     }
 }
 
 struct SchemeState {
-    id: String,
-    /// src/vs/workbench/contrib/webview/browser/pre, the host page's files.
-    pre_dir: PathBuf,
-    roots: Rc<RefCell<Vec<files::Resource>>>,
-    /// Where resources of extension file system providers are asked for.
-    events: UnboundedSender<WebviewEvent>,
+    resources: Rc<Resources>,
     /// Loads in flight; a task WebKit stopped is dropped here and must get no more callbacks.
     tasks: RefCell<HashMap<usize, Retained<ProtocolObject<dyn WKURLSchemeTask>>>>,
     session: OnceLock<Retained<NSURLSession>>,
@@ -468,58 +404,31 @@ impl SchemeHandler {
     fn start(&self, task: &ProtocolObject<dyn WKURLSchemeTask>) {
         // SAFETY: WebKit passes a valid task, on the main thread.
         let request = unsafe { task.request() };
-        let Some(url) = request.URL() else { return respond(task, 404, &[], Vec::new()) };
+        let Some(url) = request.URL() else { return respond(task, (404, Vec::new(), Vec::new())) };
         let host = url.host().map(|host| host.to_string().to_ascii_lowercase()).unwrap_or_default();
         let path = url.path().map(|path| path.to_string()).unwrap_or_default();
+        let query = url.query().map(|query| crate::uri::percent_decode(&query.to_string())).unwrap_or_default();
+        let range = request.valueForHTTPHeaderField(&NSString::from_str("Range")).map(|range| range.to_string());
         let state = self.ivars();
-        if host.ends_with(HOST_SITE) {
-            let name = path.trim_start_matches('/');
-            let file = state.pre_dir.join(name);
-            return match (name.contains(".."), std::fs::read(&file)) {
-                (false, Ok(bytes)) => respond(task, 200, &[("Content-Type", mime_type(&file))], bytes),
-                _ => respond(task, 404, &[], Vec::new()),
-            };
-        }
-        if host.ends_with(RESOURCE_AUTHORITY) {
-            let range = request.valueForHTTPHeaderField(&NSString::from_str("Range")).map(|range| range.to_string());
-            let query = url.query().map(|query| crate::uri::percent_decode(&query.to_string())).unwrap_or_default();
-            return self.load_resource(task, &host, &path, &query, range);
-        }
-        self.fetch(task);
-    }
-
-    /// webviewElement.ts `loadResource` with resourceLoading.ts `loadLocalResource`: a `file` resource is read here,
-    /// another scheme's through the workbench's file service, where extension file system providers answer.
-    fn load_resource(&self, task: &ProtocolObject<dyn WKURLSchemeTask>, host: &str, path: &str, query: &str, range: Option<String>) {
-        let state = self.ivars();
-        let Some(resource) = resource_uri(host, path, query) else { return respond(task, 404, &[], Vec::new()) };
-        if !is_contained(&resource, &state.roots.borrow()) {
-            return respond(task, 401, &[], Vec::new());
-        }
-        if resource.scheme == "file" {
-            return respond_with_resource(task, &resource.path, std::fs::read(&resource.path).ok(), range.as_deref());
-        }
         let key = task as *const _ as usize;
         state.tasks.borrow_mut().insert(key, task.retain());
         let this = self.retain();
-        let path = resource.path.clone();
-        let respond = Box::new(move |bytes: Option<Vec<u8>>| {
+        let answer = move |response: Response| {
             let Some(task) = this.ivars().tasks.borrow_mut().remove(&key) else { return };
-            respond_with_resource(&task, &path, bytes, range.as_deref());
-        });
-        let read = ResourceRead { resource, respond };
-        let _ = state.events.unbounded_send(WebviewEvent { id: state.id.clone(), channel: "load-resource".into(), data: Value::Null, read: Some(read) });
+            respond(&task, response);
+        };
+        if !state.resources.serve(&host, &path, &query, range, answer) {
+            self.fetch(task, key);
+        }
     }
 
     /// Requests to the network, which the service worker leaves to the browser upstream.
-    fn fetch(&self, task: &ProtocolObject<dyn WKURLSchemeTask>) {
+    fn fetch(&self, task: &ProtocolObject<dyn WKURLSchemeTask>, key: usize) {
         let state = self.ivars();
         // SAFETY: main thread; the session retains the configuration and the main queue.
         let session = state.session.get_or_init(|| unsafe {
             NSURLSession::sessionWithConfiguration_delegate_delegateQueue(&NSURLSessionConfiguration::defaultSessionConfiguration(), None, Some(&NSOperationQueue::mainQueue()))
         });
-        let key = task as *const _ as usize;
-        state.tasks.borrow_mut().insert(key, task.retain());
         let this = self.retain();
         let completion = RcBlock::new(move |data: *mut NSData, response: *mut NSURLResponse, error: *mut NSError| {
             let Some(task) = this.ivars().tasks.borrow_mut().remove(&key) else { return };
@@ -534,7 +443,7 @@ impl SchemeHandler {
                         task.didFinish();
                     }
                     (_, Some(error)) => task.didFailWithError(error),
-                    (None, None) => respond(&task, 502, &[], Vec::new()),
+                    (None, None) => respond(&task, (502, Vec::new(), Vec::new())),
                 }
             }
         });
@@ -546,13 +455,7 @@ impl SchemeHandler {
     }
 }
 
-fn respond_with_resource(task: &ProtocolObject<dyn WKURLSchemeTask>, path: &str, bytes: Option<Vec<u8>>, range: Option<&str>) {
-    let (status, headers, body) = resource_response(path, bytes, range);
-    let headers: Vec<(&str, &str)> = headers.iter().map(|(key, value)| (*key, value.as_str())).collect();
-    respond(task, status as isize, &headers, body);
-}
-
-fn respond(task: &ProtocolObject<dyn WKURLSchemeTask>, status: isize, headers: &[(&str, &str)], body: Vec<u8>) {
+fn respond(task: &ProtocolObject<dyn WKURLSchemeTask>, (status, headers, body): Response) {
     // SAFETY: the caller holds a task WebKit has not stopped.
     let request = unsafe { task.request() };
     let url = request.URL().expect("a scheme task has a URL");
@@ -560,7 +463,7 @@ fn respond(task: &ProtocolObject<dyn WKURLSchemeTask>, status: isize, headers: &
     let keys: Vec<Retained<NSString>> = headers.iter().map(|(key, _)| NSString::from_str(key)).chain([NSString::from_str("Content-Length")]).collect();
     let values: Vec<Retained<NSString>> = headers.iter().map(|(_, value)| NSString::from_str(value)).chain([NSString::from_str(&length)]).collect();
     let fields = NSDictionary::from_slices(&keys.iter().map(|key| &**key).collect::<Vec<_>>(), &values.iter().map(|value| &**value).collect::<Vec<_>>());
-    let response = NSHTTPURLResponse::initWithURL_statusCode_HTTPVersion_headerFields(NSHTTPURLResponse::alloc(), &url, status, Some(&NSString::from_str("HTTP/1.1")), Some(&fields)).expect("an HTTP response");
+    let response = NSHTTPURLResponse::initWithURL_statusCode_HTTPVersion_headerFields(NSHTTPURLResponse::alloc(), &url, status as isize, Some(&NSString::from_str("HTTP/1.1")), Some(&fields)).expect("an HTTP response");
     // SAFETY: response, data, finish in the order WKURLSchemeTask requires, on a task WebKit has not stopped (it raises on a stopped one).
     unsafe {
         task.didReceiveResponse(&response);

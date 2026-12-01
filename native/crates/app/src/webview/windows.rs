@@ -6,14 +6,12 @@
 //! window holds the frame and visibility the controller takes on.
 
 use std::cell::{Cell, OnceCell, RefCell};
-use std::path::{Component, Path, PathBuf};
+use std::path::PathBuf;
 use std::rc::Rc;
 use std::sync::Once;
 
-use futures::channel::mpsc::UnboundedSender;
 use gpui::{Bounds, Pixels, Window};
 use raw_window_handle::{HasWindowHandle, RawWindowHandle};
-use serde_json::{Value, json};
 pub use std::rc::Rc as Retained;
 use webview2_com::Microsoft::Web::WebView2::Win32::{
     COREWEBVIEW2_COLOR, COREWEBVIEW2_MOVE_FOCUS_REASON_PROGRAMMATIC, COREWEBVIEW2_WEB_RESOURCE_CONTEXT_ALL, COREWEBVIEW2_WEB_RESOURCE_REQUEST_SOURCE_KINDS_ALL, CreateCoreWebView2EnvironmentWithOptions,
@@ -32,7 +30,7 @@ use windows::Win32::UI::WindowsAndMessaging::{
 };
 use windows::core::{HSTRING, Interface, PCWSTR, PWSTR, w};
 
-use super::{BRIDGE_SCRIPT, FIND_SCRIPT, HOST_SITE, MESSAGE_HANDLER, RESOURCE_AUTHORITY, ResourceRead, WebviewEvent, host_message, host_page_url, https_url_parts, is_contained, mime_type, resource_response, resource_uri};
+use super::{BRIDGE_SCRIPT, HOST_SITE, MESSAGE_HANDLER, RESOURCE_AUTHORITY, Resources, Response, Webview, https_url_parts, is_subdomain};
 
 /// The native view of a webview, which `place` shows.
 pub type View = Rc<Host>;
@@ -105,81 +103,31 @@ fn fit(controller: &ICoreWebView2Controller, frame: RECT) {
     }
 }
 
-pub struct Webview {
+pub(super) struct Native {
     host: Rc<Host>,
-    roots: Rc<RefCell<Vec<files::Resource>>>,
     /// GPUI's window, which gets the keyboard back.
     parent: HWND,
-    /// Messages for the host page before it posted `webview-ready`, sent in order once it has.
-    pending: Option<Vec<String>>,
 }
 
-/// What the resource and message handlers of one webview answer with.
-struct Resources {
-    id: String,
-    /// src/vs/workbench/contrib/webview/browser/pre, the host page's files.
-    pre_dir: PathBuf,
-    roots: Rc<RefCell<Vec<files::Resource>>>,
-    /// Where host page messages go, and resources of extension file system providers are asked for.
-    events: UnboundedSender<WebviewEvent>,
-}
-
-impl Webview {
-    /// A hidden webview over `window` loading the host page; `origin` is the webview's `this.origin`, the salt of its host name.
-    pub fn new(window: &Window, id: &str, origin: &str, extension_id: &str, pre_dir: PathBuf, roots: Vec<files::Resource>, events: UnboundedSender<WebviewEvent>) -> Self {
+impl Native {
+    pub(super) fn new(window: &Window, resources: Rc<Resources>, url: String) -> Self {
         let parent = gpui_hwnd(window);
         let host = Rc::new(Host { hwnd: child_window(parent), controller: RefCell::default(), webview: RefCell::default(), frame: Cell::default(), closed: Cell::default() });
-        let roots = Rc::new(RefCell::new(roots));
-        let resources = Rc::new(Resources { id: id.to_string(), pre_dir, roots: roots.clone(), events });
-        create(host.clone(), resources, host_page_url(id, origin, extension_id));
-        Webview { host, roots, parent, pending: Some(Vec::new()) }
+        create(host.clone(), resources, url);
+        Native { host, parent }
     }
 
-    /// `webviewElement.ts` `_send`: posts `{ channel, args }` on the host page's port.
-    pub fn send(&mut self, channel: &str, data: Value) {
-        let script = format!("globalThis.__vscodeWebviewHost.post({}, {})", json!(channel), data);
-        match &mut self.pending {
-            Some(pending) => pending.push(script),
-            None => self.evaluate(&script),
-        }
-    }
-
-    /// The host page posted `webview-ready`: messages queued before go out now.
-    pub fn did_become_ready(&mut self) {
-        for script in self.pending.take().unwrap_or_default() {
-            self.evaluate(&script);
-        }
-    }
-
-    pub fn set_local_resource_roots(&self, roots: Vec<files::Resource>) {
-        *self.roots.borrow_mut() = roots;
-    }
-
-    /// The native view, for `place` from a paint callback.
-    pub fn view(&self) -> View {
+    pub(super) fn view(&self) -> View {
         self.host.clone()
     }
 
-    pub fn hide(&self) {
+    pub(super) fn hide(&self) {
         self.release_keyboard();
         self.host.set_visible(false);
     }
 
-    /// `webviewElement.ts` `focus`: the view takes the keyboard and the host page focuses its content frame.
-    pub fn focus(&mut self) {
-        self.take_keyboard();
-        self.send("focus", Value::Null);
-    }
-
-    /// `webviewElement.ts` `cut`, `copy`, `paste`: the host page's `execCommand` in its content frame, as upstream; the
-    /// Chromium of WebView2 runs it as Electron's does.
-    pub fn clipboard_command(&mut self, command: &str) {
-        self.take_keyboard();
-        self.send("execCommand", json!(command));
-    }
-
     /// Gives the WebView2 the keyboard, as a click into it does.
-    pub fn take_keyboard(&self) {
+    pub(super) fn take_keyboard(&self) {
         if self.has_keyboard() {
             return;
         }
@@ -190,7 +138,7 @@ impl Webview {
     }
 
     /// Gives the keyboard back to GPUI's window.
-    pub fn release_keyboard(&self) {
+    pub(super) fn release_keyboard(&self) {
         if self.has_keyboard() {
             // SAFETY: GPUI's window, alive while its webviews are.
             let _ = unsafe { SetFocus(Some(self.parent)) };
@@ -198,7 +146,7 @@ impl Webview {
     }
 
     /// Whether the host window or a window inside it, WebView2's, has the keyboard.
-    pub fn has_keyboard(&self) -> bool {
+    pub(super) fn has_keyboard(&self) -> bool {
         // SAFETY: plain window queries.
         unsafe {
             let focused = GetFocus();
@@ -206,24 +154,8 @@ impl Webview {
         }
     }
 
-    /// webviewFindWidget.ts `reveal`: the find widget over the host page's top right, its input focused. `styles` is
-    /// `theme_data`; `icons` the arrow-up, arrow-down and close codicons as SVG markup.
-    pub fn show_find(&self, styles: &Value, icons: [String; 3]) {
-        self.take_keyboard();
-        self.evaluate(&format!("({FIND_SCRIPT})({styles}, {}).show()", json!(icons)));
-    }
-
-    pub fn hide_find(&self) {
-        self.evaluate("globalThis.__vscodeFind?.hide()");
-    }
-
-    /// `WebviewFindWidget.find`: the next or previous match of the widget's text.
-    pub fn find(&self, previous: bool) {
-        self.evaluate(&format!("globalThis.__vscodeFind?.find({previous})"));
-    }
-
-    /// WebView2's DevTools window, as the Electron webview's dev tools.
-    pub fn open_inspector(&self) {
+    /// WebView2's DevTools window.
+    pub(super) fn open_inspector(&self) {
         if let Some(webview) = &*self.host.webview.borrow() {
             // SAFETY: a live webview on its thread.
             let _ = unsafe { webview.OpenDevToolsWindow() };
@@ -232,7 +164,7 @@ impl Webview {
 
     /// Runs `script` in the host page; before WebView2 made the webview there is no page to run it in, as on macOS
     /// before the host page loaded.
-    fn evaluate(&self, script: &str) {
+    pub(super) fn evaluate(&self, script: &str) {
         if let Some(webview) = &*self.host.webview.borrow() {
             // SAFETY: a live webview on its thread.
             let _ = unsafe { webview.ExecuteScript(&HSTRING::from(script), None::<&ICoreWebView2ExecuteScriptCompletedHandler>) };
@@ -240,7 +172,7 @@ impl Webview {
     }
 }
 
-impl Drop for Webview {
+impl Drop for Native {
     fn drop(&mut self) {
         self.release_keyboard();
         self.host.closed.set(true);
@@ -333,9 +265,7 @@ fn attach(host: &Host, environment: &ICoreWebView2Environment, controller: ICore
                 if args.TryGetWebMessageAsString(&mut text).is_err() {
                     return Ok(());
                 }
-                if let Some(event) = host_message(&resources.id, &take_pwstr(text)) {
-                    let _ = resources.events.unbounded_send(event);
-                }
+                resources.receive(&take_pwstr(text));
                 Ok(())
             })),
             &mut token,
@@ -374,9 +304,7 @@ fn bridge_script() -> String {
     format!("if (window === window.top) {{ window.webkit = {{ messageHandlers: {{ {MESSAGE_HANDLER}: {{ postMessage: message => window.chrome.webview.postMessage(message) }} }} }}; {BRIDGE_SCRIPT} }}")
 }
 
-/// What the service worker answers upstream: the host page's files, and resources as webviewElement.ts `loadResource`
-/// with resourceLoading.ts `loadLocalResource` read them, a `file` one here, another scheme's through the workbench's
-/// file service, where extension file system providers answer. Other hosts get no response and go to the network.
+/// `Resources::serve` for the filtered hosts; a deferral holds the request until its answer.
 unsafe fn answer(environment: &ICoreWebView2Environment, resources: &Resources, args: ICoreWebView2WebResourceRequestedEventArgs) -> windows::core::Result<()> {
     // SAFETY: the event's objects on WebView2's thread.
     unsafe {
@@ -384,47 +312,24 @@ unsafe fn answer(environment: &ICoreWebView2Environment, resources: &Resources, 
         let mut uri = PWSTR::null();
         request.Uri(&mut uri)?;
         let Some((host, path, query)) = https_url_parts(&take_pwstr(uri)) else { return Ok(()) };
-        if is_subdomain(&host, HOST_SITE) {
-            let name = path.trim_start_matches('/');
-            // `join` puts a drive (`C:/`) or UNC (`%5C%5Chost%5Cshare`) path in place of pre_dir: no read outside it.
-            let inside = Path::new(name).components().all(|component| matches!(component, Component::Normal(_)));
-            let file = resources.pre_dir.join(name);
-            let response = match inside.then(|| std::fs::read(&file)) {
-                Some(Ok(bytes)) => (200, vec![("Content-Type", mime_type(&file).to_string())], bytes),
-                _ => (404, Vec::new(), Vec::new()),
-            };
-            return respond(environment, &args, response);
-        }
-        if !is_subdomain(&host, RESOURCE_AUTHORITY) {
+        // Another host the filter's `*` matched gets no response and goes to the network.
+        if !is_subdomain(&host, HOST_SITE) && !is_subdomain(&host, RESOURCE_AUTHORITY) {
             return Ok(());
-        }
-        let Some(resource) = resource_uri(&host, &path, &query) else { return respond(environment, &args, (404, Vec::new(), Vec::new())) };
-        if !is_contained(&resource, &resources.roots.borrow()) {
-            return respond(environment, &args, (401, Vec::new(), Vec::new()));
         }
         let mut range = PWSTR::null();
         let range = request.Headers()?.GetHeader(w!("Range"), &mut range).ok().map(|()| take_pwstr(range));
-        if resource.scheme == "file" {
-            return respond(environment, &args, resource_response(&resource.path, std::fs::read(crate::uri::fs_path(&resource.scheme, &resource.authority, &resource.path)).ok(), range.as_deref()));
-        }
         let deferral = args.GetDeferral()?;
-        let (environment, path) = (environment.clone(), resource.path.clone());
-        let done = Box::new(move |bytes: Option<Vec<u8>>| {
-            let _ = respond(&environment, &args, resource_response(&path, bytes, range.as_deref()));
+        let environment = environment.clone();
+        resources.serve(&host, &path, &query, range, move |response| {
+            let _ = respond(&environment, &args, response);
             let _ = deferral.Complete();
         });
-        let read = ResourceRead { resource, respond: done };
-        let _ = resources.events.unbounded_send(WebviewEvent { id: resources.id.clone(), channel: "load-resource".into(), data: Value::Null, read: Some(read) });
         Ok(())
     }
 }
 
-fn is_subdomain(host: &str, site: &str) -> bool {
-    host.strip_suffix(site).is_some_and(|rest| rest.ends_with('.'))
-}
-
 /// A response without a reason phrase, as service-worker.js's `new Response(body, { status, headers })`.
-fn respond(environment: &ICoreWebView2Environment, args: &ICoreWebView2WebResourceRequestedEventArgs, (status, headers, body): (u16, Vec<(&'static str, String)>, Vec<u8>)) -> windows::core::Result<()> {
+fn respond(environment: &ICoreWebView2Environment, args: &ICoreWebView2WebResourceRequestedEventArgs, (status, headers, body): Response) -> windows::core::Result<()> {
     let headers: String = headers.iter().map(|(key, value)| format!("{key}: {value}\r\n")).collect();
     // SAFETY: the event's objects on WebView2's thread; the stream copies `body`.
     unsafe {
@@ -473,11 +378,12 @@ impl ClipView {
     pub fn new(window: &Window, webview: &Webview) -> Retained<Self> {
         let parent = gpui_hwnd(window);
         let hwnd = child_window(parent);
+        let host = &webview.native.host;
         // SAFETY: both windows are alive and of this thread.
-        let _ = unsafe { SetParent(webview.host.hwnd, Some(hwnd)) };
-        webview.host.frame.set(None);
-        webview.host.set_visible(true);
-        Rc::new(ClipView { hwnd, parent, host: webview.host.clone(), shape: RefCell::default() })
+        let _ = unsafe { SetParent(host.hwnd, Some(hwnd)) };
+        host.frame.set(None);
+        host.set_visible(true);
+        Rc::new(ClipView { hwnd, parent, host: host.clone(), shape: RefCell::default() })
     }
 
     /// Shows the clip over `bounds` in GPUI window coordinates, its webview at `webview` (relative to the clip's
