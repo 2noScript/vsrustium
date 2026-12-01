@@ -5,7 +5,7 @@
 # (from this Mac: port/tools/studio --lane '<cmd>'). Setup of the VMs: port/notes.md, "GUI lanes".
 # The host lane holds /tmp/port-gui.lock and sets PORT_GUI_LOCK_HELD, so the tool does not wait for its own lane.
 # A VM lane holds /tmp/port-gui-<vm>.lock and runs the command over ssh in the same directory: the VM sees
-# ~/Developer/vscode-gpui-work and ~/Developer/vscode-ref read-only at the host's paths through tart --dir shares.
+# ~/Developer/vscode-gpui-work, ~/Developer/vscode-ref-1.148.0 and ~/Developer/vscode-ref read-only at the host's paths through tart --dir shares.
 # Outputs go to /tmp: /tmp paths in the command are copied into the VM before the run and back after it.
 set -euo pipefail
 cmd=$1
@@ -24,7 +24,7 @@ take() {
 
 waiting=
 until [[ -n $lane_lock ]]; do
-  # GUI_LANE=host: the VMs share only ~/Developer/vscode-ref, so a run against another reference needs the host.
+  # GUI_LANE=host: the VMs share only the two references gui-vm mounts, so a run against another one needs the host.
   for lane in ${GUI_LANE:-host $(tart list --format json | jq -r '.[] | select(.Running) | .Name | select(startswith("gui-vm"))')}; do
     lock=/tmp/port-gui.lock
     [[ $lane == host ]] || lock=/tmp/port-gui-$lane.lock
