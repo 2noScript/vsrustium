@@ -2162,8 +2162,14 @@ pub(crate) fn end_list(
             return height;
         }
         let mut element = render_item(row, window, cx);
-        let size =
-            crate::fast::layout_key::layout_as_list_item(&mut element, row, available, window, cx);
+        let size = crate::fast::layout_key::layout_as_list_item(
+            &mut element,
+            row,
+            available,
+            state.whole_pixel_item_heights,
+            window,
+            cx,
+        );
         rendered.insert(row, element);
         size.height
     };
@@ -2347,6 +2353,7 @@ pub(crate) fn end_list(
                     &mut element,
                     row,
                     available,
+                    state.whole_pixel_item_heights,
                     window,
                     cx,
                 );

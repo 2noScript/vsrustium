@@ -283,6 +283,7 @@ fn measure_deferred_items(
                 &mut element,
                 ix,
                 available_item_space,
+                state.whole_pixel_item_heights,
                 window,
                 cx,
             );
@@ -372,6 +373,7 @@ fn resolve_pending_reveal(
                     &mut element,
                     item_ix,
                     available_item_space,
+                    state.whole_pixel_item_heights,
                     window,
                     cx,
                 );
