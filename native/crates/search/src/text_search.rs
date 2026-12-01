@@ -967,6 +967,7 @@ mod tests {
         );
     }
 
+    #[cfg(unix)]
     #[test]
     fn too_many_symlink_loops_search_the_folder_again_without_following_them() {
         let first = [rg_match("a.txt", "foo", 1, &[(0, 3)])];

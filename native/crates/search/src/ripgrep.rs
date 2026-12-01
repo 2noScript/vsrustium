@@ -209,8 +209,9 @@ fn escape_aware_split(pattern: &str) -> Split {
 }
 
 /// A folder with an `rg` script standing in for ripgrep: with `--follow` it prints `followed`, then more than
-/// `MAX_SYMLINK_LOOPS` loop errors, then hangs until killed; without it prints `unfollowed`.
-#[cfg(test)]
+/// `MAX_SYMLINK_LOOPS` loop errors, then hangs until killed; without it prints `unfollowed`. A `/bin/sh` script, so
+/// Unix only.
+#[cfg(all(test, unix))]
 pub(crate) fn rg_with_symlink_loops(name: &str, followed: &[String], unfollowed: &[String]) -> PathBuf {
     use std::os::unix::fs::PermissionsExt;
     let folder = std::env::temp_dir().join(format!("search-{name}-{}", std::process::id()));
@@ -231,6 +232,7 @@ pub(crate) fn rg_with_symlink_loops(name: &str, followed: &[String], unfollowed:
 mod tests {
     use super::*;
 
+    #[cfg(unix)]
     #[test]
     fn too_many_symlink_loops_kill_a_run_that_follows_them() {
         let folder = rg_with_symlink_loops("ripgrep-loops", &["a.txt".into()], &[]);
