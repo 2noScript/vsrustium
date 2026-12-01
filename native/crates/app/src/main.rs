@@ -261,6 +261,7 @@ fn main() -> anyhow::Result<()> {
     perf::mark("code/didScanExtensions");
     // Artur: user extensions live in ~/.vsrustium/extensions, the default user data dir's extensions folder.
     let extensions_folder = flag_value("--extensions-dir").map_or_else(|| user_data.join("extensions"), PathBuf::from);
+    configure_unc_access(&user_data, &extensions_folder);
     // code/electron-main/main.ts `initServices` makes the extensions folder; the extensions watcher watches it.
     std::fs::create_dir_all(&extensions_folder)?;
     UserExtensions::new(extensions_folder.clone(), &VERSION).clean_up()?;
@@ -981,6 +982,20 @@ fn open_shared_storage(shared_data: Option<PathBuf>) -> anyhow::Result<storage::
     let dir = shared_data.join("sharedStorage");
     std::fs::create_dir_all(&dir)?;
     Ok(storage::Storage::open(&dir.join("state.vscdb")))
+}
+
+/// app.ts "UNC Host Allowlist" from the user's settings, and main.ts `allowWindowsUNCPath` of the extensions folder.
+fn configure_unc_access(user_data: &Path, extensions_folder: &Path) {
+    let user_settings = Settings::load(Registry::with_extensions(&[]), user_data.join("User"), None);
+    let setting = |key: &str| user_settings.get_value(Some(key), &Overrides::default());
+    if setting("security.restrictUNCAccess") == Some(json!(false)) {
+        files::unc::disable_unc_access_restrictions();
+    } else {
+        files::unc::add_unc_hosts_to_allowlist(&setting("security.allowedUNCHosts").unwrap_or_default());
+    }
+    if let Some(host) = files::unc::unc_host(&extensions_folder.to_string_lossy()) {
+        files::unc::add_unc_host_to_allowlist(host);
+    }
 }
 
 /// main.ts `resolveShellEnv` merged into `process.env`: a Dock launch gets the login shell's PATH for the host,

@@ -153,6 +153,7 @@ impl TextDocument {
     }
 
     pub fn read(path: &Path, languages: &Languages, settings: &Settings) -> std::io::Result<Self> {
+        files::unc::check_unc_access(path)?;
         let bytes = std::fs::read(path)?;
         Ok(Self::from_bytes("file", path, &bytes, None, languages, settings))
     }

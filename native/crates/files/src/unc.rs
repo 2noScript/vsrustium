@@ -1,0 +1,101 @@
+//! base/node/unc.ts and the UNC host allowlist Electron's Node checks before each `fs` access on Windows
+//! (`ERR_UNC_HOST_NOT_ALLOWED`). The port has no patched `fs`: the file service, the text file models and
+//! webview resources call `check_unc_access` before they touch a path.
+
+use std::path::Path;
+use std::sync::Mutex;
+use std::sync::atomic::{AtomicBool, Ordering};
+
+static RESTRICTED: AtomicBool = AtomicBool::new(true);
+static ALLOWLIST: Mutex<Vec<String>> = Mutex::new(Vec::new());
+
+/// `getUNCHostAllowlist`.
+pub fn unc_host_allowlist() -> Vec<String> {
+    ALLOWLIST.lock().unwrap().clone()
+}
+
+/// `addUNCHostToAllowlist`: Windows only, lowercased (UNC hosts are case-insensitive).
+pub fn add_unc_host_to_allowlist(host: &str) {
+    if !cfg!(windows) {
+        return;
+    }
+    let host = host.to_lowercase();
+    let mut allowlist = ALLOWLIST.lock().unwrap();
+    if !allowlist.contains(&host) {
+        allowlist.push(host);
+    }
+}
+
+/// `addUNCHostToAllowlist` of the `security.allowedUNCHosts` value: its strings, other entries skipped.
+pub fn add_unc_hosts_to_allowlist(hosts: &serde_json::Value) {
+    for host in hosts.as_array().into_iter().flatten().filter_map(|host| host.as_str()) {
+        add_unc_host_to_allowlist(host);
+    }
+}
+
+/// `disableUNCAccessRestrictions`.
+pub fn disable_unc_access_restrictions() {
+    if cfg!(windows) {
+        RESTRICTED.store(false, Ordering::Relaxed);
+    }
+}
+
+/// `isUNCAccessRestrictionsDisabled`.
+pub fn is_unc_access_restrictions_disabled() -> bool {
+    !cfg!(windows) || !RESTRICTED.load(Ordering::Relaxed)
+}
+
+/// `getUNCHost`: the host of a `\\host\`, `\\?\UNC\host\` or `\\.\UNC\host\` path.
+pub fn unc_host(path: &str) -> Option<&str> {
+    for root in [r"\\.\UNC\", r"\\?\UNC\", r"\\"] {
+        let Some(rest) = path.strip_prefix(root) else { continue };
+        let Some(end) = rest.find('\\') else { continue };
+        if end > 0 {
+            return Some(&rest[..end]);
+        }
+    }
+    None
+}
+
+/// `isPathAllowedByUNCHostAllowlist`: not a UNC path, or one of an allowed host; a path that starts like a UNC path
+/// without a host it understands fails closed.
+pub fn is_path_allowed_by_unc_host_allowlist(path: &str, allowed_hosts: &[String]) -> bool {
+    if let Some(host) = unc_host(path) {
+        return allowed_hosts.iter().any(|allowed| allowed.to_lowercase() == host.to_lowercase());
+    }
+    !(path.starts_with(['\\', '/']) && path[1..].starts_with(['\\', '/']))
+}
+
+/// `isUNCAccessAllowed`.
+pub fn is_unc_access_allowed(path: &str) -> bool {
+    is_unc_access_restrictions_disabled() || unc_access_error(path, &unc_host_allowlist()).is_none()
+}
+
+/// The error Electron's `fs` throws for a path `is_unc_access_allowed` refuses.
+pub fn check_unc_access(path: &Path) -> std::io::Result<()> {
+    if is_unc_access_restrictions_disabled() {
+        return Ok(());
+    }
+    match unc_access_error(&path.to_string_lossy(), &unc_host_allowlist()) {
+        Some(message) => Err(std::io::Error::new(std::io::ErrorKind::PermissionDenied, message)),
+        None => Ok(()),
+    }
+}
+
+/// diskFileSystemProvider.ts `toFileSystemProviderError` of `ERR_UNC_HOST_NOT_ALLOWED`.
+pub fn provider_message(error: &std::io::Error) -> String {
+    format!("{error}. Please update the 'security.allowedUNCHosts' setting if you want to allow this host.")
+}
+
+/// Electron's `ERR_UNC_HOST_NOT_ALLOWED` message for a path its allowlist refuses. Node checks the namespaced path
+/// (`path.toNamespacedPath`), in which `/` is a separator, so `//host/share` is a UNC path too.
+pub fn unc_access_error(path: &str, allowed_hosts: &[String]) -> Option<String> {
+    let path = path.replace('/', "\\");
+    if is_path_allowed_by_unc_host_allowlist(&path, allowed_hosts) {
+        return None;
+    }
+    Some(format!("UNC host '{}' access is not allowed", unc_host(&path).unwrap_or_default()))
+}
+
+#[cfg(test)]
+mod tests;

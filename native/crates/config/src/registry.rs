@@ -142,6 +142,9 @@ impl Registry {
             unreachable!("port-settings.json holds an object")
         };
         settings.extend(port);
+        if cfg!(windows) {
+            settings.extend(windows_settings());
+        }
         for (key, schema) in settings {
             let scope = Scope::from_number(&schema["scope"]).unwrap_or(Scope::Window);
             let restricted = schema["restricted"].as_bool().unwrap_or(false);
@@ -510,6 +513,34 @@ impl Registry {
     }
 }
 
+/// workbench/common/configuration.ts `DynamicWorkbenchSecurityConfiguration`: the UNC settings it registers on
+/// Windows only, so the macOS dump in core-settings.json has none.
+fn windows_settings() -> Map<String, Value> {
+    let section = json!({ "id": "security", "title": "Security", "order": 7 });
+    let Value::Object(settings) = json!({
+        "security.allowedUNCHosts": {
+            "type": "array",
+            "items": { "type": "string", "pattern": "^[^\\\\]+$", "patternErrorMessage": "UNC host names must not contain backslashes." },
+            "default": [],
+            "markdownDescription": "A set of UNC host names (without leading or trailing backslash, for example `192.168.0.1` or `my-server`) to allow without user confirmation. If a UNC host is being accessed that is not allowed via this setting or has not been acknowledged via user confirmation, an error will occur and the operation stopped. A restart is required when changing this setting. Find out more about this setting at https://aka.ms/vscode-windows-unc.",
+            "scope": 3,
+            "section": section,
+            "restricted": false,
+        },
+        "security.restrictUNCAccess": {
+            "type": "boolean",
+            "default": true,
+            "markdownDescription": "If enabled, only allows access to UNC host names that are allowed by the `#security.allowedUNCHosts#` setting or after user confirmation. Find out more about this setting at https://aka.ms/vscode-windows-unc.",
+            "scope": 3,
+            "section": section,
+            "restricted": false,
+        },
+    }) else {
+        unreachable!("an object literal")
+    };
+    settings
+}
+
 /// `getDefaultValue(type)`.
 fn js_truthy(value: &Value) -> bool {
     match value {
@@ -540,6 +571,14 @@ fn default_for_type(type_: &Value) -> Value {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn the_unc_settings_are_registered_only_on_windows_and_restrict_by_default() {
+        let registry = Registry::with_extensions(&[]);
+        assert_eq!(registry.properties.contains_key("security.allowedUNCHosts"), cfg!(windows));
+        assert_eq!(windows_settings()["security.restrictUNCAccess"]["default"], json!(true));
+        assert_eq!(windows_settings()["security.allowedUNCHosts"]["default"], json!([]));
+    }
 
     #[test]
     fn the_folding_range_provider_setting_lists_the_extensions_with_code() {

@@ -172,6 +172,10 @@ fn is_contained_on(resource: &files::Resource, roots: &[files::Resource], window
     if resource.scheme != "file" {
         return true;
     }
+    // The file service's read refuses the host (diskFileSystemProvider.ts), before canonicalize reaches it.
+    if files::unc::check_unc_access(Path::new(&path)).is_err() {
+        return false;
+    }
     match (std::fs::canonicalize(&path), std::fs::canonicalize(fs_path(root))) {
         (Ok(real), Ok(real_root)) => real.starts_with(real_root),
         _ => true,

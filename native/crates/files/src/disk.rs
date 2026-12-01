@@ -32,8 +32,12 @@ pub(crate) fn io_error(err: std::io::Error, syscall: &str, path: &Path) -> crate
     provider_error(name, format!("{code}: {text}, {syscall} '{}'", path.display()))
 }
 
-fn path(resource: &Resource) -> &Path {
-    Path::new(&resource.path)
+/// The resource's path, refused as diskFileSystemProvider.ts `toFileSystemProviderError` reports Node's
+/// `ERR_UNC_HOST_NOT_ALLOWED` when its UNC host is not allowed.
+fn path(resource: &Resource) -> Result<&Path> {
+    let path = Path::new(&resource.path);
+    crate::unc::check_unc_access(path).map_err(|err| provider_error(UNKNOWN, crate::unc::provider_message(&err)))?;
+    Ok(path)
 }
 
 /// `SymlinkSupport.stat`: follows a link and marks it; `ctime` is the birth time.
@@ -159,12 +163,12 @@ impl FileSystem for Disk {
     }
 
     fn stat(&mut self, resource: &Resource) -> Result<Stat> {
-        stat_path(path(resource))
+        stat_path(path(resource)?)
     }
 
     /// Links report their target's type; entries that fail to stat are left out.
     fn read_dir(&mut self, resource: &Resource) -> Result<Vec<(String, u32)>> {
-        let folder = path(resource);
+        let folder = path(resource)?;
         let entries = std::fs::read_dir(folder).map_err(|err| io_error(err, "scandir", folder))?;
         let mut children = Vec::new();
         for entry in entries.flatten() {
@@ -176,7 +180,7 @@ impl FileSystem for Disk {
 
     /// `openFileForRead`: a folder or anything but a regular file is refused.
     fn read_file(&mut self, resource: &Resource) -> Result<Vec<u8>> {
-        let file = path(resource);
+        let file = path(resource)?;
         let metadata = std::fs::metadata(file).map_err(|err| io_error(err, "open", file))?;
         if metadata.is_dir() {
             return Err(provider_error(FILE_IS_A_DIRECTORY, "File is a directory"));
@@ -188,19 +192,20 @@ impl FileSystem for Disk {
     }
 
     fn write_file(&mut self, resource: &Resource, content: &[u8], create: bool, overwrite: bool) -> Result<()> {
-        let file = path(resource);
+        let file = path(resource)?;
         validate_write(file, create, overwrite)?;
         std::fs::write(file, content).map_err(|err| io_error(err, "open", file))
     }
 
     fn mkdir(&mut self, resource: &Resource) -> Result<()> {
-        std::fs::create_dir(path(resource)).map_err(|err| io_error(err, "mkdir", path(resource)))
+        let folder = path(resource)?;
+        std::fs::create_dir(folder).map_err(|err| io_error(err, "mkdir", folder))
     }
 
     /// `use_trash` moves the item to the Trash as Electron's `shell.trashItem` (NSFileManager `trashItemAtURL`;
     /// on Linux the freedesktop.org trash, as GIO's `g_file_trash` that Electron calls there).
     fn delete(&mut self, resource: &Resource, recursive: bool, use_trash: bool) -> Result<()> {
-        let target = path(resource);
+        let target = path(resource)?;
         if use_trash {
             #[cfg_attr(not(target_os = "macos"), allow(unused_mut))]
             let mut context = trash::TrashContext::default();
@@ -218,7 +223,7 @@ impl FileSystem for Disk {
     }
 
     fn rename(&mut self, from: &Resource, to: &Resource, overwrite: bool) -> Result<()> {
-        let (from, to) = (path(from), path(to));
+        let (from, to) = (path(from)?, path(to)?);
         if from == to {
             return Ok(());
         }
@@ -227,7 +232,7 @@ impl FileSystem for Disk {
     }
 
     fn copy(&mut self, from: &Resource, to: &Resource, overwrite: bool) -> Result<()> {
-        let (from, to) = (path(from), path(to));
+        let (from, to) = (path(from)?, path(to)?);
         if from == to {
             return Ok(());
         }

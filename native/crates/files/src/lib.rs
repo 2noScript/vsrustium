@@ -6,6 +6,7 @@ pub mod disk;
 pub mod encoding;
 pub mod glob;
 pub mod operations;
+pub mod unc;
 pub mod user_data;
 pub mod watcher;
 

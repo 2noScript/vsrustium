@@ -169,6 +169,7 @@ impl Workbench {
 
     /// A model of a disk provider's resource (`on_disk`), its stat kept for the save conflict check.
     pub(super) fn read_document(&mut self, scheme: &str, path: &Path) -> std::io::Result<TextDocument> {
+        files::unc::check_unc_access(path)?;
         let bytes = std::fs::read(path)?;
         if let Some(stat) = stat(path) {
             self.text_files.stats.insert((scheme.to_string(), path.to_path_buf()), stat);
@@ -185,6 +186,9 @@ impl Workbench {
         let empty = |error| TextDocument { open_error: Some(error), ..TextDocument::from_text(scheme, path, "", "utf8".into(), None, &self.languages, &settings) };
         let overrides = Overrides { resource: Some(path), ..Overrides::default() };
         let limit_mb = settings.get_value(Some("workbench.editorLargeFileConfirmation"), &overrides).and_then(|value| value.as_f64()).unwrap_or(1024.);
+        if files::unc::check_unc_access(path).is_err() {
+            return empty(OpenError::Failed);
+        }
         if let Ok(metadata) = std::fs::metadata(path)
             && !unlimited
             && metadata.len() as f64 > limit_mb * 1024. * 1024.
@@ -313,6 +317,7 @@ impl Workbench {
         {
             return Err(SaveError::ModifiedSince);
         }
+        files::unc::check_unc_access(path).map_err(|error| SaveError::Other(files::unc::provider_message(&error)))?;
         if options.unlock {
             // diskFileSystemProvider.ts `open` with `unlock`: the owner's write bit, errors logged only.
             if let Err(error) = unlock(path) {
@@ -649,7 +654,7 @@ impl Workbench {
         }
         let Some(model) = self.editors.model(scheme, path) else { return Ok(()) };
         let (was_dirty, encoding) = (model.is_dirty(), model.document().encoding.clone());
-        let sent = match std::fs::read(path) {
+        let sent = match files::unc::check_unc_access(path).and_then(|()| std::fs::read(path)) {
             Ok(bytes) => {
                 let sent = self.update_model(scheme, path, &encoding::decode(&bytes, &encoding), true, cx);
                 if let Some(stat) = stat(path) {
@@ -922,6 +927,7 @@ fn write_elevated(path: &Path, bytes: &[u8], unlock: bool) -> Result<(), SaveErr
 }
 
 fn stat(path: &Path) -> Option<Stat> {
+    files::unc::check_unc_access(path).ok()?;
     let metadata = std::fs::metadata(path).ok()?;
     Some((metadata.modified().ok()?, metadata.len()))
 }
