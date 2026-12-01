@@ -39,6 +39,10 @@ pub struct TestingView {
     pub results_focus: gpui::FocusHandle,
     /// testResultsOutput.ts `TerminalMessagePeek`: its detached terminal and the text written to it.
     pub results_terminal: Option<(u32, String)>,
+    /// testResultsViewContent.ts `setCallStackFrames`: the opened message's stack frames, and the collapsed frames
+    /// of its call stack widget by index, the message's own frame first.
+    pub call_stack: Vec<super::testing_results::CallStackFrame>,
+    pub call_stack_collapsed: HashSet<usize>,
     /// Where the continuous run dropdown's chevron last painted, to anchor its menu.
     pub continuous_dropdown_bounds: std::rc::Rc<std::cell::Cell<gpui::Bounds<gpui::Pixels>>>,
     /// Where the run and the debug group dropdowns' chevrons last painted.
@@ -63,6 +67,8 @@ impl TestingView {
             expanded: HashSet::new(),
             results_subject: None,
             results_terminal: None,
+            call_stack: Vec::new(),
+            call_stack_collapsed: HashSet::new(),
             results_selected: None,
             results_focused: None,
             results_toggled: HashSet::new(),
@@ -254,7 +260,7 @@ impl Workbench {
     /// `testing.automaticallyOpenTestResults`: `openOnTestStart` opens the results without focus.
     pub(super) fn show_test_results_on_start(&mut self, run: &str, cx: &mut Context<Self>) {
         // testResultsTree.ts `attachToResults`: a new run reveals its first task.
-        self.testing_view.results_subject = Some(super::testing_results::InspectSubject::Task { result: run.to_owned(), task: 0 });
+        self.show_results_subject(super::testing_results::InspectSubject::Task { result: run.to_owned(), task: 0 });
         self.testing_view.results_selected = Some(format!("{run}/0"));
         self.testing_view.results_focused = Some(format!("{run}/0"));
         if self.setting("testing.automaticallyOpenTestResults") == "openOnTestStart" {
@@ -736,7 +742,8 @@ impl Workbench {
     /// them, a run icon while none ran. A click runs them with `testing.defaultGutterClickAction` (Alt runs the
     /// alternate group), or shows the line's menu as a right click does.
     pub(super) fn test_glyph(&self, editor: &OpenEditor, line: u32, cx: &mut Context<Self>) -> Option<gpui::AnyElement> {
-        if self.setting("testing.gutterEnabled") == false || editor.document().scheme != "file" {
+        // callStackWidget.ts frame editors take only its `ClickToLocationContribution`, not `TestingDecorations`.
+        if self.setting("testing.gutterEnabled") == false || editor.document().scheme != "file" || self.call_stack_frame(editor).is_some() {
             return None;
         }
         let path = editor.document().path.to_string_lossy().into_owned();

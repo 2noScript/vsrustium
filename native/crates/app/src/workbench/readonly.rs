@@ -139,6 +139,10 @@ impl Workbench {
             return Some(Readonly::Editor);
         }
         let editor = self.editors.active()?;
+        // callStackWidget.ts `editorOptions`: `readOnly: true`.
+        if self.call_stack_frame(editor).is_some() {
+            return Some(Readonly::Editor);
+        }
         self.readonly(&editor.document().scheme, &editor.document().path)
     }
 

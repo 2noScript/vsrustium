@@ -155,6 +155,10 @@ pub enum MenuId {
     TestPeekElement,
     TestMessageContext,
     TestMessageContent,
+    /// `MenuId.TestCallStack` and `DebugCallStackToolbar`: the actions of a Test Results call stack's message frame
+    /// and of a frame with a source.
+    TestCallStack,
+    DebugCallStackToolbar,
     /// `MenuId.DebugCallStackContext`: a Call Stack row's context menu.
     DebugCallStackContext,
     /// `MenuId.DebugVariablesContext`: a Variables row's context menu.
@@ -502,6 +506,10 @@ const WORKBENCH_MENUS: &[Row] = &[
     // debugEditorActions.ts `OpenDisassemblyViewAction`.
     (MenuId::EditorContext, None, "debug.action.openDisassemblyView", "Open Disassembly View", "debug", 5., Some("inDebugMode && !panelFocus && debugState == 'stopped' && editorTextFocus && disassembleRequestSupported && languageSupportsDisassembleRequest"), Some("focusedStackFrameHasInstructionReference")),
     (MenuId::EditorContext, None, "workbench.action.showCommands", "Command Palette...", "z_commands", 1., Some("!editorSimpleInput"), None),
+    // testResultsViewContent.ts `testing.callStack.run` and `testing.callStack.debug`; callStackWidget.ts `callStackWidget.goToFile`.
+    (MenuId::TestCallStack, None, "testing.callStack.run", "Rerun Test", "navigation", 0., Some("testing.hasRunnableTests"), None),
+    (MenuId::TestCallStack, None, "testing.callStack.debug", "Debug Test", "navigation", 0., Some("testing.hasDebuggableTests"), None),
+    (MenuId::DebugCallStackToolbar, None, "callStackWidget.goToFile", "Open File", "navigation", 22., None, None),
     // debug.contribution.ts `registerDebugViewMenuItem(MenuId.DebugCallStackContext, ...)`, then OpenDisassemblyViewAction.
     (MenuId::DebugCallStackContext, None, "workbench.action.debug.restart", "Restart", "3_modification", 10., Some("callStackItemType == 'session'"), None),
     (MenuId::DebugCallStackContext, None, "workbench.action.debug.disconnect", "Disconnect", "3_modification", 20., Some("callStackItemType == 'session'"), None),
@@ -1130,8 +1138,8 @@ pub fn command_icons(extensions: &[ScannedExtension]) -> std::collections::HashM
     icons.insert("workbench.action.localHistory.restoreViaEditor".to_string(), CommandIcon::Codicon("check".into()));
     icons.insert("workbench.files.action.acceptLocalChanges".to_string(), CommandIcon::Codicon("check".into()));
     icons.insert("workbench.files.action.revertLocalChanges".to_string(), CommandIcon::Codicon("discard".into()));
-    // testing icons.ts: a test row's inline actions.
-    for (id, icon) in [("testing.run", "run"), ("testing.debug", "debug-alt-small"), ("testing.coverage", "run-coverage")] {
+    // testing icons.ts: a test row's inline actions and the call stack's; callStackWidget.ts `Codicon.goToFile`.
+    for (id, icon) in [("testing.run", "run"), ("testing.debug", "debug-alt-small"), ("testing.coverage", "run-coverage"), ("testing.callStack.run", "run"), ("testing.callStack.debug", "debug-alt-small"), ("callStackWidget.goToFile", "go-to-file")] {
         icons.insert(id.to_string(), CommandIcon::Codicon(icon.into()));
     }
     // notebookIcons.ts: the cell toolbar's buttons.

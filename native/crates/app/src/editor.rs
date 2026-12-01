@@ -916,6 +916,8 @@ pub enum PeekOwner {
     References,
     Hierarchy,
     QuickDiff,
+    /// callStackWidget.ts `FrameCodeRenderer`: the Test Results call stack's frame at this index.
+    CallStackFrame(usize),
 }
 
 /// `IRecentlyClosedEditor`: a closed file editor by its resource, group and tab index, and a side by side editor's

@@ -107,6 +107,45 @@ fn an_opened_markdown_message_renders_its_markdown(cx: &mut TestAppContext) {
         assert!(workbench.markdown_message().is_none());
     });
 }
+
+/// testResultsViewContent.ts `setCallStackFrames` and callStackWidget.ts: a message's stack trace lists after it, a
+/// frame with a source as a read-only editor of its line and 2 around it, the line highlighted and its column marked,
+/// one without as its label and location; another message drops the frames' editors.
+#[gpui::test]
+fn an_opened_message_with_a_stack_trace_lists_its_frames(cx: &mut TestAppContext) {
+    let (workbench, cx, _host) = workbench_with_tests("test-results-stack", TESTS, cx);
+    let source = std::env::temp_dir().join(format!("code-gpui-test-results-stack-{}", std::process::id())).join("stack.test.js");
+    std::fs::create_dir_all(source.parent().unwrap()).unwrap();
+    std::fs::write(&source, (1..=12).map(|line| format!("line {line}\n")).collect::<String>()).unwrap();
+    workbench.update_in(cx, |workbench, _, _| {
+        add_results(workbench);
+        let frames = json!([
+            { "label": "sum", "uri": { "scheme": "file", "path": source.to_string_lossy() }, "position": { "lineNumber": 7, "column": 3 } },
+            { "label": "processTicksAndRejections", "uri": null, "position": { "lineNumber": 96, "column": 6 } },
+        ]);
+        workbench.testing.results[0].append_message("c\0f\0b", "t1", json!({ "type": 0, "message": "sum failed", "expected": null, "actual": null, "contextValue": null, "location": null, "stackTrace": frames }));
+        workbench.open_results_element(&ResultsElement::Message { result: "r1".into(), task: 0, test: "c\0f\0b".into(), message: 1 });
+        let rows: Vec<_> = workbench.results_call_stack_rows().into_iter().map(|row| (row.icon, row.label, row.suffix, row.description)).collect();
+        let folder = crate::quick_input::path_label(source.parent().unwrap(), None);
+        let expected = [(Some("beaker"), "subtracts", None, None), (None, "stack.test.js", None, Some(folder.as_str())), (Some("file-binary"), "processTicksAndRejections", Some(":96"), Some("Line 96 column 6"))];
+        assert_eq!(rows, expected.map(|(icon, label, suffix, description)| (icon, label.to_owned(), suffix.map(str::to_owned), description.map(str::to_owned))));
+        let frame = workbench.results_call_stack_rows()[1].editor.expect("the frame's code editor");
+        let editor = workbench.editors.editor_by_id(frame).expect("open");
+        let shown: Vec<_> = (0..editor.view_line_count()).map(|view_line| editor.model_line(view_line) + 1).collect();
+        assert_eq!(shown, vec![5, 6, 7, 8, 9]);
+        assert_eq!(workbench.line_numbers(editor), crate::workbench::editor_view::LineNumbers::On);
+        assert!(workbench.stack_frame_line(editor, 6).is_some() && workbench.stack_frame_line(editor, 5).is_none(), "the frame's line is highlighted");
+        workbench.sync_call_stack_frame_columns(7.2);
+        let editor = workbench.editors.editor_by_id(frame).expect("open");
+        let columns: Vec<_> = editor.injected_text.iter().map(|injection| (injection.position, injection.content.as_str())).collect();
+        assert_eq!(columns, vec![(crate::editor::Position::new(6, 2), "\u{EB8B}")]);
+        let readonly = workbench.with_group(crate::editor::TEST_RESULTS_GROUP, |workbench| workbench.with_code_editor(frame, |workbench| workbench.active_editor_readonly()));
+        assert_eq!(readonly, Some(crate::workbench::readonly::Readonly::Editor));
+        workbench.open_results_element(&ResultsElement::Message { result: "r1".into(), task: 0, test: "c\0f\0b".into(), message: 0 });
+        assert!(workbench.results_call_stack_rows().is_empty());
+        assert!(workbench.editors.editor_by_id(frame).is_none(), "the frame's editor went with its message");
+    });
+}
 /// testResultsOutput.ts `DiffContentProvider`: an opened diffable message shows its expected and actual models side by
 /// side in an embedded diff editor, with line numbers when a side is multiline; a plain text message replaces it.
 #[gpui::test]

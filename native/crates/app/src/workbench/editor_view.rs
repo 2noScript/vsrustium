@@ -1078,8 +1078,8 @@ impl Workbench {
             return self.multi_diff_editor_metrics(editor, window);
         }
         let test_data = editor.document().scheme == crate::testing::TEST_DATA_SCHEME;
-        // testResultsOutput.ts builds its editors outside a text editor part: the default lineNumbersMinChars 5.
-        let min_chars = if test_data { 5 } else { LINE_NUMBERS_MIN_CHARS };
+        // testResultsOutput.ts and callStackWidget.ts build their editors outside a text editor part: the default lineNumbersMinChars 5.
+        let min_chars = if test_data || self.call_stack_frame(editor).is_some() { 5 } else { LINE_NUMBERS_MIN_CHARS };
         let mut metrics = EditorMetrics::measure_with_min_chars(window, editor.document().lines.len(), self.line_numbers(editor), self.editor_zoom.multiplier(), min_chars);
         // diffEditorEditors.ts `_adjustOptionsForSubEditor`: no folding and no minimap in either side.
         if self.quick_diff_editor_diff(editor).is_some() {
@@ -1430,7 +1430,7 @@ impl Workbench {
                         })),
                     )
                     // testResultsOutput.ts `commonEditorOptions`: `overviewRulerLanes: 0` in a result message's editor.
-                    .when(!in_cell && editor.document().scheme != crate::testing::TEST_DATA_SCHEME, |area| area.child(div().debug_selector(move || format!("overview-ruler-{model_id}")).absolute().top_0().right_0().h_full().child(self.overview_ruler(editor).h_full())))
+                    .when(!in_cell && editor.document().scheme != crate::testing::TEST_DATA_SCHEME && self.call_stack_frame(editor).is_none(), |area| area.child(div().debug_selector(move || format!("overview-ruler-{model_id}")).absolute().top_0().right_0().h_full().child(self.overview_ruler(editor).h_full())))
                     .when(!in_multi_diff, |area| area.child(self.scrollbars_canvas(editor, metrics, cx).absolute().inset_0()))
                     // contextmenu.ts: a right press on the scrollbar (MouseTargetType.SCROLLBAR) shows the minimap menu.
                     .child(div().absolute().top_0().bottom_0().right_0().w(px(VERTICAL_SCROLLBAR_WIDTH)).on_mouse_down(
@@ -1693,9 +1693,14 @@ impl Workbench {
     fn scrollbars_canvas(&self, editor: &OpenEditor, metrics: EditorMetrics, cx: &mut Context<Self>) -> gpui::Canvas<Vec<(Hitbox, Bounds<Pixels>, Axis)>> {
         let viewport = self.editors.viewport;
         let mut vertical = editor.vertical_scrollbar(viewport);
-        // testResultsOutput.ts `commonEditorOptions`: `scrollbar.vertical` hidden in a result message's editor.
+        let mut horizontal = editor.horizontal_scrollbar(viewport);
+        // testResultsOutput.ts `commonEditorOptions`: `scrollbar.vertical` hidden in a result message's editor;
+        // callStackWidget.ts `editorOptions`: both hidden in a call stack frame's.
         vertical.needed &= editor.document().scheme != crate::testing::TEST_DATA_SCHEME;
-        let bars = [(Axis::Vertical, vertical), (Axis::Horizontal, editor.horizontal_scrollbar(viewport))];
+        let call_stack_frame = self.call_stack_frame(editor).is_some();
+        vertical.needed &= !call_stack_frame;
+        horizontal.needed &= !call_stack_frame;
+        let bars = [(Axis::Vertical, vertical), (Axis::Horizontal, horizontal)];
         let opacity = self.scrollbars.opacity(Instant::now());
         let shown = self.scrollbars.shown;
         let drag = self.scrollbars.drag;

@@ -327,6 +327,10 @@ impl Workbench {
 
     /// callStackEditorContribution.ts: the top frame of each stopped thread in this file, and the focused frame.
     fn stack_frames_in(&self, editor: &OpenEditor) -> Vec<(u32, bool, bool)> {
+        // callStackWidget.ts `setupEditorAfterModel`: a call stack frame's editor shows its own line, no glyph.
+        if let Some(frame) = self.call_stack_frame(editor) {
+            return vec![(frame.line as u32, true, false)];
+        }
         let path = editor.document().path.to_string_lossy().into_owned();
         let mut frames = Vec::new();
         for session in &self.debug.sessions {
@@ -382,13 +386,9 @@ impl Workbench {
             let Some(top) = thread.frames.first().filter(|frame| frame.column > 1 && frame.path() == Some(&*path)) else { continue };
             // An adapter's line out of the model (callStackEditorContribution.ts warns and skips it).
             let Some((index, line)) = (top.line as usize).checked_sub(1).and_then(|index| Some((index, document.lines.get(index)?))) else { continue };
-            let column = (top.column as usize - 1).min(line.chars().count());
-            let position = Position::new(index, column);
-            // `getLineFirstNonWhitespaceColumn() >= startColumn`.
-            let start_of_line = line.chars().take(column).all(|c| c == ' ' || c == '\t');
-            let columns = if start_of_line { 0. } else { (0.9 * 16. + 4.) / char_width };
-            if !injections.iter().any(|injection: &InjectedText| injection.position == position) {
-                injections.push(InjectedText { position, columns, content: "\u{EB8B}".into(), wrap: WrapWidth::Fixed, owner: InjectionOwner::StackFrameColumn, id: usize::from(start_of_line), at_range_start: true });
+            let injection = stack_frame_column(line, index, top.column as usize, char_width);
+            if !injections.iter().any(|injected: &InjectedText| injected.position == injection.position) {
+                injections.push(injection);
             }
         }
         injections.sort_by_key(|injection| injection.position);
@@ -694,6 +694,15 @@ impl BreakpointWidget {
             WidgetContext::TriggerPoint => {}
         }
     }
+}
+
+/// `makeStackFrameColumnDecoration` before 1-based `column` of `line`, line `index` of its model.
+pub(super) fn stack_frame_column(line: &str, index: usize, column: usize, char_width: f32) -> InjectedText {
+    let column = column.saturating_sub(1).min(line.chars().count());
+    // `getLineFirstNonWhitespaceColumn() >= startColumn`.
+    let start_of_line = line.chars().take(column).all(|c| c == ' ' || c == '\t');
+    let columns = if start_of_line { 0. } else { (0.9 * 16. + 4.) / char_width };
+    InjectedText { position: Position::new(index, column), columns, content: "\u{EB8B}".into(), wrap: WrapWidth::Fixed, owner: InjectionOwner::StackFrameColumn, id: usize::from(start_of_line), at_range_start: true }
 }
 
 /// breakpointWidget.ts `availableBreakpoints`: the source breakpoints but the edited one and logpoints.

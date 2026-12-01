@@ -15,7 +15,7 @@ use super::testing_item_menu::result_state_context;
 use super::testing_view::state_icon;
 use crate::commands::Outcome;
 use crate::diff_editor::{DIFF_EDITOR_SCHEME, DiffInput, Side};
-use crate::editor::{TEST_RESULTS_GROUP, TextDocument};
+use crate::editor::{OpenEditor, PeekOwner, TEST_RESULTS_GROUP, TextDocument};
 use crate::markdown::MarkdownString;
 use crate::menus::{MenuAction, MenuId, menu_actions, menu_group_actions};
 use crate::testing::{GROUP_DEBUG, GROUP_RUN, ResultState, TEST_DATA_SCHEME, TestResult, parent_id};
@@ -137,6 +137,31 @@ fn is_plain_text_message(message: &Value) -> bool {
     message["message"].is_string() && message["type"] != 1 && !is_diffable(message)
 }
 
+/// callStackWidget.ts `CallStackFrame` of a message's `ITestMessageStackFrame`: its source by scheme and path,
+/// its 1-based line and column, each 1 when the frame has no position.
+#[derive(Clone, Debug, PartialEq)]
+pub struct CallStackFrame {
+    pub label: String,
+    pub source: Option<(String, PathBuf)>,
+    pub line: usize,
+    pub column: usize,
+}
+
+/// A header of the call stack widget: the message's frame (`CustomRenderer`), a frame with a source and its code
+/// editor (`FrameCodeRenderer`) or one without (`MissingCodeRenderer`), `icon` None for a file's icon.
+#[derive(Debug)]
+pub(super) struct CallStackRow {
+    pub icon: Option<&'static str>,
+    pub label: String,
+    pub suffix: Option<String>,
+    pub description: Option<String>,
+    pub editor: Option<u32>,
+}
+
+/// callStackWidget.ts `CONTEXT_LINES` around a frame's line, and `CALL_STACK_WIDGET_HEADER_HEIGHT`.
+const CONTEXT_LINES: usize = 2;
+const CALL_STACK_HEADER_HEIGHT: f32 = 24.;
+
 /// testingUri.ts `TestUriParts` of a message's models.
 const MESSAGE_PART: &str = "TestFailureMessage";
 const EXPECTED_PART: &str = "ExpectedOutput";
@@ -229,7 +254,7 @@ impl Workbench {
         self.commands.register("_testing.results.showOutput", |workbench, args, _, cx| {
             let (Some(result), Some(task)) = (args.first().and_then(Value::as_str), args.get(1).and_then(Value::as_u64)) else { return Outcome::done() };
             let (result, task) = (result.to_owned(), task as usize);
-            workbench.testing_view.results_subject = Some(match args.get(2).and_then(Value::as_str) {
+            workbench.show_results_subject(match args.get(2).and_then(Value::as_str) {
                 Some(test) => InspectSubject::Output { result, task, test: test.to_owned() },
                 None => InspectSubject::Task { result, task },
             });
@@ -247,6 +272,24 @@ impl Workbench {
             workbench.select_range(&path, range, cx);
             Outcome::done()
         });
+        // callStackWidget.ts `callStackWidget.goToFile`: the frame's file at its position.
+        self.commands.register("callStackWidget.goToFile", |workbench, args, window, cx| {
+            let Some(path) = args.first().and_then(|location| location["uri"]["path"].as_str()).map(std::path::PathBuf::from) else { return Outcome::done() };
+            let range = &args[0]["range"];
+            let at = |key: &str| range[key].as_u64().unwrap_or(1) as usize;
+            workbench.open_file(path.clone(), true, window, cx);
+            let range = crate::anything_quick_access::TextRange { start_line_number: at("startLineNumber"), start_column: at("startColumn"), end_line_number: at("endLineNumber"), end_column: at("endColumn") };
+            workbench.select_range(&path, range, cx);
+            Outcome::done()
+        });
+        // testResultsViewContent.ts `runInLast` of a message's test: its current item in the group.
+        for (id, group) in [("testing.callStack.run", GROUP_RUN), ("testing.callStack.debug", GROUP_DEBUG)] {
+            self.commands.register(id, move |workbench, args, window, cx| {
+                let Some(test) = args.first().and_then(Value::as_str).filter(|test| workbench.testing.collection.items.contains_key(*test)) else { return Outcome::done() };
+                workbench.run_or_notify(&[test.to_owned()], group, window, cx);
+                Outcome::done()
+            });
+        }
         self.commands.register("vscode.revealTest", |workbench, args, window, cx| {
             if let Some(id) = args.first().and_then(Value::as_str) {
                 workbench.reveal_test(id, window, cx);
@@ -595,8 +638,105 @@ impl Workbench {
             }
             _ => return,
         };
+        self.show_results_subject(subject);
+    }
+
+    /// testResultsViewContent.ts `reveal`: the subject's content and its call stack.
+    pub(super) fn show_results_subject(&mut self, subject: InspectSubject) {
         self.testing_view.results_subject = Some(subject);
         self.show_message_editor();
+        self.show_call_stack();
+    }
+
+    /// `setCallStackFrames` with `MessageSubject.stack`: an error message's stack frames, each with a source in a
+    /// read-only code editor of its file (`FrameCodeRenderer`) showing its line and `CONTEXT_LINES` around it.
+    fn show_call_stack(&mut self) {
+        let frames = self.subject_stack();
+        let old = std::mem::replace(&mut self.testing_view.call_stack, frames);
+        self.testing_view.call_stack_collapsed.clear();
+        if old.is_empty() && self.testing_view.call_stack.is_empty() {
+            return;
+        }
+        self.editors.ensure_detached_group(TEST_RESULTS_GROUP);
+        self.with_group(TEST_RESULTS_GROUP, |workbench| {
+            for index in 0..old.len() {
+                workbench.drop_peek_editor(PeekOwner::CallStackFrame(index));
+            }
+            for (index, frame) in workbench.testing_view.call_stack.clone().into_iter().enumerate() {
+                let Some((scheme, path)) = frame.source else { continue };
+                if workbench.editors.model(&scheme, &path).is_none() {
+                    // `createModelReference` of a file that cannot be read rejects: the frame has no editor.
+                    let read = (scheme == "file").then(|| TextDocument::read(&path, &workbench.languages, &workbench.settings.lock().unwrap()));
+                    let Some(Ok(document)) = read else { continue };
+                    workbench.editors.open_model(document);
+                }
+                let editor = &mut workbench.editors.show_in_peek_editor(PeekOwner::CallStackFrame(index), &scheme, &path, || unreachable!("the model is open")).editor;
+                let count = editor.document().lines.len();
+                // `setupEditorAfterModel`: lines 1 to `line - CONTEXT_LINES - 1` (at least line 1) and from `line + CONTEXT_LINES + 1` hidden.
+                let before = 0..frame.line.saturating_sub(CONTEXT_LINES + 1).max(1);
+                editor.folding.set_hidden_areas(vec![before, (frame.line + CONTEXT_LINES).min(count)..count]);
+            }
+        });
+    }
+
+    /// callStackWidget.ts `setupEditorAfterModel`: each frame's editor marks its frame's column, 1 too. The marker's
+    /// width is in columns of `char_width`, which the results group's viewport lacks until its editors draw.
+    pub(super) fn sync_call_stack_frame_columns(&mut self, char_width: f32) {
+        for (index, frame) in self.testing_view.call_stack.iter().enumerate() {
+            let Some(peek) = self.editors.peek_editors.iter_mut().find(|peek| peek.owner == PeekOwner::CallStackFrame(index)) else { continue };
+            let line = frame.line.saturating_sub(1);
+            let Some(text) = peek.editor.document().lines.get(line).cloned() else { continue };
+            let wanted = super::breakpoint_widget::stack_frame_column(&text, line, frame.column, char_width);
+            let current: Vec<_> = peek.editor.injected_text.iter().filter(|injection| injection.owner == crate::editor::injected_text::InjectionOwner::StackFrameColumn).collect();
+            if current != [&wanted] {
+                peek.editor.set_injected_text(crate::editor::injected_text::InjectionOwner::StackFrameColumn, vec![wanted]);
+            }
+        }
+    }
+
+    /// testResultsSubject.ts `MessageSubject.stack`: the stack trace of an opened error message.
+    fn subject_stack(&self) -> Vec<CallStackFrame> {
+        let Some(InspectSubject::Message { result, task, test, message }) = &self.testing_view.results_subject else { return Vec::new() };
+        let message = &self.result_by_id(result).expect("the subject is a result's").items[test].tasks[*task].messages[*message];
+        if !is_error_message(message) {
+            return Vec::new();
+        }
+        let mut frames = Vec::new();
+        for frame in message["stackTrace"].as_array().into_iter().flatten() {
+            let source = super::host_requests::uri_parts(&frame["uri"]).ok().map(|(scheme, path)| (scheme.to_owned(), path));
+            let at = |key: &str| frame["position"][key].as_u64().map_or(1, |value| value as usize);
+            frames.push(CallStackFrame { label: frame["label"].as_str().unwrap_or_default().to_owned(), source, line: at("lineNumber"), column: at("column") });
+        }
+        frames
+    }
+
+    /// The call stack frame whose code editor `editor` is.
+    pub(super) fn call_stack_frame(&self, editor: &OpenEditor) -> Option<&CallStackFrame> {
+        let peek = self.editors.peek_editors.iter().find(|peek| peek.editor.model_id == editor.model_id)?;
+        let PeekOwner::CallStackFrame(index) = peek.owner else { return None };
+        self.testing_view.call_stack.get(index)
+    }
+
+    /// The call stack widget's headers, none without a stack: the message's frame (`MessageStackFrame`: the testing
+    /// view icon and the test's label), then each frame, by `ResourceLabel.setFile` with a source, else its name,
+    /// the line as the label's `range` suffix and `Line {0} column {1}`.
+    pub(super) fn results_call_stack_rows(&self) -> Vec<CallStackRow> {
+        let Some(InspectSubject::Message { result, test, .. }) = &self.testing_view.results_subject else { return Vec::new() };
+        let Some(item) = self.result_by_id(result).and_then(|result| result.items.get(test)).filter(|_| !self.testing_view.call_stack.is_empty()) else { return Vec::new() };
+        let label = item.item["label"].as_str().unwrap_or_default().to_owned();
+        let mut rows = vec![CallStackRow { icon: Some("beaker"), label, suffix: None, description: None, editor: None }];
+        for (index, frame) in self.testing_view.call_stack.iter().enumerate() {
+            rows.push(match &frame.source {
+                Some((_, path)) => {
+                    let label = path.file_name().map(|name| name.to_string_lossy().into_owned()).unwrap_or_default();
+                    let folder = path.parent().map(|folder| crate::quick_input::path_label(folder, self.workspace())).filter(|folder| !folder.is_empty() && folder != ".");
+                    let editor = self.editors.peek_editor(PeekOwner::CallStackFrame(index)).map(|editor| editor.model_id);
+                    CallStackRow { icon: None, label, suffix: None, description: folder, editor }
+                }
+                None => CallStackRow { icon: Some("file-binary"), label: frame.label.clone(), suffix: Some(format!(":{}", frame.line)), description: Some(format!("Line {} column {}", frame.line, frame.column)), editor: None },
+            });
+        }
+        rows
     }
 
     /// testResultsOutput.ts `DiffContentProvider` and `PlainTextMessagePeek` `update`: a diffable message opens its
@@ -849,29 +989,160 @@ impl Workbench {
             .child(self.hover_target(gpui::SharedString::from(format!("results-action-hover-{}", action.title)), HoverContent::Text(action.title), HoverOptions::action_item()))
     }
 
+    /// The subject, with the call stack widget around it when it has a stack; its code editors draw in the results group.
+    fn results_content(&mut self, window: &mut Window, cx: &mut Context<Self>) -> gpui::Stateful<Div> {
+        if self.message_editor().is_none() && self.testing_view.call_stack.is_empty() {
+            return self.results_subject_view(window, cx);
+        }
+        let body = |workbench: &mut Self, window: &mut Window, cx: &mut Context<Self>| {
+            // A diff's side and the frames' code editors draw unfocused before the body, as editor_groups.rs `editor_group_body` does.
+            workbench.draw_unfocused_code_editors(window, cx);
+            let body = match workbench.testing_view.call_stack.is_empty() {
+                true => workbench.results_subject_view(window, cx),
+                false => workbench.call_stack_view(window, cx),
+            };
+            workbench.unfocused_code_editors_placed();
+            // callStackWidget.ts hosts the message and the frames in list rows, so the pane's list row inset applies.
+            div().flex_1().min_w_0().flex().px(px(workbench.pane_row_inset())).child(body)
+        };
+        let body = match self.editors.id == TEST_RESULTS_GROUP {
+            true => body(self, window, cx),
+            false => self.swapped_group_body(TEST_RESULTS_GROUP, body, window, cx),
+        };
+        div().id("test-results-content").flex_1().min_w_0().flex().child(body)
+    }
+
+    /// callStackWidget.ts `CallStackWidget` of the message's frame and its stack: each frame a list row of a 24px
+    /// header over its content (callStackWidget.css `.multiCallStackFrame`), none while collapsed: the message at
+    /// its content height (`IPeekOutputRenderer.layout` with `hasMultipleFrames`), a frame's code editor at its own.
+    fn call_stack_view(&mut self, window: &mut Window, cx: &mut Context<Self>) -> gpui::Stateful<Div> {
+        let char_width = self.results_call_stack_rows().iter().find_map(|row| row.editor).and_then(|id| self.editors.editor_by_id(id)).map(|editor| self.editor_metrics(editor, window).char_width);
+        if let Some(char_width) = char_width {
+            self.sync_call_stack_frame_columns(char_width);
+        }
+        let viewport = crate::editor::Viewport { top_whitespace: 0., ..self.editors.viewport };
+        let content_height = |editor: &OpenEditor| editor.line_top(editor.view_line_count(), viewport);
+        let mut list = div().id("test-results-call-stack").flex_1().min_w_0().overflow_y_scroll().flex().flex_col();
+        for (index, row) in self.results_call_stack_rows().into_iter().enumerate() {
+            let collapsible = index == 0 || self.testing_view.call_stack[index - 1].source.is_some();
+            let collapsed = self.testing_view.call_stack_collapsed.contains(&index);
+            list = list.child(self.call_stack_header(index, &row, collapsible, collapsed, window, cx));
+            if collapsed {
+                continue;
+            }
+            if index == 0 {
+                let height = self.message_editor().map(|editor| match self.editors.diffs.get(&editor.model_id) {
+                    Some(diff) => [&diff.original_editor, &diff.modified_editor].into_iter().flatten().map(content_height).fold(0., f32::max),
+                    None => content_height(editor),
+                });
+                let message = self.results_subject_view(window, cx);
+                list = list.child(div().flex_none().flex().when_some(height, |message, height| message.h(px(height))).child(message));
+            } else if let Some(editor) = row.editor.and_then(|id| self.editors.editor_by_id(id)) {
+                list = list.child(div().flex_none().h(px(content_height(editor))).flex().child(self.embedded_code_editor(editor, window, cx)));
+            }
+        }
+        list
+    }
+
+    /// callStackWidget.ts `makeFrameElements` header: the collapse button (the title toggles too), the
+    /// `ResourceLabel` and the frame's toolbar: `MenuId.TestCallStack` for the message's frame with the test's
+    /// capabilities as `capabilityContextKeys`, `MenuId.DebugCallStackToolbar` for a frame's code.
+    fn call_stack_header(&self, index: usize, row: &CallStackRow, collapsible: bool, collapsed: bool, window: &Window, cx: &mut Context<Self>) -> gpui::Stateful<Div> {
+        let foreground = self.color("foreground");
+        let icon_foreground = self.foreground_or("icon.foreground");
+        let toggle = move |workbench: &mut Self, cx: &mut Context<Self>| {
+            let collapsed = &mut workbench.testing_view.call_stack_collapsed;
+            if !collapsed.remove(&index) {
+                collapsed.insert(index);
+            }
+            cx.notify();
+        };
+        let chevron = if collapsed { "chevron-right" } else { "chevron-down" };
+        let collapse = div().id(("call-stack-collapse", index)).w(px(16.)).flex_none().when(collapsible, |button| {
+            button.cursor_pointer().child(self.icon(chevron, 16., 16., icon_foreground)).on_click(cx.listener(move |workbench, _: &ClickEvent, _, cx| toggle(workbench, cx)))
+        });
+        let frame = index.checked_sub(1).map(|frame| &self.testing_view.call_stack[frame]);
+        let icon = match (row.icon, frame.and_then(|frame| frame.source.as_ref())) {
+            (Some(icon), _) => Some(self.icon(icon, 16., 16., icon_foreground)),
+            (None, Some((_, path))) => self.file_icons.as_ref().and_then(|icons| icons.file_icon(path, self.languages.language_of(path, ""), self.theme.kind, 13., CALL_STACK_HEADER_HEIGHT, foreground)),
+            (None, None) => None,
+        };
+        let mut label = div().flex().items_baseline().whitespace_nowrap().child(row.label.clone()).children(row.suffix.clone());
+        if let Some(description) = &row.description {
+            label = label.child(super::icon_label::label_description().opacity(0.7).child(description.clone()));
+        }
+        let title = div()
+            .id(("call-stack-title", index))
+            .flex_1()
+            .min_w_0()
+            .overflow_hidden()
+            .flex()
+            .items_center()
+            .children(icon.map(|icon| icon.mr(px(6.))))
+            .child(label)
+            .when(collapsible, |title| title.cursor_pointer().on_click(cx.listener(move |workbench, _: &ClickEvent, _, cx| toggle(workbench, cx))));
+        let mut actions = div().flex_none().flex().items_center().gap(px(8.)).mr(px(12.));
+        for (id, title, args) in self.call_stack_actions(frame, window) {
+            actions = actions.child(self.command_button(&id, title, args, icon_foreground, cx));
+        }
+        div()
+            .id(("call-stack-header", index))
+            .h(px(CALL_STACK_HEADER_HEIGHT))
+            .flex_none()
+            .flex()
+            .items_center()
+            .px(px(5.))
+            .border_t_1()
+            .when(collapsed, |header| header.border_b_1())
+            .border_color(self.color("multiDiffEditor.border"))
+            .bg(self.color("multiDiffEditor.headerBackground"))
+            .text_color(foreground)
+            .text_size(px(13.))
+            .child(collapse)
+            .child(title)
+            .child(actions)
+    }
+
+    /// The commands of a frame's toolbar, with the arguments its `context` gives them: the subject's test, or the
+    /// frame's location.
+    fn call_stack_actions(&self, frame: Option<&CallStackFrame>, window: &Window) -> Vec<(String, String, Vec<Value>)> {
+        let (menu, context, args) = match frame {
+            None => {
+                let Some(InspectSubject::Message { test, .. }) = &self.testing_view.results_subject else { return Vec::new() };
+                let capabilities = self.test_capabilities(test);
+                let mut context = self.key_context(window);
+                context.insert("testing.hasRunnableTests".into(), json!(capabilities & GROUP_RUN != 0));
+                context.insert("testing.hasDebuggableTests".into(), json!(capabilities & GROUP_DEBUG != 0));
+                (MenuId::TestCallStack, context, vec![json!(test)])
+            }
+            Some(CallStackFrame { source: Some((scheme, path)), line, column, .. }) => {
+                let uri = json!({ "$mid": 1, "scheme": scheme, "path": path });
+                let range = json!({ "startLineNumber": line, "startColumn": column, "endLineNumber": line, "endColumn": column });
+                (MenuId::DebugCallStackToolbar, self.key_context(window), vec![json!({ "uri": uri, "range": range })])
+            }
+            Some(_) => return Vec::new(),
+        };
+        let mut actions = Vec::new();
+        for action in menu_actions(&self.menus, menu, &context) {
+            if let MenuAction::Command { id, title, .. } = action {
+                actions.push((id, title, args.clone()));
+            }
+        }
+        actions
+    }
+
     /// The subject: a diffable message in its diff editor, a plain text one in its code editor, else a task's or a
     /// test's output as plain lines; a message with testResultsViewContent.ts `populateFloatingClick`'s button.
-    fn results_content(&mut self, window: &mut Window, cx: &mut Context<Self>) -> gpui::Stateful<Div> {
+    fn results_subject_view(&mut self, window: &mut Window, cx: &mut Context<Self>) -> gpui::Stateful<Div> {
         if self.message_editor().is_some() {
-            let body = |workbench: &mut Self, window: &mut Window, cx: &mut Context<Self>| {
-                // A diff's unfocused side editor draws before the body, as editor_groups.rs `editor_group_body` does.
-                workbench.draw_unfocused_code_editors(window, cx);
-                let editor = workbench.editors.active().expect("the message's editor");
-                let body = div().flex_1().min_h_0().flex().flex_col();
-                let body = match workbench.editors.active_diff() {
-                    Some(diff) => body.child(workbench.diff_editor_body(diff, diff.modified_editor.as_ref().unwrap_or(editor), window, cx)),
-                    None => body.child(workbench.text_area(editor, window, cx)),
-                };
-                workbench.unfocused_code_editors_placed();
-                body
-            };
-            let editor = match self.editors.id == TEST_RESULTS_GROUP {
-                true => body(self, window, cx),
-                false => self.swapped_group_body(TEST_RESULTS_GROUP, body, window, cx),
+            let editor = self.editors.active().expect("the message's editor");
+            let body = div().flex_1().min_h_0().flex().flex_col();
+            let body = match self.editors.active_diff() {
+                Some(diff) => body.child(self.diff_editor_body(diff, diff.modified_editor.as_ref().unwrap_or(editor), window, cx)),
+                None => body.child(self.text_area(editor, window, cx)),
             };
             let floating = self.results_floating_button(window, cx);
-            // callStackWidget.ts hosts the message in a list row, so the pane's list row inset applies.
-            return div().id("test-results-output").flex_1().min_w_0().relative().px(px(self.pane_row_inset())).flex().flex_col().child(editor).children(floating);
+            return div().id("test-results-output").flex_1().min_w_0().relative().flex().flex_col().child(body).children(floating);
         }
         if let Some(output) = self.terminal_output() {
             let id = self.write_results_terminal(output);
