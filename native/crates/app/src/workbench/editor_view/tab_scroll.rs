@@ -129,7 +129,7 @@ impl Workbench {
                     .pt(px(1.))
                     .h(px(height + 1.))
                     // connectedEditorTabs.css `.connected-tab-last`: the last tab keeps its shoulder and stroke after it.
-                    .when(!upper, |tabs| tabs.pr(px(CONNECTED_TAB_RADIUS + 1.)))
+                    .when(!upper && self.connected_editor_tabs(), |tabs| tabs.pr(px(CONNECTED_TAB_RADIUS + 1.)))
                     .flex()
                     .overflow_x_scroll()
                     .track_scroll(&scroll.handle)

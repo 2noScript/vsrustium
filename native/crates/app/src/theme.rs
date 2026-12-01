@@ -436,10 +436,15 @@ fn less_prominent(color: Rgba, background: Rgba, factor: f32, transparency: f32)
     from_hsla(h, s, l, round3(a * transparency as f64))
 }
 
-/// CSS `color-mix(in srgb, color amount, background)`.
+/// CSS `color-mix(in srgb, color amount, background)`, interpolated premultiplied: a mix with `transparent` keeps the
+/// color and lowers its alpha.
 pub(crate) fn color_mix(color: Rgba, amount: f32, background: Rgba) -> Rgba {
-    let mix = |c: f32, b: f32| c * amount + b * (1. - amount);
-    Rgba { r: mix(color.r, background.r), g: mix(color.g, background.g), b: mix(color.b, background.b), a: mix(color.a, background.a) }
+    let a = color.a * amount + background.a * (1. - amount);
+    if a == 0. {
+        return gpui::transparent_black().into();
+    }
+    let mix = |c: f32, b: f32| (c * color.a * amount + b * background.a * (1. - amount)) / a;
+    Rgba { r: mix(color.r, background.r), g: mix(color.g, background.g), b: mix(color.b, background.b), a }
 }
 
 /// `Color.makeOpaque`: RGBA's `_clampUint8` truncates each blended byte (`| 0`). The alpha is RGBA's, rounded to 3
@@ -651,6 +656,10 @@ fn registry_default(key: &str, kind: ThemeKind) -> ColorValue {
         // oneOf(list.inactiveSelectionForeground, foreground), and the first has no default.
         "modernTab.activeForeground" => (Key("foreground"), Key("foreground"), Key("foreground")),
         "modernEditorTab.activeForeground" => (Key("modernTab.activeForeground"), Key("modernTab.activeForeground"), Key("modernTab.activeForeground")),
+        "modernEditorTab.activeBackground" => (Key("modernTab.activeBackground"), Key("modernTab.activeBackground"), Key("modernTab.activeBackground")),
+        "modernEditorTab.inactiveBackground" => (Hex("#0000"), Hex("#0000"), Hex("#0000")),
+        "modernEditorTab.hoverBackground" => (Key("modernTab.hoverBackground"), Key("modernTab.hoverBackground"), Key("modernTab.hoverBackground")),
+        "modernEditorTab.activeHoverBackground" => (Key("modernEditorTab.hoverBackground"), Key("modernEditorTab.hoverBackground"), Key("modernEditorTab.hoverBackground")),
         "modernActivityBarItem.activeBackground" => (Key("modernTab.activeBackground"), Key("modernTab.activeBackground"), Key("modernTab.activeBackground")),
         "modernActivityBar.background" => (Key("activityBar.background"), Key("activityBar.background"), Key("activityBar.background")),
         "modernActivityBar.inactiveBackground" => (Key("modernActivityBar.background"), Key("modernActivityBar.background"), Key("modernActivityBar.background")),
@@ -1084,6 +1093,10 @@ fn hc_light_default(key: &str) -> ColorValue {
         "modernTab.activeBackground" => Key("list.inactiveSelectionBackground"),
         "modernTab.activeForeground" => Key("foreground"),
         "modernEditorTab.activeForeground" => Key("modernTab.activeForeground"),
+        "modernEditorTab.activeBackground" => Key("modernTab.activeBackground"),
+        "modernEditorTab.inactiveBackground" => Hex("#0000"),
+        "modernEditorTab.hoverBackground" => Key("modernTab.hoverBackground"),
+        "modernEditorTab.activeHoverBackground" => Key("modernEditorTab.hoverBackground"),
         "modernActivityBarItem.activeBackground" => Key("modernTab.activeBackground"),
         "modernActivityBar.background" => Key("activityBar.background"),
         "modernActivityBar.inactiveBackground" => Key("modernActivityBar.background"),
@@ -1568,6 +1581,10 @@ mod tests {
         let mixed = color_mix(parse_hex("#CCCCCC").unwrap(), 0.06, parse_hex("#2B2B2B").unwrap());
         assert!((mixed.r - 0.20651).abs() < 0.0001, "{mixed:?}");
         assert_eq!(mixed.a, 1.);
+        // tabs.css `color-mix(in srgb, var(--vscode-foreground) 50%, transparent)`: the reference's pill label is #727272
+        // over #181818, the foreground at half alpha.
+        let half = color_mix(parse_hex("#CCCCCC").unwrap(), 0.5, gpui::transparent_black().into());
+        assert_eq!((half.r, half.a), (parse_hex("#CCCCCC").unwrap().r, 0.5));
     }
 
     #[test]

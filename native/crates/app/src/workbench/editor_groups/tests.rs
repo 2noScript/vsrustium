@@ -528,3 +528,56 @@ fn a_shrink_sticky_tab_drops_its_name_before_its_badge(cx: &mut TestAppContext) 
     assert!(badge.right() > label.right());
     std::fs::remove_dir_all(dir).unwrap();
 }
+
+/// modernUI tabs.css with `workbench.experimental.modernUIEditorTabStyle: pill` (ui-pair bugs/pill-tabs.json): the
+/// strip has 2px before its first tab, each tab a 24px pill 4px below the strip's top and 2px in from the tab's sides,
+/// 26px of each after its name for the close action, shown or not, and a divider before
+/// every tab but the first, the active one's neighbor included.
+#[gpui::test]
+fn the_pill_tab_style_draws_floating_pills(cx: &mut TestAppContext) {
+    let (dir, workbench, cx) = workbench_with("pill", &["a.txt", "b.txt", "c.txt"], cx);
+    workbench.update(cx, |workbench, cx| {
+        let settings = config::service::Settings::load(config::registry::Registry::with_extensions(&[]), dir.join("User"), None);
+        workbench.settings = std::sync::Arc::new(std::sync::Mutex::new(settings));
+        std::fs::create_dir_all(dir.join("User")).unwrap();
+        std::fs::write(dir.join("User/settings.json"), r#"{ "workbench.experimental.modernUIEditorTabStyle": "pill" }"#).unwrap();
+        workbench.reload_changed_settings_files(cx);
+        workbench.editors.activate(0);
+        workbench.editors_changed(cx);
+    });
+    cx.run_until_parked();
+    let strip = cx.debug_bounds("editor-tab-strip").expect("the tab strip");
+    let active = cx.debug_bounds("tab-pill-0").expect("the active tab's pill");
+    assert_eq!((active.left() - strip.left(), active.top() - strip.top(), active.size.height), (gpui::px(4.), gpui::px(4.), gpui::px(24.)));
+    let name = cx.debug_bounds("tab-name-0").unwrap();
+    assert_eq!(active.right() - name.right(), gpui::px(26.));
+    let inactive = cx.debug_bounds("tab-pill-1").expect("an inactive tab's pill");
+    assert_eq!(inactive.right() - cx.debug_bounds("tab-name-1").unwrap().right(), gpui::px(26.));
+    assert_eq!(inactive.left() - active.right(), gpui::px(4.), "2px of each tab between the pills");
+    assert!(cx.debug_bounds("tab-divider-0").is_none());
+    assert!(cx.debug_bounds("tab-divider-1").is_some(), "the active tab's neighbor has a divider too");
+    std::fs::remove_dir_all(dir).unwrap();
+}
+
+/// tabs.css `two-tab-bars` with pills: both bars are 32px high, the pinned bar's pills 6px below its top and the
+/// lower bar's 2px below its own, so 4px separate the two rows where two 32px bars would leave 8px.
+#[gpui::test]
+fn pills_on_separate_rows_keep_a_4px_gap(cx: &mut TestAppContext) {
+    let (dir, workbench, cx) = workbench_with("pill-rows", &["a.txt", "b.txt", "c.txt"], cx);
+    workbench.update(cx, |workbench, cx| {
+        let settings = config::service::Settings::load(config::registry::Registry::with_extensions(&[]), dir.join("User"), None);
+        workbench.settings = std::sync::Arc::new(std::sync::Mutex::new(settings));
+        std::fs::create_dir_all(dir.join("User")).unwrap();
+        std::fs::write(dir.join("User/settings.json"), r#"{ "workbench.experimental.modernUIEditorTabStyle": "pill", "workbench.editor.pinnedTabsOnSeparateRow": true }"#).unwrap();
+        workbench.reload_changed_settings_files(cx);
+        workbench.editors.activate(0);
+        workbench.editors_changed(cx);
+    });
+    run(&workbench, "workbench.action.pinEditor", cx);
+    let strip = cx.debug_bounds("editor-tab-strip").expect("the lower bar");
+    let pinned = cx.debug_bounds("tab-pill-0").expect("the pinned tab's pill");
+    let lower = cx.debug_bounds("tab-pill-1").expect("a lower tab's pill");
+    assert_eq!((pinned.top() - (strip.top() - gpui::px(32.)), lower.top() - strip.top()), (gpui::px(6.), gpui::px(2.)));
+    assert_eq!(lower.top() - pinned.bottom(), gpui::px(4.));
+    std::fs::remove_dir_all(dir).unwrap();
+}

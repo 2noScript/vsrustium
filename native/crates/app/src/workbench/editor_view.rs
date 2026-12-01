@@ -185,13 +185,15 @@ impl Workbench {
         // multieditortabscontrol.css: .editor-actions is cursor default, its action items pointer (actionbar.css).
         // Centered above the strip's bottom border, as the tabs are.
         let actions = self.editor_title_toolbar(window, cx).map(|actions| actions.cursor_default().h(px(TAB_STRIP_HEIGHT - 1.)).px(px(4.)).gap(px(4.)));
-        // The line under the strip (tabs-border-bottom) runs below the shoulders; the active fill covers it.
-        let bottom_line = div().absolute().bottom_0().left_0().right_0().h(px(1.)).bg(self.connected_tab_border());
+        // The line under the strip (tabs-border-bottom) runs below the shoulders; the active fill covers it. Pills
+        // float without it (modernUI tabs.css `--modern-ui-editor-tabs-border: transparent`).
+        let connected = self.connected_editor_tabs();
+        let bottom_line = connected.then(|| div().absolute().bottom_0().left_0().right_0().h(px(1.)).bg(self.connected_tab_border()));
         // multiRowEditorTabsControl.ts: with `workbench.editor.pinnedTabsOnSeparateRow` the sticky tabs get a bar of
         // their own above the others while the group has both (`two-tab-bars`); only the lower bar has the actions.
         let count = self.editors.editors.len();
         let sticky_count = self.editors.sticky_count();
-        let two_bars = sticky_count > 0 && sticky_count < count && self.setting("workbench.editor.pinnedTabsOnSeparateRow") == json!(true);
+        let two_bars = self.two_tab_bars();
         let lower_tabs = if two_bars { sticky_count..count } else { 0..count };
         // editortabscontrol.css: the whole title, tabs and their close buttons included, is cursor pointer.
         let lower = div()
@@ -201,24 +203,25 @@ impl Workbench {
             .flex_none()
             .cursor_pointer()
             .flex()
-            .bg(self.tab_strip_background())
+            .map(|lower| match connected {
+                true => lower.bg(self.tab_strip_background()),
+                // tabs.css: the pills' strip is editorGroupHeader.tabsBackground over the editor's, 2px in from the start.
+                false => lower.bg(self.pill_tab_strip_background()).pl(px(2.)),
+            })
             .when(!two_bars, |lower| self.clip_to_part_corners(lower))
-            .child(bottom_line)
+            .children(bottom_line)
             .child(self.tab_bar_tabs(lower_tabs, false, TAB_STRIP_HEIGHT, window, cx))
             .children(actions);
         if !two_bars {
             return lower;
         }
         // connectedEditorTabs.css `.connected-tab-upper-bar`: 2px above and before its tabs, none of them connected.
-        let upper = div()
-            .h(px(UPPER_TAB_BAR_HEIGHT))
-            .flex_none()
-            .cursor_pointer()
-            .pt(px(2.))
-            .pl(px(2.))
-            .flex()
-            .bg(self.tab_strip_background())
-            .child(self.tab_bar_tabs(0..sticky_count, true, UPPER_TAB_BAR_HEIGHT - 2., window, cx));
+        // tabs.css: pills keep both bars 32px high and shift their fills instead.
+        let upper = div().flex_none().cursor_pointer().pl(px(2.)).flex();
+        let upper = match connected {
+            true => upper.h(px(UPPER_TAB_BAR_HEIGHT)).pt(px(2.)).bg(self.tab_strip_background()).child(self.tab_bar_tabs(0..sticky_count, true, UPPER_TAB_BAR_HEIGHT - 2., window, cx)),
+            false => upper.h(px(TAB_STRIP_HEIGHT)).bg(self.pill_tab_strip_background()).child(self.tab_bar_tabs(0..sticky_count, true, TAB_STRIP_HEIGHT, window, cx)),
+        };
         div().flex_none().flex().flex_col().child(self.clip_to_part_corners(upper)).child(lower)
     }
 
@@ -477,6 +480,24 @@ impl Workbench {
             .expect("editor.background has a registry default")
     }
 
+    /// modernUI.contribution.ts `useConnectedEditorTabs`: `workbench.experimental.modernUIEditorTabStyle` is `connected`,
+    /// else the tabs are tabs.css pills.
+    pub(super) fn connected_editor_tabs(&self) -> bool {
+        self.setting("workbench.experimental.modernUIEditorTabStyle") == json!("connected")
+    }
+
+    /// multiRowEditorTabsControl.ts `two-tab-bars`: `workbench.editor.pinnedTabsOnSeparateRow` with both sticky and
+    /// other tabs in the group.
+    fn two_tab_bars(&self) -> bool {
+        let sticky_count = self.editors.sticky_count();
+        sticky_count > 0 && sticky_count < self.editors.editors.len() && self.setting("workbench.editor.pinnedTabsOnSeparateRow") == json!(true)
+    }
+
+    fn pill_tab_strip_background(&self) -> Rgba {
+        let editor = self.color("editor.background");
+        self.theme.color("editorGroupHeader.tabsBackground").map_or(editor, |tabs| crate::theme::make_opaque(tabs, editor))
+    }
+
     /// `--modern-ui-connected-tab-border`: the header's tabs border; in high contrast the focus border of the active group.
     fn connected_tab_border(&self) -> Rgba {
         match self.theme.kind {
@@ -594,16 +615,29 @@ impl Workbench {
     fn tab(&self, index: usize, active: bool, row: TabRow, window: &Window, cx: &mut Context<Self>) -> Div {
         let editor = &self.editors.editors[index];
         let upper = row == TabRow::Upper;
+        // tabs.css: a pill's 24px content sits in the tab's transparent border-block, 4px above it, 6px in the pinned
+        // tabs' own bar and 2px in the bar below it (`two-tab-bars`).
+        let pill_top = (!self.connected_editor_tabs()).then(|| match row {
+            TabRow::Upper => 6.,
+            TabRow::Main { .. } if self.two_tab_bars() => 2.,
+            TabRow::Main { .. } => 4.,
+        });
+        let pill = pill_top.is_some();
         // connectedEditorTabs.css: the upper bar's tabs are 28px high, their label and icon 2px from the top.
-        let content_top = if upper { 2. } else { 3.5 };
+        let content_top = match (pill_top, upper) {
+            (Some(top), _) => top,
+            (None, true) => 2.,
+            (None, false) => 3.5,
+        };
         // Compact sticky tabs show only the icon and no actions, shrink ones cut the label.
         let sticky_sizing = self.sticky_tab_width(index);
         let compact = sticky_sizing == Some(28.);
         let readonly = self.readonly(&editor.document().scheme, &editor.document().path).is_some();
         let action_foreground = match active {
             true => self.foreground_or("modernEditorTab.activeForeground"),
-            // modernUI tabs.css: high contrast keeps `color-mix(foreground 50%, transparent)`, the others tab.inactiveForeground.
-            false if self.theme.kind.is_high_contrast() => crate::theme::color_mix(self.color("foreground"), 0.5, gpui::transparent_black().into()),
+            // modernUI tabs.css: `color-mix(foreground 50%, transparent)`, which connected tabs outside high contrast
+            // replace with tab.inactiveForeground.
+            false if pill || self.theme.kind.is_high_contrast() => crate::theme::color_mix(self.color("foreground"), 0.5, gpui::transparent_black().into()),
             false => self.foreground_or("tab.inactiveForeground"),
         };
         // modernUI tabs.css `.tab:hover:not(.active)`: the label and the action in modernEditorTab.hoverForeground.
@@ -704,6 +738,9 @@ impl Workbench {
         let action_bar = !self.editor_groups.drawing_inactive;
         let close = if action_bar { self.action_bar_item_with_tab_stop(TAB_ACTIONS, &index.to_string(), true, close, cx) } else { close };
         let close_focused = action_bar && self.action_bar_focus(TAB_ACTIONS, &index.to_string(), cx).is_focused(window);
+        // tabs.css: a pill reserves 28px for its action; multiEditorTabsControl.ts `getFitTabWidth` keeps that width
+        // when the action hides, as for connected tabs.
+        let trailing = if pill { 28. } else { 30.5 };
         let tab = div()
             .id(("tab", index))
             .relative()
@@ -713,14 +750,19 @@ impl Workbench {
             .text_color(foreground)
             // GPUI lays text out before group hitboxes exist, so the label's hover color is the tab's own hover style.
             .when(!active && decoration_color.is_none() && !orphaned, |tab| tab.hover(move |tab| tab.text_color(hover_foreground)))
-            .when(!active && !upper, |tab| tab.child(self.inactive_tab_hover_fill(tab_group.clone())))
-            .when(self.shows_tab_divider(index, active, row), |tab| tab.child(self.tab_divider().debug_selector(move || format!("tab-divider-{index}"))))
+            .when(!active && !upper && !pill, |tab| tab.child(self.inactive_tab_hover_fill(tab_group.clone())))
+            .when_some(pill_top, |tab, top| tab.child(self.pill_tab_fill(active, top, tab_group.clone()).debug_selector(move || format!("tab-pill-{index}"))))
+            .when(self.shows_tab_divider(index, active, row), |tab| {
+                // A pill's divider centers on its content box, inside the border-block.
+                let divider = self.tab_divider().when_some(pill_top, |divider, top| divider.top(px(top + 4.)).mt_0());
+                tab.child(divider.debug_selector(move || format!("tab-divider-{index}")))
+            })
             .when_some(sticky_sizing, |tab, width| tab.w(px(width)))
             .map(|tab| match (file_icon, compact) {
                 (Some(icon), true) => tab.pl(px(5.)).child(icon.mt(px(content_top))),
                 (None, true) => tab.px(px(4.)).child(label.flex_1().justify_center()),
-                (Some(icon), false) => tab.pl(px(6.)).pr(px(30.5)).child(icon.mt(px(content_top))).child(label.ml(px(6.))),
-                (None, false) => tab.pl(px(8.)).pr(px(30.5)).child(label),
+                (Some(icon), false) => tab.pl(px(6.)).pr(px(trailing)).child(icon.mt(px(content_top))).child(label.ml(px(6.))),
+                (None, false) => tab.pl(px(8.)).pr(px(trailing)).child(label),
             })
             .children(lock)
             .children(badge)
@@ -751,10 +793,15 @@ impl Workbench {
             // connectedEditorTabs.css: an inactive tab's close action is `opacity: 0` until the tab is hovered, still a tab stop.
             .group(tab_group.clone())
             .when(!compact, |tab| {
-                let close_top = if upper { 4. } else { 5.5 };
-                tab.child(div().absolute().top(px(close_top)).right(px(6.5)).when(!(active || dirty || sticky || close_focused), |close| close.opacity(0.).group_hover(tab_group, |close| close.opacity(1.))).child(close))
+                // tabs.css: a pill's `.tab-actions` is 24px wide, 2px from the tab's end, inside its border-block.
+                let (close_top, close_right) = match (pill_top, upper) {
+                    (Some(top), _) => (top + 2., 4.),
+                    (None, true) => (4., 6.5),
+                    (None, false) => (5.5, 6.5),
+                };
+                tab.child(div().absolute().top(px(close_top)).right(px(close_right)).when(!(active || dirty || sticky || close_focused), |close| close.opacity(0.).group_hover(tab_group, |close| close.opacity(1.))).child(close))
             });
-        if !active {
+        if !active || pill {
             return div().h_full().flex_none().child(tab);
         }
         // connectedEditorTabs.css: an active tab in the upper bar is not connected to the editor, only a 24px fill inset 2px.
@@ -817,9 +864,36 @@ impl Workbench {
         div().absolute().left(px(2.)).right(px(2.)).top_0().bottom(px(-1.)).rounded(px(4.)).group_hover(tab_group, move |fill| fill.bg(background))
     }
 
+    /// modernUI tabs.css `.tab-fill`: a 24px pill inset 2px at the sides, `top` below the tab's top, in the
+    /// modernEditorTab colors; high contrast strokes it instead, dashed while an inactive tab is hovered.
+    fn pill_tab_fill(&self, active: bool, top: f32, tab_group: gpui::SharedString) -> Div {
+        let fill = div().absolute().left(px(2.)).right(px(2.)).top(px(top)).h(px(24.)).rounded(px(4.));
+        if self.theme.kind.is_high_contrast() {
+            let contrast = self.color("contrastActiveBorder");
+            return match active {
+                true => fill.border_1().border_color(contrast),
+                false => fill.border_1().border_color(self.color("tab.border")).group_hover(tab_group, move |fill| fill.border_dashed().border_color(contrast)),
+            };
+        }
+        let (rest, hover) = match active {
+            true => ("modernEditorTab.activeBackground", "modernEditorTab.activeHoverBackground"),
+            false => ("modernEditorTab.inactiveBackground", "modernEditorTab.hoverBackground"),
+        };
+        let hover = self.color(hover);
+        fill.bg(self.color(rest)).group_hover(tab_group, move |fill| fill.bg(hover))
+    }
+
     /// connectedEditorTabs.css `.tab:not(.active) + .tab:not(.active) > .tab-divider`: 1x16px of tab.divider at the
-    /// tab's start, vertically centered; high contrast hides it in the upper bar.
+    /// tab's start, vertically centered; high contrast hides it in the upper bar. Pills have it before every tab but
+    /// the first, none in high contrast (tabs.css).
     fn shows_tab_divider(&self, index: usize, active: bool, row: TabRow) -> bool {
+        if !self.connected_editor_tabs() {
+            let first = match row {
+                TabRow::Main { first, .. } => first,
+                TabRow::Upper => index == 0,
+            };
+            return !first && !self.theme.kind.is_high_contrast();
+        }
         let first = match row {
             TabRow::Main { first, .. } => first,
             TabRow::Upper if self.theme.kind.is_high_contrast() => return false,
