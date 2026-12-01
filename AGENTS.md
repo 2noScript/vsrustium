@@ -1,6 +1,6 @@
 # VSRustium agent instructions
 
-VSRustium is a Rust/GPUI port of VS Code 1.147.0 (README.md). Upstream VS Code is a checkout in `upstream/` (`VSCODE_SRC`), never edited: the upstream changes the port needs are `port/patches/*.patch` and `port/product.json`.
+VSRustium is a Rust/GPUI port of VS Code 1.148.0 (README.md). Upstream VS Code is a checkout in `upstream/` (`VSCODE_SRC`), never edited: the upstream changes the port needs are `port/patches/*.patch` and `port/product.json`.
 
 The port's state, about 1 MB: search it with `rg`, never read it whole.
 
@@ -9,7 +9,7 @@ The port's state, about 1 MB: search it with `rg`, never read it whole.
 
 Rules:
 
-- Port 1:1: match upstream 1.147.0's behavior, look and tests, citing the upstream file. A difference is a decision in `port/notes.md` or a ledger row that is not `verified`.
+- Port 1:1: match upstream 1.148.0's behavior, look and tests, citing the upstream file. A difference is a decision in `port/notes.md` or a ledger row that is not `verified`.
 - Builds, tests and GUI runs go to the Studio: `port/tools/studio '<cmd>'`, GUI tools with `port/tools/studio --lane '<cmd>'`.
 - Markdown: one paragraph per source line, no hard wrapping.
 - UI labels use title-style capitalization, as upstream's.

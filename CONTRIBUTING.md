@@ -1,13 +1,13 @@
 # Contributing to VSRustium
 
-VSRustium is a 1:1 port of VS Code 1.147.0 to Rust and [GPUI](https://www.gpui.rs): the same look, keyboard, mouse, settings, extension API and tests. The port lives in `native/` (Rust) and `port/` (tools, ledger, notes, patches). Upstream VS Code is a plain checkout of its `1.147.0` tag in `upstream/` and is never edited: the few changes the extension host needs are `port/patches/*.patch`, applied to a build copy, and the port's product settings are `port/product.json`.
+VSRustium is a 1:1 port of VS Code 1.148.0 to Rust and [GPUI](https://www.gpui.rs): the same look, keyboard, mouse, settings, extension API and tests. The port lives in `native/` (Rust) and `port/` (tools, ledger, notes, patches). Upstream VS Code is a plain checkout of its `1.148.0` tag in `upstream/` and is never edited: the few changes the extension host needs are `port/patches/*.patch`, applied to a build copy, and the port's product settings are `port/product.json`.
 
 ## Setup
 
 You need Rust (stable), [Bun](https://bun.sh) 1.4.5 and Node.js 24 (for VS Code's own install and compile).
 
 ```sh
-git clone --branch 1.147.0 --depth 1 https://github.com/microsoft/vscode upstream
+git clone --branch 1.148.0 --depth 1 https://github.com/microsoft/vscode upstream
 (cd upstream && npx -y pnpm@12.16.0 install && npx -y pnpm@12.16.0 run compile)
 bun port/tools/build-exthost
 (cd native && cargo build --release -p app)
@@ -24,7 +24,7 @@ native/target/release/vsrustium
 
 ## The bar for a change
 
-- Match upstream 1.147.0: its behavior, look and tests. Cite the upstream file the change follows. A deliberate difference is a decision in `port/notes.md`.
+- Match upstream 1.148.0: its behavior, look and tests. Cite the upstream file the change follows. A deliberate difference is a decision in `port/notes.md`.
 - A fix comes with a test that fails without it (`cargo test -p app <name>`).
 - A UI change comes with a side-by-side check against VS Code: `port/tools/pixel-check` for still windows, `port/tools/ui-pair` for states reached by clicks and keys.
 - Commits follow [Conventional Commits](https://www.conventionalcommits.org): `fix(titlebar): draw disabled Go Back in disabledForeground`.
