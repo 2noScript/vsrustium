@@ -272,6 +272,8 @@ mod tests {
         }
         let result = request(&Request::get(&format!("https://127.0.0.1:{port}/")));
         server.kill().unwrap();
+        // Windows keeps cert.pem locked until the killed process exits (os error 32).
+        server.wait().unwrap();
         std::fs::remove_dir_all(&dir).unwrap();
         assert!(result.is_err(), "{:?}", result.map(|response| response.status));
     }
