@@ -131,7 +131,15 @@ impl Archive {
             }
             std::fs::create_dir_all(path.parent().expect("a joined file name has a parent"))?;
             std::fs::write(&path, self.read(entry)?)?;
+            #[cfg(unix)]
             std::fs::set_permissions(&path, std::os::unix::fs::PermissionsExt::from_mode(entry.mode))?;
+            // libuv's open on Windows keeps only the owner write bit of the mode, as the read-only attribute.
+            #[cfg(windows)]
+            if entry.mode & 0o200 == 0 {
+                let mut permissions = std::fs::metadata(&path)?.permissions();
+                permissions.set_readonly(true);
+                std::fs::set_permissions(&path, permissions)?;
+            }
         }
         Ok(())
     }

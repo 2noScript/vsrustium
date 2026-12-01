@@ -33,5 +33,8 @@ futures = "0.3"
 # The features gpui_linux enables, so one oo7 and one zbus build.
 oo7 = { version = "0.6", default-features = false, features = ["async-std", "native_crypto"] }
 
+[target.'cfg(target_os = "windows")'.dependencies]
+windows-sys = { version = "0.61", features = ["Win32_Foundation", "Win32_Security_Credentials"] }
+
 [target.'cfg(target_os = "linux")'.dev-dependencies]
 async-lock = "3"

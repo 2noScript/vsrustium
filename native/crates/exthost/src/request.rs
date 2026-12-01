@@ -6,12 +6,18 @@ use std::time::Duration;
 
 use anyhow::bail;
 
-#[cfg(target_os = "linux")]
+#[cfg(any(target_os = "linux", target_os = "windows"))]
 mod linux;
 #[cfg(target_os = "macos")]
 mod macos;
+#[cfg(target_os = "windows")]
+mod windows;
 #[cfg(target_os = "linux")]
 use linux::{lookup_kerberos_authorization, resolve_proxy_with, send};
+#[cfg(target_os = "windows")]
+use linux::send;
+#[cfg(target_os = "windows")]
+use windows::{lookup_kerberos_authorization, resolve_proxy_with};
 #[cfg(target_os = "macos")]
 use macos::{lookup_kerberos_authorization, resolve_proxy_with, send};
 

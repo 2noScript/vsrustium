@@ -2,7 +2,8 @@
 //! whose key lives in the Keychain, and keeps it in application storage under `secret://<key>`. The port stores
 //! each secret as a generic password item instead: service `Code - OSS Secret Storage`, account the same
 //! `{"extensionId","key"}` key, so the Keychain encrypts it and no key handling is needed here. On Linux each
-//! secret is a Secret Service item with the same `service` and `account` attributes (keytar's layout).
+//! secret is a Secret Service item with the same `service` and `account` attributes (keytar's layout), on Windows a
+//! Credential Manager credential (windows.rs).
 
 use std::collections::BTreeMap;
 
@@ -20,6 +21,11 @@ use crate::rpc::{Arg, Message, Reply};
 use futures::executor::block_on;
 #[cfg(target_os = "linux")]
 use oo7::Error as KeychainError;
+#[cfg(target_os = "windows")]
+use std::io::Error as KeychainError;
+
+#[cfg(target_os = "windows")]
+mod windows;
 
 const SERVICE: &str = "Code - OSS Secret Storage";
 /// errSecItemNotFound.
@@ -35,6 +41,8 @@ enum Secrets {
     Keychain(SecKeychain),
     #[cfg(target_os = "linux")]
     Keyring(oo7::Keyring),
+    #[cfg(target_os = "windows")]
+    CredentialManager,
     /// Extension tests: application storage is in memory, and so are the secrets kept in it.
     Memory(BTreeMap<String, String>),
 }
@@ -51,6 +59,11 @@ impl MainThreadSecretState {
     #[cfg(target_os = "macos")]
     pub fn keychain() -> Result<Self, KeychainError> {
         Ok(MainThreadSecretState { secrets: Secrets::Keychain(SecKeychain::default()?) })
+    }
+
+    #[cfg(target_os = "windows")]
+    pub fn keychain() -> Result<Self, KeychainError> {
+        Ok(MainThreadSecretState { secrets: Secrets::CredentialManager })
     }
 
     pub fn in_memory() -> Self {
@@ -121,6 +134,8 @@ impl MainThreadSecretState {
                 let Some(item) = block_on(keyring.search_items(&[("service", SERVICE), ("account", account)]))?.into_iter().next() else { return Ok(None) };
                 Ok(Some(String::from_utf8_lossy(&block_on(item.secret())?).into_owned()))
             }
+            #[cfg(target_os = "windows")]
+            Secrets::CredentialManager => windows::get(SERVICE, account),
         }
     }
 
@@ -134,6 +149,8 @@ impl MainThreadSecretState {
             Secrets::Keychain(keychain) => keychain.set_generic_password(SERVICE, account, value.as_bytes()),
             #[cfg(target_os = "linux")]
             Secrets::Keyring(keyring) => block_on(keyring.create_item(SERVICE, &[("service", SERVICE), ("account", account)], value, true)),
+            #[cfg(target_os = "windows")]
+            Secrets::CredentialManager => windows::set(SERVICE, account, value),
         }
     }
 
@@ -158,6 +175,8 @@ impl MainThreadSecretState {
                 }
                 Ok(!items.is_empty())
             }
+            #[cfg(target_os = "windows")]
+            Secrets::CredentialManager => windows::delete(SERVICE, account),
         }
     }
 
@@ -173,6 +192,15 @@ impl MainThreadSecretState {
             accounts.extend(block_on(item.attributes())?.remove("account"));
         }
         Ok(accounts)
+    }
+
+    /// The account of every secret, for `secretStorageService.keys()`.
+    #[cfg(target_os = "windows")]
+    fn accounts(&self) -> Result<Vec<String>, KeychainError> {
+        match &self.secrets {
+            Secrets::Memory(secrets) => Ok(secrets.keys().cloned().collect()),
+            Secrets::CredentialManager => windows::accounts(SERVICE),
+        }
     }
 
     /// The account of every secret, for `secretStorageService.keys()`.

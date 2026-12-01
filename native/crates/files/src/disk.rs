@@ -5,7 +5,9 @@ use std::io::ErrorKind;
 use std::path::Path;
 use std::time::SystemTime;
 
-use crate::{DIRECTORY, EXECUTABLE, FILE, FileSystem, LOCKED, Resource, Result, SYMBOLIC_LINK, Stat};
+#[cfg(unix)]
+use crate::EXECUTABLE;
+use crate::{DIRECTORY, FILE, FileSystem, LOCKED, Resource, Result, SYMBOLIC_LINK, Stat};
 use crate::{FILE_EXISTS, FILE_IS_A_DIRECTORY, FILE_NOT_A_DIRECTORY, FILE_NOT_FOUND, NO_PERMISSIONS, UNAVAILABLE, UNKNOWN, provider_error};
 
 /// diskFileSystemProviderClient.ts on macOS: FileReadWrite, FileOpenReadWriteClose, FileReadStream, FileFolderCopy,
@@ -55,17 +57,37 @@ pub fn stat_path(path: &Path) -> Result<Stat> {
     if is_link {
         file_type |= SYMBOLIC_LINK;
     }
+    let permissions = permissions(&metadata);
+    let millis = |time: std::io::Result<SystemTime>| time.ok().and_then(|time| time.duration_since(SystemTime::UNIX_EPOCH).ok()).map_or(0, |since| since.as_millis() as u64);
+    Ok(Stat { file_type, ctime: millis(metadata.created()), mtime: millis(metadata.modified()), size: metadata.len(), permissions })
+}
+
+#[cfg(unix)]
+fn permissions(metadata: &std::fs::Metadata) -> Option<u32> {
     use std::os::unix::fs::PermissionsExt;
     let mode = metadata.permissions().mode();
     let mut permissions = None;
-    if mode & 0o200 == 0 {
+    if write_locked(metadata) {
         permissions = Some(LOCKED);
     }
     if mode & 0o111 != 0 {
         permissions = Some(permissions.unwrap_or(0) | EXECUTABLE);
     }
-    let millis = |time: std::io::Result<SystemTime>| time.ok().and_then(|time| time.duration_since(SystemTime::UNIX_EPOCH).ok()).map_or(0, |since| since.as_millis() as u64);
-    Ok(Stat { file_type, ctime: millis(metadata.created()), mtime: millis(metadata.modified()), size: metadata.len(), permissions })
+    permissions
+}
+
+/// libuv maps only the read-only attribute into `mode`, and Node's `S_IX*` are undefined on win32: never Executable.
+#[cfg(windows)]
+fn permissions(metadata: &std::fs::Metadata) -> Option<u32> {
+    write_locked(metadata).then_some(LOCKED)
+}
+
+/// diskFileSystemProvider.ts `stat`'s Locked: no owner write bit, on Windows the read-only attribute.
+pub fn write_locked(metadata: &std::fs::Metadata) -> bool {
+    #[cfg(unix)]
+    return std::os::unix::fs::PermissionsExt::mode(&metadata.permissions()) & 0o200 == 0;
+    #[cfg(windows)]
+    return metadata.permissions().readonly();
 }
 
 /// `writeFile`'s checks of the `create` and `overwrite` options.
@@ -101,7 +123,7 @@ fn copy_entry(source: &Path, target: &Path) -> Result<()> {
     let metadata = std::fs::symlink_metadata(source).map_err(|err| io_error(err, "lstat", source))?;
     if metadata.file_type().is_symlink() {
         let link = std::fs::read_link(source).map_err(|err| io_error(err, "readlink", source))?;
-        return std::os::unix::fs::symlink(link, target).map_err(|err| io_error(err, "symlink", target));
+        return symlink(&link, source, target).map_err(|err| io_error(err, "symlink", target));
     }
     if !metadata.is_dir() {
         return std::fs::copy(source, target).map(|_| ()).map_err(|err| io_error(err, "copyfile", source));
@@ -115,6 +137,20 @@ fn copy_entry(source: &Path, target: &Path) -> Result<()> {
         copy_entry(&entry.path(), &target.join(entry.file_name()))?;
     }
     Ok(())
+}
+
+#[cfg(unix)]
+fn symlink(link: &Path, _source: &Path, target: &Path) -> std::io::Result<()> {
+    std::os::unix::fs::symlink(link, target)
+}
+
+/// Node's `fs.symlink` without a type on Windows: a directory link when the target is a directory.
+#[cfg(windows)]
+fn symlink(link: &Path, source: &Path, target: &Path) -> std::io::Result<()> {
+    match std::fs::metadata(source).is_ok_and(|metadata| metadata.is_dir()) {
+        true => std::os::windows::fs::symlink_dir(link, target),
+        false => std::os::windows::fs::symlink_file(link, target),
+    }
 }
 
 impl FileSystem for Disk {

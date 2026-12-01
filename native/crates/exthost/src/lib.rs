@@ -26,9 +26,12 @@ pub mod settings_file_system;
 pub mod sign;
 pub mod utc;
 pub mod zip;
+#[cfg(windows)]
+mod pipe;
 
 use std::io::{Read, Write};
-use std::os::unix::net::{UnixListener, UnixStream};
+#[cfg(unix)]
+use std::os::unix::net::{UnixListener as Listener, UnixStream as Stream};
 use std::path::{Path, PathBuf};
 use std::process::{Child, Command};
 use std::sync::mpsc::{Receiver, Sender, channel};
@@ -36,6 +39,8 @@ use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
 use frame::{Frame, FrameReader, FrameType, encode_frame};
+#[cfg(windows)]
+use pipe::{Listener, Stream};
 
 /// port/product.json's `nameLong`, the name every message shows (the app's product.rs reads the same overlay).
 pub fn product_name() -> &'static str {
@@ -93,7 +98,7 @@ pub enum Incoming {
 }
 
 struct WriterState {
-    stream: UnixStream,
+    stream: Stream,
     outgoing_id: u32,
     incoming_id: u32,
 }
@@ -120,7 +125,7 @@ impl ExtensionHost {
         let socket_path = std::env::temp_dir().join(format!("vscode-gpui-exthost-{}-{}.sock", std::process::id(), unique()));
         // A killed earlier process with the same (reused) pid leaves its socket file; bind fails with EADDRINUSE.
         let _ = std::fs::remove_file(&socket_path);
-        let listener = UnixListener::bind(&socket_path)?;
+        let listener = Listener::bind(&socket_path)?;
 
         let mut command = Command::new(options.runtime.executable());
         command
@@ -179,8 +184,8 @@ impl ExtensionHost {
 
     /// A host that never sends anything, over a socket pair whose other end is `peer`.
     #[cfg(test)]
-    pub(crate) fn silent() -> (Self, UnixStream) {
-        let (stream, peer) = UnixStream::pair().unwrap();
+    pub(crate) fn silent() -> (Self, Stream) {
+        let (stream, peer) = Stream::pair().unwrap();
         let writer = Arc::new(Mutex::new(WriterState { stream: stream.try_clone().unwrap(), outgoing_id: 0, incoming_id: 0 }));
         let (sender, incoming) = channel();
         spawn_reader(stream, writer.clone(), sender);
@@ -198,7 +203,7 @@ impl Drop for ExtensionHost {
     }
 }
 
-fn spawn_reader(mut stream: UnixStream, writer: Arc<Mutex<WriterState>>, sender: Sender<Incoming>) {
+fn spawn_reader(mut stream: Stream, writer: Arc<Mutex<WriterState>>, sender: Sender<Incoming>) {
     std::thread::Builder::new()
         .name("exthost-reader".into())
         .spawn(move || {
@@ -238,14 +243,14 @@ fn spawn_reader(mut stream: UnixStream, writer: Arc<Mutex<WriterState>>, sender:
         .expect("spawn exthost reader thread");
 }
 
-fn write_frame(stream: &mut UnixStream, frame: &Frame) {
+fn write_frame(stream: &mut Stream, frame: &Frame) {
     let mut bytes = Vec::with_capacity(frame::HEADER_LENGTH + frame.data.len());
     encode_frame(frame, &mut bytes);
     // A failed write means the host is gone; the reader thread reports Closed.
     let _ = stream.write_all(&bytes);
 }
 
-fn accept_with_timeout(listener: &UnixListener, timeout: Duration) -> anyhow::Result<UnixStream> {
+fn accept_with_timeout(listener: &Listener, timeout: Duration) -> anyhow::Result<Stream> {
     listener.set_nonblocking(true)?;
     let deadline = std::time::Instant::now() + timeout;
     loop {
