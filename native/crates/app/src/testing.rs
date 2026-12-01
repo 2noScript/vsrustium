@@ -9,6 +9,9 @@ use serde_json::{Value, json};
 
 use crate::filters::compare_file_names;
 
+/// testingUri.ts `TEST_DATA_SCHEME`: the models of a result's messages and outputs.
+pub const TEST_DATA_SCHEME: &str = "vscode-test-data";
+
 #[cfg(test)]
 mod tests;
 

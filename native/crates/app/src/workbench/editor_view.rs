@@ -1093,6 +1093,9 @@ impl Workbench {
             // editor also has no glyph margin (ui-pair steps-comment-reply-editor.json).
             metrics.decorations_width = 0.;
             metrics.glyph_margin = !is_comment_input(editor);
+        } else if editor.document().scheme == crate::testing::TEST_DATA_SCHEME {
+            // testResultsOutput.ts `commonEditorOptions`: glyphMargin false.
+            metrics.glyph_margin = false;
         } else if editor.document().scheme == crate::notebook::CELL_SCHEME {
             // cellEditorOptions.ts: lineDecorationsWidth 0, only the folding controls.
             metrics.decorations_width = DECORATIONS_WIDTH - 10.;
@@ -1127,6 +1130,8 @@ impl Workbench {
         match editor.line_numbers_override.or_else(|| setting.as_ref().and_then(|value| value.as_str())) {
             // outputView.ts `OutputEditor.getConfigurationOverrides`: the Output view's editor hides line numbers.
             _ if self.editors.id == crate::editor::PANEL_GROUP && editor.document().scheme == crate::output::OUTPUT_SCHEME => LineNumbers::Off,
+            // testResultsOutput.ts `commonEditorOptions`: lineNumbers off in a result message's editor.
+            _ if editor.document().scheme == crate::testing::TEST_DATA_SCHEME => LineNumbers::Off,
             _ if self.zen_mode_hides_line_numbers() => LineNumbers::Off,
             // simpleEditorOptions.ts: an interactive window's or REPL editor's input has none.
             _ if self.is_interactive_input(editor) || is_comment_input(editor) => LineNumbers::Off,
@@ -1415,7 +1420,8 @@ impl Workbench {
                             cx.notify();
                         })),
                     )
-                    .when(!in_cell, |area| area.child(div().debug_selector(move || format!("overview-ruler-{model_id}")).absolute().top_0().right_0().h_full().child(self.overview_ruler(editor).h_full())))
+                    // testResultsOutput.ts `commonEditorOptions`: `overviewRulerLanes: 0` in a result message's editor.
+                    .when(!in_cell && editor.document().scheme != crate::testing::TEST_DATA_SCHEME, |area| area.child(div().debug_selector(move || format!("overview-ruler-{model_id}")).absolute().top_0().right_0().h_full().child(self.overview_ruler(editor).h_full())))
                     .when(!in_multi_diff, |area| area.child(self.scrollbars_canvas(editor, metrics, cx).absolute().inset_0()))
                     // contextmenu.ts: a right press on the scrollbar (MouseTargetType.SCROLLBAR) shows the minimap menu.
                     .child(div().absolute().top_0().bottom_0().right_0().w(px(VERTICAL_SCROLLBAR_WIDTH)).on_mouse_down(
@@ -1677,7 +1683,10 @@ impl Workbench {
     /// on a track centers the slider on the pointer, then the slider follows the pointer until release.
     fn scrollbars_canvas(&self, editor: &OpenEditor, metrics: EditorMetrics, cx: &mut Context<Self>) -> gpui::Canvas<Vec<(Hitbox, Bounds<Pixels>, Axis)>> {
         let viewport = self.editors.viewport;
-        let bars = [(Axis::Vertical, editor.vertical_scrollbar(viewport)), (Axis::Horizontal, editor.horizontal_scrollbar(viewport))];
+        let mut vertical = editor.vertical_scrollbar(viewport);
+        // testResultsOutput.ts `commonEditorOptions`: `scrollbar.vertical` hidden in a result message's editor.
+        vertical.needed &= editor.document().scheme != crate::testing::TEST_DATA_SCHEME;
+        let bars = [(Axis::Vertical, vertical), (Axis::Horizontal, editor.horizontal_scrollbar(viewport))];
         let opacity = self.scrollbars.opacity(Instant::now());
         let shown = self.scrollbars.shown;
         let drag = self.scrollbars.drag;
@@ -2689,10 +2698,10 @@ impl Workbench {
 
     /// diffEditorEditors.ts `_adjustOptionsForSubEditor` turns the minimap off in a diff's sides, mergeEditor.ts
     /// `applyOptions` in a merge editor's, walkThroughPart.ts `getEditorOptions` in the playground's editors,
-    /// simpleCommentEditor.ts in a comment's, referencesWidget.ts in the peek's.
+    /// simpleCommentEditor.ts in a comment's, referencesWidget.ts in the peek's, testResultsOutput.ts in a result message's.
     fn minimap_enabled(&self, editor: &OpenEditor) -> bool {
-        let in_snippet = editor.document().scheme == super::walkthrough_part::SNIPPET_SCHEME;
-        self.editors.active_diff().is_none() && self.editors.active_multi_diff().is_none() && self.editors.active_merge().is_none() && !self.in_cell_editor(editor) && !in_snippet && !is_comment_input(editor) && editor.peek_preview.is_none() && self.minimap_settings().enabled
+        let minimap_off_scheme = matches!(editor.document().scheme.as_str(), super::walkthrough_part::SNIPPET_SCHEME | crate::testing::TEST_DATA_SCHEME);
+        self.editors.active_diff().is_none() && self.editors.active_multi_diff().is_none() && self.editors.active_merge().is_none() && !self.in_cell_editor(editor) && !minimap_off_scheme && !is_comment_input(editor) && editor.peek_preview.is_none() && self.minimap_settings().enabled
     }
 
     /// `editorOverviewRuler.background`, else the tokens' default background while the minimap is on the right, so
@@ -2742,8 +2751,8 @@ impl Workbench {
         let decoration_marks = self.text_decoration_ruler_marks(editor);
         // diffEditorItemTemplate.ts: a multi diff file's editor has `overviewRulerBorder: false` and `scrollBeyondLastLine: false`.
         let in_multi_diff = self.editors.multi_diff_side(editor.model_id).is_some();
-        // simpleCommentEditor.ts and referencesWidget.ts also set `scrollBeyondLastLine: false`.
-        let scroll_beyond_last_line = !in_multi_diff && !is_comment_input(editor) && editor.peek_preview.is_none();
+        // simpleCommentEditor.ts, referencesWidget.ts and testResultsOutput.ts also set `scrollBeyondLastLine: false`.
+        let scroll_beyond_last_line = !in_multi_diff && !is_comment_input(editor) && editor.peek_preview.is_none() && editor.document().scheme != crate::testing::TEST_DATA_SCHEME;
         let border = self.theme.color("editorOverviewRuler.border").filter(|_| !in_multi_diff);
         let background = self.overview_ruler_background(editor);
         let Viewport { top_whitespace, line_height, .. } = self.editors.viewport;

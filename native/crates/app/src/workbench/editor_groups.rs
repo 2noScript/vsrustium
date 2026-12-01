@@ -19,7 +19,7 @@ use crate::editor::minimap::MinimapLayoutInfo;
 use super::search_editor_view::SEARCH_EDITOR_SCHEME;
 use super::webview_panels::WEBVIEW_PANEL_SCHEME;
 use crate::commands::Outcome;
-use crate::editor::{MODAL_GROUP, PANEL_GROUP};
+use crate::editor::{MODAL_GROUP, is_panel_group};
 use crate::editor_grid::{Direction, EditorGrid, GridSash, GroupLayout, Orientation, SashId, SplitSizing};
 use crate::split_view::SashState;
 
@@ -161,7 +161,7 @@ impl Workbench {
         self.commands.register("workbench.action.closeEditorsInOtherGroups", |workbench, _, window, cx| {
             workbench.leave_panel_group();
             let keep = workbench.editors.id;
-            let others = workbench.editors.group_ids_mru().into_iter().filter(|group| *group != keep && *group != PANEL_GROUP).collect();
+            let others = workbench.editors.group_ids_mru().into_iter().filter(|group| *group != keep && !is_panel_group(*group)).collect();
             workbench.close_editors_in_groups(others, keep, window, cx)
         });
         let splits = [
@@ -394,7 +394,7 @@ impl Workbench {
     /// The part `group` is in; `None` for a group in no part's grid: the modal and panel groups and a side by side
     /// editor's secondary side.
     pub(super) fn part_of_group(&self, group: u32) -> Option<u32> {
-        if group == MODAL_GROUP || group == PANEL_GROUP || self.editors.is_side_group(group) {
+        if group == MODAL_GROUP || is_panel_group(group) || self.editors.is_side_group(group) {
             return None;
         }
         Some(self.editor_groups.auxiliary_part_of(group).unwrap_or(MAIN_PART))
@@ -416,7 +416,7 @@ impl Workbench {
 
     /// Editor group commands act on the editor groups: focus in the panel's editor gives way to the last group first.
     pub(super) fn leave_panel_group(&mut self) {
-        if self.editors.id == PANEL_GROUP {
+        if is_panel_group(self.editors.id) {
             let group = self.editor_group_id();
             self.activate_group(group);
         }
@@ -712,7 +712,7 @@ impl Workbench {
         let removable = match self.part_of_group(group) {
             Some(MAIN_PART) => self.part_groups(MAIN_PART).len() > 1,
             Some(_) => true,
-            None => group != PANEL_GROUP,
+            None => !is_panel_group(group),
         };
         // The modal part enforces `closeEmptyGroups`: its group goes with its last editor.
         if empty && (group == MODAL_GROUP || removable && self.setting("workbench.editor.closeEmptyGroups") != json!(false)) {

@@ -893,6 +893,13 @@ impl GroupState {
 pub const PANEL_GROUP: u32 = u32::MAX;
 /// The modal editor part's one group (modalEditorPart.ts), outside the grid like the panel's.
 pub const MODAL_GROUP: u32 = u32::MAX - 1;
+/// The Test Results view's code editors (testResultsOutput.ts content providers), in the panel like the Output view's.
+pub const TEST_RESULTS_GROUP: u32 = u32::MAX - 2;
+
+/// Whether `id` is a group of a panel view's code editors.
+pub fn is_panel_group(id: u32) -> bool {
+    id == PANEL_GROUP || id == TEST_RESULTS_GROUP
+}
 
 /// A peek widget's embedded code editor: referencesWidget.ts `_preview`, callHierarchyPeek.ts and typeHierarchyPeek.ts
 /// `_editor`, quickDiffWidget.ts `diffEditor`'s modified editor.
@@ -1377,7 +1384,7 @@ impl EditorGroup {
 
     /// The editor groups, most recently active first; the panel's group is not one.
     pub fn group_ids_mru(&self) -> Vec<u32> {
-        std::iter::once(self.id).chain(self.group_mru.iter().copied()).filter(|id| *id != PANEL_GROUP && !self.is_side_group(*id)).collect()
+        std::iter::once(self.id).chain(self.group_mru.iter().copied()).filter(|id| !is_panel_group(*id) && !self.is_side_group(*id)).collect()
     }
 
     /// Whether `id` is the group of a side by side editor's secondary side.
@@ -1465,7 +1472,7 @@ impl EditorGroup {
 
     /// Whether the part has more than one editor group.
     pub fn has_several_groups(&self) -> bool {
-        std::iter::once(self.id).chain(self.other_groups.iter().map(|group| group.id)).filter(|id| *id != PANEL_GROUP && *id != MODAL_GROUP && !self.is_side_group(*id)).count() > 1
+        std::iter::once(self.id).chain(self.other_groups.iter().map(|group| group.id)).filter(|id| !is_panel_group(*id) && *id != MODAL_GROUP && !self.is_side_group(*id)).count() > 1
     }
 
     /// The panel's group, made on first use.

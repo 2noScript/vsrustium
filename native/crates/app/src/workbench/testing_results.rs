@@ -3,6 +3,7 @@
 
 use std::cmp::Reverse;
 use std::collections::HashMap;
+use std::path::PathBuf;
 
 use gpui::{ClickEvent, Context, Div, MouseButton, MouseDownEvent, Window, div, prelude::*, px};
 use serde_json::{Value, json};
@@ -12,8 +13,9 @@ use super::hover::{HoverContent, HoverOptions};
 use super::testing_item_menu::result_state_context;
 use super::testing_view::state_icon;
 use crate::commands::Outcome;
+use crate::editor::{TEST_RESULTS_GROUP, TextDocument};
 use crate::menus::{MenuAction, MenuId, menu_actions, menu_group_actions};
-use crate::testing::{GROUP_DEBUG, GROUP_RUN, ResultState, TestResult, parent_id};
+use crate::testing::{GROUP_DEBUG, GROUP_RUN, ResultState, TEST_DATA_SCHEME, TestResult, parent_id};
 
 /// marshallingIds.ts `MarshalledId.TestItemContext` and `TestMessageMenuArgs`.
 const TEST_ITEM_CONTEXT_MID: u64 = 16;
@@ -120,6 +122,17 @@ pub(super) fn message_text(message: &Value) -> &str {
 
 fn is_error_message(message: &Value) -> bool {
     message["type"] == 0
+}
+
+/// PlainTextMessagePeek `update`: a string message that is no `TestMessageType.Output` and not `ITestMessage.isDiffable`.
+fn is_plain_text_message(message: &Value) -> bool {
+    let diffable = is_error_message(message) && !message["expected"].is_null() && !message["actual"].is_null();
+    message["message"].is_string() && message["type"] != 1 && !diffable
+}
+
+/// testingUri.ts `buildTestUri` of a `TestUriType.ResultMessage`, with its authority and query in the path as models keep them.
+fn message_path(result: &str, task: usize, test: &str, message: usize) -> PathBuf {
+    PathBuf::from(format!("//results/{result}/message/{task}/{message}/TestFailureMessage?{test}"))
 }
 
 /// `getResultChildren`: a node per task with its tests that ran or have messages, worst state first, each with
@@ -564,11 +577,42 @@ impl Workbench {
             _ => return,
         };
         self.testing_view.results_subject = Some(subject);
+        self.show_message_editor();
+    }
+
+    /// PlainTextMessagePeek `update`: a plain text message opens as its `messageUri` model in a read-only code editor.
+    fn show_message_editor(&mut self) {
+        let Some(InspectSubject::Message { result, task, test, message }) = &self.testing_view.results_subject else { return };
+        let value = &self.result_by_id(result).expect("the subject is a result's").items[test].tasks[*task].messages[*message];
+        if !is_plain_text_message(value) {
+            return;
+        }
+        let path = message_path(result, *task, test, *message);
+        let text = super::debug_console::strip_ansi(message_text(value));
+        let document = TextDocument::from_text(TEST_DATA_SCHEME, &path, &text, "utf8".into(), None, &self.languages, &self.settings.lock().unwrap());
+        self.editors.ensure_detached_group(TEST_RESULTS_GROUP);
+        self.with_group(TEST_RESULTS_GROUP, |workbench| {
+            match workbench.editors.editors.first() {
+                Some(editor) if editor.document().path == path => workbench.editors.activate(0),
+                Some(_) => workbench.editors.replace(0, document),
+                None => workbench.editors.open(document, false),
+            }
+            // wordHighlighter.ts runs on an explicit cursor move or the text focus, which a model set here is not.
+            workbench.editors.active_mut().expect("just opened").highlights.clear();
+        });
+    }
+
+    /// The code editor of the opened message, while it shows that message.
+    fn message_editor(&self) -> Option<&crate::editor::OpenEditor> {
+        let Some(InspectSubject::Message { result, task, test, message }) = &self.testing_view.results_subject else { return None };
+        let in_group = self.editors.id == TEST_RESULTS_GROUP || self.editors.group(TEST_RESULTS_GROUP).is_some();
+        let path = message_path(result, *task, test, *message);
+        self.editors.group_tabs(TEST_RESULTS_GROUP).0.first().filter(|editor| in_group && editor.document().is(TEST_DATA_SCHEME, &path))
     }
 
     /// The Test Results view: the opened subject's text and, by `testing.resultsView.layout`, the tree on its right
     /// or left, each half the width (`Sizing.Distribute`).
-    pub(super) fn test_results_body(&self, window: &Window, cx: &mut Context<Self>) -> Div {
+    pub(super) fn test_results_body(&mut self, window: &mut Window, cx: &mut Context<Self>) -> Div {
         let content = self.results_content(window, cx);
         let tree = self.results_tree(window, cx);
         let body = div().flex_1().min_h_0().flex();
@@ -683,9 +727,22 @@ impl Workbench {
             .child(self.hover_target(gpui::SharedString::from(format!("results-action-hover-{}", action.title)), HoverContent::Text(action.title), HoverOptions::action_item()))
     }
 
-    /// The subject's text: a message, a task's output or a test's output in a task, as plain lines; a message
+    /// The subject: a plain text message in its code editor, else a task's or a test's output as plain lines; a message
     /// with testResultsViewContent.ts `populateFloatingClick`'s button.
-    fn results_content(&self, window: &Window, cx: &mut Context<Self>) -> gpui::Stateful<Div> {
+    fn results_content(&mut self, window: &mut Window, cx: &mut Context<Self>) -> gpui::Stateful<Div> {
+        if self.message_editor().is_some() {
+            let body = |workbench: &mut Self, window: &mut Window, cx: &mut Context<Self>| {
+                let editor = workbench.editors.active().expect("the message's editor");
+                div().flex_1().min_h_0().flex().flex_col().child(workbench.text_area(editor, window, cx))
+            };
+            let editor = match self.editors.id == TEST_RESULTS_GROUP {
+                true => body(self, window, cx),
+                false => self.swapped_group_body(TEST_RESULTS_GROUP, body, window, cx),
+            };
+            let floating = self.results_floating_button(window, cx);
+            // callStackWidget.ts hosts the message in a list row, so the pane's list row inset applies.
+            return div().id("test-results-output").flex_1().min_w_0().relative().px(px(self.pane_row_inset())).flex().flex_col().child(editor).children(floating);
+        }
         let content = div().id("test-results-output").flex_1().min_w_0().relative().overflow_y_scroll().p(px(8.)).font_family("Menlo").text_size(px(12.)).flex().flex_col();
         let text = self.testing_view.results_subject.as_ref().and_then(|subject| self.subject_text(subject));
         let lines = super::debug_console::strip_ansi(&text.unwrap_or_default()).lines().map(|line| div().whitespace_nowrap().child(line.to_owned())).collect::<Vec<_>>();

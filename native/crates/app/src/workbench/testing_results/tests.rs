@@ -40,6 +40,26 @@ fn add_results(workbench: &mut Workbench) {
     workbench.testing.results = vec![newest, older];
 }
 
+/// testResultsOutput.ts `PlainTextMessagePeek`: an opened plain text message shows its `messageUri` model in a
+/// read-only code editor without line numbers, in a group outside the grid; another message replaces it.
+#[gpui::test]
+fn an_opened_plain_text_message_shows_in_a_read_only_code_editor(cx: &mut TestAppContext) {
+    let (workbench, cx, _host) = workbench_with_tests("test-results-plain-text", TESTS, cx);
+    workbench.update_in(cx, |workbench, _, _| {
+        add_results(workbench);
+        workbench.open_results_element(&ResultsElement::Message { result: "r1".into(), task: 0, test: "c\0f\0b".into(), message: 0 });
+        let editor = workbench.message_editor().expect("the message's code editor");
+        assert_eq!((editor.document().uri_string(), editor.document().lines.clone()), ("vscode-test-data://results/r1/message/0/0/TestFailureMessage?c%00f%00b".to_owned(), vec!["expected 1".to_owned(), "but got 2".to_owned()]));
+        assert_eq!(workbench.line_numbers(editor), crate::workbench::editor_view::LineNumbers::Off);
+        assert!(editor.highlights.is_empty(), "no word highlight before a cursor move");
+        assert!(workbench.readonly(crate::testing::TEST_DATA_SCHEME, &editor.document().path).is_some());
+        assert!(!workbench.editors.group_ids_mru().contains(&crate::editor::TEST_RESULTS_GROUP));
+        workbench.open_results_element(&ResultsElement::Message { result: "r1".into(), task: 0, test: "c\0f\0c".into(), message: 1 });
+        let (editors, _) = workbench.editors.group_tabs(crate::editor::TEST_RESULTS_GROUP);
+        assert_eq!(editors.iter().map(|editor| editor.document().lines.clone()).collect::<Vec<_>>(), vec![vec!["second".to_owned()]]);
+    });
+}
+
 fn drawn_rows(workbench: &Workbench) -> Vec<String> {
     workbench
         .results_rows()
