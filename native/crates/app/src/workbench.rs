@@ -45,6 +45,7 @@ mod disassembly_view;
 mod testing_continuous;
 mod testing_filter;
 mod testing_gutter;
+mod testing_message_colorizer;
 mod testing_peek;
 mod testing_coverage_view;
 mod testing_results;
@@ -421,6 +422,7 @@ pub struct Workbench {
     marker_navigation: marker_navigation::MarkerNavigation,
     goto_symbol: goto_symbol::GotoSymbol,
     definition_link: goto_definition_link::DefinitionLink,
+    markdown_selection: markdown_view::MarkdownSelection,
     document_highlights: document_highlights::DocumentHighlights,
     document_symbols: document_symbols::DocumentSymbols,
     references_peek: references_peek::ReferencesPeek,
@@ -827,6 +829,7 @@ impl Workbench {
             marker_navigation: Default::default(),
             goto_symbol: Default::default(),
             definition_link: Default::default(),
+            markdown_selection: Default::default(),
             document_highlights: Default::default(),
             document_symbols: Default::default(),
             references_peek: references_peek::ReferencesPeek::new(cx),

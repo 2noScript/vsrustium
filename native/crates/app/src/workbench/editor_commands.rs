@@ -431,7 +431,15 @@ impl Workbench {
     fn copy_to_clipboard(&mut self, cut: bool, window: &mut Window, cx: &mut Context<Self>) -> Outcome {
         let Some(editor) = self.editors.active().filter(|_| self.editor_focus.is_focused(window)) else {
             let command = if cut { "editor.action.clipboardCutAction" } else { "editor.action.clipboardCopyAction" };
-            return self.input_text_command(command, window, cx).unwrap_or(Outcome::done());
+            if let Some(outcome) = self.input_text_command(command, window, cx) {
+                return outcome;
+            }
+            // The browser's copy of the selected markdown text; a cut of it, which cannot be edited, does nothing.
+            let selected = self.markdown_selected_text();
+            if !cut && !selected.is_empty() {
+                cx.write_to_clipboard(gpui::ClipboardItem::new_string(selected));
+            }
+            return Outcome::done();
         };
         let empty_selection_clipboard = self.editor_bool_setting(editor, "editor.emptySelectionClipboard");
         if !empty_selection_clipboard && editor.selection().is_empty() {

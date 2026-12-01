@@ -5,7 +5,7 @@
 
 use std::ops::Range;
 
-use gpui::{AnyElement, Div, FontStyle, FontWeight, HighlightStyle, Rgba, div, prelude::*, px};
+use gpui::{AnyElement, Div, FontStyle, FontWeight, HighlightStyle, Rgba, UnderlineStyle, div, prelude::*, px};
 
 use super::Workbench;
 use crate::editor::decoration_types::{DecorationColor, DecorationStyle, Stroke, TextDecoration};
@@ -21,9 +21,14 @@ impl Workbench {
         // findWidget.ts theming: `.findMatch` and `.findMatchInline`.
         let find_border = if self.theme.kind.is_high_contrast() { "1px dotted" } else { "1px solid" };
         let find_match = serde_json::json!({ "backgroundColor": { "id": "editor.findMatchHighlightBackground" }, "border": find_border, "borderColor": { "id": "editor.findMatchHighlightBorder" }, "color": { "id": "editor.findMatchHighlightForeground" }, "overviewRulerColor": { "id": "editorOverviewRuler.findMatchForeground" }, "overviewRulerLane": 2 });
+        let test_message;
         let options = match decoration.key.as_str() {
             super::super::references_peek::REFERENCE_DECORATION | super::super::hierarchy_peek::HIERARCHY_DECORATION => &reference,
             super::super::output_view::FILTER_MATCH_DECORATION => &find_match,
+            key if key.starts_with(super::super::testing_message_colorizer::PREFIX) => {
+                test_message = super::super::testing_message_colorizer::decoration_options(key);
+                &test_message
+            }
             key => self.editors.decoration_types.get(key)?,
         };
         let dark = !self.theme.kind.is_light();
@@ -137,7 +142,7 @@ impl Workbench {
     }
 
     /// The text styles of the decorations on model line `line`, as byte ranges of its tab-expanded text.
-    pub(super) fn text_decoration_styles(&self, editor: &OpenEditor, line: usize, tab_size: usize) -> Vec<(Range<usize>, HighlightStyle)> {
+    pub(in crate::workbench) fn text_decoration_styles(&self, editor: &OpenEditor, line: usize, tab_size: usize) -> Vec<(Range<usize>, HighlightStyle)> {
         let text = &editor.document().lines[line];
         let byte = |column: usize| expand_tabs(&text.chars().take(column).collect::<String>(), tab_size).len();
         let mut styles = Vec::new();
@@ -148,6 +153,7 @@ impl Workbench {
                 font_style: (style.font_style.as_deref() == Some("italic")).then_some(FontStyle::Italic),
                 font_weight: style.font_weight.as_deref().filter(|weight| *weight == "bold").map(|_| FontWeight::BOLD),
                 fade_out: style.opacity.map(|opacity| 1. - opacity),
+                underline: style.text_decoration.as_deref().filter(|decoration| decoration.split(' ').any(|value| value == "underline")).map(|_| UnderlineStyle { thickness: px(1.), color: None, wavy: false }),
                 ..Default::default()
             };
             if highlight == HighlightStyle::default() {

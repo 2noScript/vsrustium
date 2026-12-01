@@ -12,6 +12,7 @@ use super::Workbench;
 use super::hover::{HoverContent, HoverOptions};
 use super::markdown_view::MarkdownStyle;
 use super::testing_item_menu::result_state_context;
+use super::testing_message_colorizer;
 use super::testing_view::state_icon;
 use crate::commands::Outcome;
 use crate::diff_editor::{DIFF_EDITOR_SCHEME, DiffInput, Side};
@@ -670,6 +671,7 @@ impl Workbench {
     /// testResultsViewContent.ts `reveal`: the subject's content and its call stack.
     pub(super) fn show_results_subject(&mut self, subject: InspectSubject) {
         self.testing_view.results_subject = Some(subject);
+        self.markdown_selection = Default::default();
         self.show_message_editor();
         self.show_call_stack();
     }
@@ -804,10 +806,12 @@ impl Workbench {
                     editor.add_view_zone(None, DIFF_LENS_ZONE_HEIGHT);
                 }
             } else {
-                let text = super::debug_console::strip_ansi(message_text(&value));
+                let text = testing_message_colorizer::remove_ansi_escape_codes(message_text(&value));
                 workbench.editors.open(document(workbench, TEST_DATA_SCHEME, MESSAGE_PART, &text), false);
+                let editor = workbench.editors.active_mut().expect("just opened");
+                editor.text_decorations = testing_message_colorizer::colorize_test_message(message_text(&value));
                 // wordHighlighter.ts runs on an explicit cursor move or the text focus, which a model set here is not.
-                workbench.editors.active_mut().expect("just opened").highlights.clear();
+                editor.highlights.clear();
             }
             if let Some(replaced) = replaced {
                 let index = workbench.editors.editors.iter().position(|editor| editor.model_id == replaced).expect("not closed yet");
@@ -899,10 +903,11 @@ impl Workbench {
     }
 
     /// The Test Results view: the opened subject's text and, by `testing.resultsView.layout`, the tree on its right
-    /// or left, each half the width (`Sizing.Distribute`).
+    /// or left. testResultsViewContent.ts adds both with `Sizing.Distribute` to a split view of size 0, which leaves
+    /// them at their minimums, 200 and 100, so its proportional layout splits the width 2:1 down to those minimums.
     pub(super) fn test_results_body(&mut self, window: &mut Window, cx: &mut Context<Self>) -> Div {
-        let content = self.results_content(window, cx);
-        let tree = self.results_tree(window, cx);
+        let content = self.results_content(window, cx).flex_grow(2.).min_w(px(200.)).debug_selector(|| "test-results-content".into());
+        let tree = self.results_tree(window, cx).min_w(px(100.)).debug_selector(|| "test-results-tree".into());
         let body = div().flex_1().min_h_0().flex();
         match self.setting("testing.resultsView.layout").as_str() {
             Some("treeLeft") => body.child(tree).child(content),
@@ -1070,7 +1075,8 @@ impl Workbench {
                 let message = self.results_subject_view(window, cx);
                 list = list.child(div().flex_none().flex().when_some(height, |message, height| message.h(px(height))).child(message));
             } else if let Some(editor) = row.editor.and_then(|id| self.editors.editor_by_id(id)) {
-                list = list.child(div().flex_none().h(px(content_height(editor))).flex().child(self.embedded_code_editor(editor, window, cx)));
+                let frame = div().flex_none().h(px(content_height(editor))).flex().debug_selector(move || format!("test-results-frame-{index}"));
+                list = list.child(frame.child(self.embedded_code_editor(editor, window, cx)));
             }
         }
         list
@@ -1166,12 +1172,12 @@ impl Workbench {
     /// The subject: a diffable message in its diff editor, a plain text one in its code editor, else a task's or a
     /// test's output as plain lines; a message with testResultsViewContent.ts `populateFloatingClick`'s button.
     fn results_subject_view(&mut self, window: &mut Window, cx: &mut Context<Self>) -> gpui::Stateful<Div> {
-        if self.message_editor().is_some() {
-            let editor = self.editors.active().expect("the message's editor");
+        if let Some(editor) = self.message_editor() {
             let body = div().flex_1().min_h_0().flex().flex_col();
+            // A focused frame's code editor is the active one; the message then draws as an unfocused code editor.
             let body = match self.editors.active_diff() {
                 Some(diff) => body.child(self.diff_editor_body(diff, diff.modified_editor.as_ref().unwrap_or(editor), window, cx)),
-                None => body.child(self.text_area(editor, window, cx)),
+                None => body.child(self.embedded_code_editor(editor, window, cx)),
             };
             let floating = self.results_floating_button(window, cx);
             return div().id("test-results-output").flex_1().min_w_0().relative().flex().flex_col().child(body).children(floating);
@@ -1185,9 +1191,9 @@ impl Workbench {
         if let Some(markdown) = self.markdown_message() {
             let blocks = crate::markdown::parse(&markdown);
             // `line-height: normal` of the 13px system font.
-            let style = MarkdownStyle { font_size: 13., line_height: 15., foreground: self.color("foreground"), action_handler: None, code_foreground: None, code_background: None };
+            let style = MarkdownStyle { font_size: 13., line_height: 15., foreground: self.color("foreground"), action_handler: None, code_foreground: None, code_background: None, selectable: true };
             // testing.css `.preview-text`: 8px 12px 8px 20px of padding; paragraphs 1em apart, none at the ends.
-            let text = self.markdown_blocks("test-results-markdown", &blocks, style, "", cx).gap(px(13.)).pt(px(8.)).pr(px(12.)).pb(px(8.)).pl(px(20.));
+            let text = self.selectable_markdown_blocks("test-results-markdown", &blocks, style, cx).gap(px(13.)).pt(px(8.)).pr(px(12.)).pb(px(8.)).pl(px(20.));
             return div().id("test-results-output").flex_1().min_w_0().relative().overflow_y_scroll().px(px(self.pane_row_inset())).child(text).children(self.results_floating_button(window, cx));
         }
         let content = div().id("test-results-output").flex_1().min_w_0().relative().overflow_y_scroll().p(px(8.)).font_family("Menlo").text_size(px(12.)).flex().flex_col();

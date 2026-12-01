@@ -962,13 +962,6 @@ impl Workbench {
             // A hitbox, not the bounds: the modal part's overlay over the group takes the mouse and the wheel.
             |bounds, window, _| window.insert_hitbox(bounds, gpui::HitboxBehavior::Normal),
             move |_, hitbox, window, _| {
-                let pressed = workbench.clone();
-                let pressed_hitbox = hitbox.clone();
-                window.on_mouse_event(move |_: &MouseDownEvent, phase, window, cx| {
-                    if phase == DispatchPhase::Capture && pressed_hitbox.is_hovered(window) {
-                        pressed.update(cx, |workbench, cx| workbench.focus_group(group, window, cx));
-                    }
-                });
                 let moved_hitbox = hitbox.clone();
                 window.on_mouse_event(move |event: &MouseMoveEvent, phase, window, cx| {
                     if phase == DispatchPhase::Capture && event.pressed_button.is_none() && moved_hitbox.is_hovered(window) {
@@ -984,7 +977,9 @@ impl Workbench {
                 });
             },
         );
-        body.child(guard.absolute().inset_0())
+        // Capture listeners run in paint order: the body's, painted before its editors', activates the group before
+        // a frame editor's press takes the focus in it (a guard painted last ran after and dropped that focus).
+        body.capture_any_mouse_down(cx.listener(move |workbench, _: &MouseDownEvent, window, cx| workbench.focus_group(group, window, cx))).child(guard.absolute().inset_0())
     }
 
     /// The text area of a group that is not active got its size (see `editor_laid_out`).

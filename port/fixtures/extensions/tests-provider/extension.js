@@ -1,6 +1,6 @@
 // Each `test('name', ...)` line of a *.test.js file is one test; a test whose line says `fail` fails, with a
 // diffable message when the line also has `expected "..." actual "..."` (JSON strings), a markdown one when it has
-// `markdown "..."`, and a call stack when it has `stack`: a frame at the test's line and one without a source.
+// `markdown "..."`, ANSI colors when it has `ansi`, and a call stack when it has `stack`: a frame at the test's line and one without a source.
 // The Coverage profile reports each run file's test lines as statements, covered unless the line says `fail`.
 const vscode = require('vscode');
 
@@ -28,9 +28,10 @@ exports.activate = async function (context) {
 				if (line.includes('fail')) {
 					const diff = /expected (".*") actual (".*")/.exec(line);
 					const markdown = /markdown (".*")/.exec(line);
+					const ansi = line.includes('ansi');
 					const message = diff
 						? vscode.TestMessage.diff('Expected values to be strictly equal', JSON.parse(diff[1]), JSON.parse(diff[2]))
-						: new vscode.TestMessage(markdown ? new vscode.MarkdownString(JSON.parse(markdown[1])) : `${match[1]} failed`);
+						: new vscode.TestMessage(markdown ? new vscode.MarkdownString(JSON.parse(markdown[1])) : ansi ? '\x1b[31mred\x1b[0m, \x1b[42mgreen fill\x1b[0m, \x1b[4munderline\x1b[0m' : `${match[1]} failed`);
 					if (line.includes('stack')) {
 						message.stackTrace = [
 							new vscode.TestMessageStackFrame(match[1], item.uri, new vscode.Position(index, 2)),

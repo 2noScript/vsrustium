@@ -60,6 +60,39 @@ fn an_opened_plain_text_message_shows_in_a_read_only_code_editor(cx: &mut TestAp
     });
 }
 
+/// testResultsViewContent.ts `fillBody`: the content and the tree split the view 2:1, by their split view minimums.
+#[gpui::test]
+fn the_content_and_the_tree_split_the_view_two_to_one(cx: &mut TestAppContext) {
+    let (workbench, cx, _host) = workbench_with_tests("test-results-split", TESTS, cx);
+    workbench.update_in(cx, |workbench, _, cx| {
+        add_results(workbench);
+        workbench.open_panel_view(crate::workbench::testing_view::TEST_RESULTS_VIEW_ID, cx);
+        workbench.open_results_element(&ResultsElement::Message { result: "r1".into(), task: 0, test: "c\0f\0b".into(), message: 0 });
+    });
+    cx.run_until_parked();
+    let (content, tree) = (cx.debug_bounds("test-results-content").expect("drawn"), cx.debug_bounds("test-results-tree").expect("drawn"));
+    assert!(tree.size.width > gpui::px(100.));
+    // The tree's 1px left border is its flex basis, outside the 2:1 split of the rest.
+    assert!((content.size.width - (tree.size.width - gpui::px(1.)) * 2.).abs() <= gpui::px(1.), "{content:?} {tree:?}");
+}
+
+/// testMessageColorizer.ts `colorizeTestMessageInEditor`: a plain text message's ANSI codes leave its text and
+/// color it through decorations, in the terminal's ANSI colors.
+#[gpui::test]
+fn an_opened_plain_text_message_shows_its_ansi_styles(cx: &mut TestAppContext) {
+    let (workbench, cx, _host) = workbench_with_tests("test-results-ansi", TESTS, cx);
+    workbench.update_in(cx, |workbench, _, _| {
+        add_results(workbench);
+        workbench.testing.results[0].append_message("c\0f\0b", "t1", error("got \x1b[31mred\x1b[4m line\x1b[0m end"));
+        workbench.open_results_element(&ResultsElement::Message { result: "r1".into(), task: 0, test: "c\0f\0b".into(), message: 1 });
+        let editor = workbench.message_editor().expect("the message's code editor");
+        assert_eq!(editor.document().lines, vec!["got red line end".to_owned()]);
+        let styles: Vec<_> = workbench.text_decoration_styles(editor, 0, 4).into_iter().map(|(range, style)| (range, style.color, style.underline.is_some())).collect();
+        let red = workbench.theme.color("terminal.ansiRed").map(Into::into);
+        assert_eq!(styles, vec![(4..7, red, false), (7..12, red, true)]);
+    });
+}
+
 /// testResultsOutput.ts `TerminalMessagePeek`: a task shows the run's output in a detached terminal, a test its own
 /// output, appended as it comes, and a test without output the notice once the run completed.
 #[gpui::test]
@@ -108,6 +141,32 @@ fn an_opened_markdown_message_renders_its_markdown(cx: &mut TestAppContext) {
     });
 }
 
+/// testResultsOutput.ts `MarkdownTestMessagePeek` sets `userSelect: text`: a drag across a markdown message selects
+/// its text, a double click a word, and Copy copies the selection with Chrome's blank line between paragraphs.
+#[gpui::test]
+fn a_markdown_messages_text_can_be_selected_and_copied(cx: &mut TestAppContext) {
+    let (workbench, cx, _host) = workbench_with_tests("test-results-markdown-select", TESTS, cx);
+    workbench.update_in(cx, |workbench, _, cx| {
+        add_results(workbench);
+        workbench.testing.results[0].append_message("c\0f\0b", "t1", json!({ "type": 0, "message": { "value": "The **sum** failed\n\nsecond", "isTrusted": false }, "expected": null, "actual": null, "contextValue": null, "location": null }));
+        workbench.open_panel_view(crate::workbench::testing_view::TEST_RESULTS_VIEW_ID, cx);
+        workbench.open_results_element(&ResultsElement::Message { result: "r1".into(), task: 0, test: "c\0f\0b".into(), message: 1 });
+    });
+    cx.run_until_parked();
+    let text = cx.debug_bounds("test-results-markdown").expect("drawn");
+    // testing.css `.preview-text` pads the text 20px from the left and 8px from the top; its rows are 15px.
+    let first_row = text.origin + gpui::point(gpui::px(21.), gpui::px(15.));
+    cx.simulate_mouse_down(first_row, gpui::MouseButton::Left, gpui::Modifiers::none());
+    cx.simulate_mouse_move(text.origin + gpui::point(gpui::px(400.), gpui::px(45.)), gpui::MouseButton::Left, gpui::Modifiers::none());
+    cx.simulate_mouse_up(text.origin + gpui::point(gpui::px(400.), gpui::px(45.)), gpui::MouseButton::Left, gpui::Modifiers::none());
+    workbench.read_with(cx, |workbench, _| assert_eq!(workbench.markdown_selected_text(), "The sum failed\n\nsecond"));
+    workbench.update_in(cx, |workbench, window, cx| _ = workbench.execute_command("editor.action.clipboardCopyAction", Vec::new(), window, cx));
+    assert_eq!(cx.read_from_clipboard().and_then(|item| item.text()).as_deref(), Some("The sum failed\n\nsecond"));
+    cx.simulate_event(gpui::MouseDownEvent { button: gpui::MouseButton::Left, position: first_row, modifiers: gpui::Modifiers::none(), click_count: 2, first_mouse: false });
+    cx.simulate_mouse_up(first_row, gpui::MouseButton::Left, gpui::Modifiers::none());
+    workbench.read_with(cx, |workbench, _| assert_eq!(workbench.markdown_selected_text(), "The"));
+}
+
 /// testResultsViewContent.ts `setCallStackFrames` and callStackWidget.ts: a message's stack trace lists after it, a
 /// frame with a source as a read-only editor of its line and 2 around it, the line highlighted and its column marked,
 /// one without as its label and location; another message drops the frames' editors.
@@ -145,6 +204,63 @@ fn an_opened_message_with_a_stack_trace_lists_its_frames(cx: &mut TestAppContext
         assert!(workbench.results_call_stack_rows().is_empty());
         assert!(workbench.editors.editor_by_id(frame).is_none(), "the frame's editor went with its message");
     });
+}
+
+/// callStackWidget.ts renders each frame in its own list row: a press that focuses a frame's code editor leaves the
+/// message's row showing the message.
+#[gpui::test]
+fn a_press_in_a_frame_leaves_the_message_shown(cx: &mut TestAppContext) {
+    let (workbench, cx, _host) = workbench_with_tests("test-results-stack-press", TESTS, cx);
+    let source = std::env::temp_dir().join(format!("code-gpui-test-results-stack-press-{}", std::process::id())).join("stack.test.js");
+    std::fs::create_dir_all(source.parent().unwrap()).unwrap();
+    std::fs::write(&source, (1..=12).map(|line| format!("line {line}\n")).collect::<String>()).unwrap();
+    let message = workbench.update_in(cx, |workbench, _, cx| {
+        add_results(workbench);
+        let frames = json!([{ "label": "sum", "uri": { "scheme": "file", "path": source.to_string_lossy() }, "position": { "lineNumber": 7, "column": 3 } }]);
+        workbench.testing.results[0].append_message("c\0f\0b", "t1", json!({ "type": 0, "message": "sum failed", "expected": null, "actual": null, "contextValue": null, "location": null, "stackTrace": frames }));
+        workbench.open_panel_view(crate::workbench::testing_view::TEST_RESULTS_VIEW_ID, cx);
+        workbench.open_results_element(&ResultsElement::Message { result: "r1".into(), task: 0, test: "c\0f\0b".into(), message: 1 });
+        workbench.message_editor().expect("the message's editor").model_id
+    });
+    cx.run_until_parked();
+    let frame = cx.debug_bounds("test-results-frame-1").expect("the frame's code editor is drawn");
+    cx.simulate_click(frame.center(), gpui::Modifiers::default());
+    cx.run_until_parked();
+    assert!(cx.debug_bounds(format!("text-area-{message}").leak()).is_some(), "the message's text area is drawn");
+    std::fs::remove_dir_all(source.parent().unwrap()).unwrap();
+}
+
+/// callStackWidget.ts `ClickToLocationContribution`: in a frame's code editor, the word under the mouse with Cmd held
+/// is a link without a definition provider, and Cmd+click opens the frame's file at the word's start.
+#[gpui::test]
+fn cmd_click_on_a_word_in_a_frame_opens_its_file_there(cx: &mut TestAppContext) {
+    let (workbench, cx, _host) = workbench_with_tests("test-results-stack-click", TESTS, cx);
+    let source = std::env::temp_dir().join(format!("code-gpui-test-results-stack-click-{}", std::process::id())).join("stack.test.js");
+    std::fs::create_dir_all(source.parent().unwrap()).unwrap();
+    std::fs::write(&source, (1..=12).map(|line| format!("line {line}\n")).collect::<String>()).unwrap();
+    let cmd = gpui::Modifiers { platform: true, ..Default::default() };
+    workbench.update_in(cx, |workbench, _, cx| {
+        add_results(workbench);
+        let frames = json!([{ "label": "sum", "uri": { "scheme": "file", "path": source.to_string_lossy() }, "position": { "lineNumber": 7, "column": 3 } }]);
+        workbench.testing.results[0].append_message("c\0f\0b", "t1", json!({ "type": 0, "message": "sum failed", "expected": null, "actual": null, "contextValue": null, "location": null, "stackTrace": frames }));
+        workbench.open_panel_view(crate::workbench::testing_view::TEST_RESULTS_VIEW_ID, cx);
+        workbench.open_results_element(&ResultsElement::Message { result: "r1".into(), task: 0, test: "c\0f\0b".into(), message: 1 });
+    });
+    cx.run_until_parked();
+    // The frame shows lines 5 to 9; "line 7", the third, starts past the 5-column line numbers.
+    let frame = cx.debug_bounds("test-results-frame-1").expect("the frame's code editor is drawn");
+    let word = frame.origin + gpui::point(gpui::px(80.), gpui::px(crate::editor::LINE_HEIGHT * 2.5));
+    cx.simulate_mouse_move(word, None, cmd);
+    cx.simulate_mouse_down(word, gpui::MouseButton::Left, cmd);
+    cx.simulate_mouse_up(word, gpui::MouseButton::Left, cmd);
+    cx.run_until_parked();
+    workbench.read_with(cx, |workbench, _| {
+        assert_ne!(workbench.editors.id, crate::editor::TEST_RESULTS_GROUP);
+        let editor = workbench.editors.active().expect("the frame's file");
+        assert_eq!(editor.document().path, source);
+        assert_eq!(editor.selection().head.line, 6);
+    });
+    std::fs::remove_dir_all(source.parent().unwrap()).unwrap();
 }
 /// testResultsOutput.ts `DiffContentProvider`: an opened diffable message shows its expected and actual models side by
 /// side in an embedded diff editor, with line numbers when a side is multiline; a plain text message replaces it.

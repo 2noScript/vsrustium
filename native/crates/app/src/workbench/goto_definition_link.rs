@@ -105,7 +105,15 @@ impl Workbench {
             return;
         }
         let Some(position) = self.link_target(line, visible) else { return };
-        self.go_to_definition_at(position, side_by_side, window, cx);
+        match self.in_call_stack_frame() {
+            true => {
+                // The results group's guard keeps moves from a frame until a press activates the group, so the press
+                // links the word `onMove` would have.
+                self.start_find_definition(position, cx);
+                self.open_call_stack_word(side_by_side, window, cx);
+            }
+            false => self.go_to_definition_at(position, side_by_side, window, cx),
+        }
         self.reset_definition_link(cx);
     }
 
@@ -155,7 +163,7 @@ impl Workbench {
         }
         let uri = editor.document().uri();
         let candidate = Candidate { uri: &uri, language: &editor.document().language_id };
-        if self.language_features.ordered(DEFINITION.register, &candidate).is_empty() {
+        if !self.in_call_stack_frame() && self.language_features.ordered(DEFINITION.register, &candidate).is_empty() {
             return None;
         }
         Some(Position::new(line, column_at_visible(text, visible, tab_size)))
@@ -186,6 +194,12 @@ impl Workbench {
         self.definition_link.decoration = None;
         let state = (editor.model_id, editor.text_model().version_id, editor.scroll.top, editor.scroll.left);
         self.definition_link.state = Some(state);
+        if self.in_call_stack_frame() {
+            // callStackWidget.ts `ClickToLocationContribution.onMove`: the word itself is the link, nothing is looked up.
+            self.definition_link.decoration = Some(LinkDecoration { model_id: state.0, line, columns: word, hover: None });
+            cx.notify();
+            return false;
+        }
         let text = &editor.document().lines[line];
         let dto = json!({ "lineNumber": line + 1, "column": utf16_column(text, position.column) + 1 });
         let request = self.provide_locations(DEFINITION, editor, dto, false, cx);
@@ -195,6 +209,28 @@ impl Workbench {
         }));
         cx.notify();
         true
+    }
+
+    /// callStackWidget.ts frame editors have only `ClickToLocationContribution` of the editor contributions.
+    fn in_call_stack_frame(&self) -> bool {
+        self.editors.active().is_some_and(|editor| self.call_stack_frame(editor).is_some())
+    }
+
+    /// `ClickToLocationContribution` `onExecute`: the frame's file at the linked word's start, centered when outside
+    /// the viewport, to the side with the side-by-side modifier.
+    fn open_call_stack_word(&mut self, side_by_side: bool, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(decoration) = self.definition_link.decoration.as_ref() else { return };
+        let editor = self.editors.active().expect("the link is in the active editor");
+        let line = decoration.line + 1;
+        let column = utf16_column(&editor.document().lines[decoration.line], decoration.columns.start) + 1;
+        let selection = json!({ "startLineNumber": line, "startColumn": column, "endLineNumber": line, "endColumn": column });
+        let mut options = json!({ "selection": selection, "selectionRevealType": 1 });
+        if side_by_side {
+            options["position"] = json!(super::webview_panels::SIDE_GROUP);
+        }
+        let uri = editor.document().uri();
+        // The frame's model is open, so showing it cannot fail on reading it.
+        let _ = self.try_show_text_document(&uri, &options, window, cx);
     }
 
     pub(super) fn register_definition_link_commands(&mut self) {
