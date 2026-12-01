@@ -3,9 +3,9 @@
 
 use std::sync::OnceLock;
 
-use windows_sys::Win32::Foundation::GlobalFree;
+use windows_sys::Win32::Foundation::{GetLastError, GlobalFree};
 use windows_sys::Win32::Networking::WinHttp::{
-    WINHTTP_ACCESS_TYPE_NAMED_PROXY, WINHTTP_ACCESS_TYPE_NO_PROXY, WINHTTP_AUTO_DETECT_TYPE_DHCP, WINHTTP_AUTO_DETECT_TYPE_DNS_A, WINHTTP_AUTOPROXY_AUTO_DETECT,
+    ERROR_WINHTTP_LOGIN_FAILURE, WINHTTP_ACCESS_TYPE_NAMED_PROXY, WINHTTP_ACCESS_TYPE_NO_PROXY, WINHTTP_AUTO_DETECT_TYPE_DHCP, WINHTTP_AUTO_DETECT_TYPE_DNS_A, WINHTTP_AUTOPROXY_AUTO_DETECT,
     WINHTTP_AUTOPROXY_CONFIG_URL, WINHTTP_AUTOPROXY_OPTIONS, WINHTTP_CURRENT_USER_IE_PROXY_CONFIG, WINHTTP_PROXY_INFO, WinHttpGetIEProxyConfigForCurrentUser,
     WinHttpGetProxyForUrl, WinHttpOpen,
 };
@@ -55,7 +55,7 @@ fn automatic_proxy(url: &str, auto_detect: bool, pac_url: Option<&str>) -> Optio
         return None;
     }
     let pac_url = pac_url.map(wide);
-    let mut options = WINHTTP_AUTOPROXY_OPTIONS { fAutoLogonIfChallenged: 1, ..Default::default() };
+    let mut options = WINHTTP_AUTOPROXY_OPTIONS::default();
     if auto_detect {
         options.dwFlags |= WINHTTP_AUTOPROXY_AUTO_DETECT;
         options.dwAutoDetectFlags = WINHTTP_AUTO_DETECT_TYPE_DHCP | WINHTTP_AUTO_DETECT_TYPE_DNS_A;
@@ -67,7 +67,14 @@ fn automatic_proxy(url: &str, auto_detect: bool, pac_url: Option<&str>) -> Optio
     let url = wide(url);
     let mut info = WINHTTP_PROXY_INFO::default();
     // SAFETY: the strings outlive the call; WinHTTP allocates the info strings, freed by take_wide.
-    let found = unsafe { WinHttpGetProxyForUrl(session as *mut _, url.as_ptr(), &mut options, &mut info) } != 0;
+    let mut found = unsafe { WinHttpGetProxyForUrl(session as *mut _, url.as_ptr(), &mut options, &mut info) } != 0;
+    // Chromium's proxy_resolver_winhttp.cc: the logon credentials go to the PAC server only after it asked for them.
+    // SAFETY: as above.
+    if !found && unsafe { GetLastError() } == ERROR_WINHTTP_LOGIN_FAILURE {
+        options.fAutoLogonIfChallenged = 1;
+        // SAFETY: as above.
+        found = unsafe { WinHttpGetProxyForUrl(session as *mut _, url.as_ptr(), &mut options, &mut info) } != 0;
+    }
     if !found {
         return None;
     }
