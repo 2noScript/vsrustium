@@ -65,6 +65,20 @@ On the Studio at 3f4cfaea1d0 (branch port-m20-check), `cargo build --release -p 
 
 The target is met exactly: #49125 is pending again, as in the reference run, because the Studio window had no focus. The first run gave 321/45/36: `custom root certificate` failed ("self signed certificate") in three runs of `MOCHA_GREP='network proxy'`. The binary ran the extension host bundle of another mirror: this mirror was seeded as a copy of port-src-integrate, and the copied build scripts of app, diff and files kept that mirror's `VSCODE_SRC` (their dep info watches its `native/vscode_src.rs`), so `exthost_entry` loaded port-src-integrate's stale `out-exthost/`. `port/tools/studio` now drops those build script dirs when it seeds a mirror; after that `strings vsrustium` names only this mirror, and the test passes (2 passing, 1 pending, 0 failing).
 
+### Second completion check, milestone 20
+
+On the Studio at d9dfa874f63 (vsrustium/main after the Linux platform, debug memory, custom editor diff, testing results and breadcrumbs merges) with the Go Back color fix (port/results/pixels.md), `cargo build --release -p app && port/tools/build-exthost && port/tools/api-tests`, no MOCHA_GREP, host lane.
+
+| suites | passing | pending | failing | not reached |
+|--------|---------|---------|---------|-------------|
+| api-folder, all (exit 1 after 64 s) | 322 | 45 | 35 | 0 |
+| removed features: chat, chat - browser tools, chat - run_in_terminal, lm, vscode API - browser, browser CDP | 3 | 18 | 34 | 0 |
+| `env.remoteName` (asserts the removed `vscode.github-authentication`) | 0 | 0 | 1 | 0 |
+| the target's suites | 319 | 27 | 0 | 0 |
+| api-workspace (exit 0 after 1 s) | 4 | 0 | 0 | 0 |
+
+The target is met: every test of the target's suites ran and none fails. The one test more passing and one fewer pending than 318/28/0 is #49125, which ran because the Studio window had focus this time (see the parity run above); no regression since the first completion check.
+
 ## Milestone 11: tree views and editor groups
 
 `MOCHA_GREP="vscode API - tree|vscode API - window" SUITE_TIMEOUT=600 port/tools/api-tests` on the Studio, the working tree after the panel commit d1e955ab4cf with tree views and decorations: api-folder 33 passing, 0 pending, 11 failing (exit 1 after 10s). All four tree.test.ts cases pass (`TreeView - element already registered`, `... after rapid root refresh`, `... during switch and update`, `... after refresh`). The 11 failing are window.test.ts cases that open editors in view columns, which `$tryShowTextDocument` ignored then, plus `Tabs - vscode.open & vscode.diff` (fake-fs, `_workbench.diff`) and `showWorkspaceFolderPick` (`_workbench.pickWorkspaceFolder` not found).

@@ -2,6 +2,27 @@
 
 `port/tools/pixel-check` on the Mac Studio: the reference workbench captured through CDP (`port/tools/ref-screenshot`, 1024x768 at 2x, frozen: solid cursor, reduced motion, no startup editor, `chat.disableAIFeatures`) against the port's frame read back from Metal (`code-gpui --theme <id> --screenshot`, built with `--features screenshot`). Neither capture needs Screen Recording permission. Diff: `native/crates/pixeldiff`, threshold 0, anti-aliased pixels counted apart.
 
+## Second completion check, milestone 20
+
+Full `port/tools/pixel-check` on the Studio host lane at d9dfa874f63 (vsrustium/main), default 10 windows, before and after one fix.
+
+| window | dark | light | hc | hclight |
+|---|---|---|---|---|
+| empty | 123853 | 123689 | 120493 | 120464 |
+| folder | 124161 | 123939 | 120842 | 120719 |
+| file | 5439 | 4947 | 2936 | 3622 |
+| main | 5346 | 4837 | 3973 | 3440 |
+| multiroot | 124271 | 123979 | 120937 | 120760 |
+| folded | 8017 | 15704 | 5010 | 6670 |
+| find | 9045 | 15674 | 6483 | 14794 |
+| quickopen | 38472 | 52935 | 6395 | 19837 |
+| split | 8474 | 8609 | 5077 | 9746 |
+| panel | 12105 | 12694 | 19839 | 22452 |
+
+- Fixed, a regression: the command center's Go Back and Go Forward drew in `commandCenter.foreground` while disabled (4caa27a5904, after modernUI commandCenter.css), 75 to 139 pixels in every window (quickopen dark and light: +1001 and +1363, the frosted glass over the brighter arrows). The rule colors the `.action-label`; the codicon is its `::before`, which actionbar.css's `.disabled .action-label:not(.icon)::before` colors in `disabledForeground` (`port/tools/ref-dom` on the reference: label `rgb(204, 204, 204)`, `::before` `rgba(204, 204, 204, 0.5)`). workbench.rs `navigation_icon_color`; `cargo test -p app go_back_without_history_draws_in_the_disabled_foreground`. Before the fix: empty 123992/123828/120631/120601, file 5578/5086/3074/3759, quickopen 39475/54294/6395/19837.
+- empty, folder, file, multiroot, find and split are now the first completion check's numbers exactly; main, folded and panel are at or below them (main hc was 2549 in the run before the fix, 1424 lower; not chased). quickopen light, hc and hclight are 4, 5 and 5 above (52931, 6390, 19832), the same in both runs; not located, below the anti-aliasing scale of the window (34000 to 39000 anti-aliased pixels).
+- No new cause: the causes below (the letterpress, the remote indicator) and the regions of the earlier tables are what is left.
+
 ## Completion check, milestone 20
 
 Full `port/tools/pixel-check` on the Studio host lane in port-m20-check (fc23e8038d9 and the fix below), default 10 windows. empty, folder and multiroot are from a second run (`WINDOWS="empty folder multiroot"`) after the fix.
