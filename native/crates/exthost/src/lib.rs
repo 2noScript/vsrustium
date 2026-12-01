@@ -176,6 +176,17 @@ impl ExtensionHost {
     pub fn terminate(&self) {
         self.send(vec![MESSAGE_TERMINATE]);
     }
+
+    /// A host that never sends anything, over a socket pair whose other end is `peer`.
+    #[cfg(test)]
+    pub(crate) fn silent() -> (Self, UnixStream) {
+        let (stream, peer) = UnixStream::pair().unwrap();
+        let writer = Arc::new(Mutex::new(WriterState { stream: stream.try_clone().unwrap(), outgoing_id: 0, incoming_id: 0 }));
+        let (sender, incoming) = channel();
+        spawn_reader(stream, writer.clone(), sender);
+        let child = Command::new("sleep").arg("60").spawn().unwrap();
+        (ExtensionHost { child, writer, incoming, socket_path: PathBuf::new() }, peer)
+    }
 }
 
 impl Drop for ExtensionHost {
