@@ -1,5 +1,9 @@
 //! `nativeHostService.showMessageBox` with a checkbox: Electron's macOS message box is an NSAlert sheet whose
-//! suppression button carries `checkboxLabel`. GPUI's `Window::prompt` has no suppression button.
+//! suppression button carries `checkboxLabel`, its Linux one a GTK message dialog with a check button (linux.rs).
+//! GPUI's `Window::prompt` has neither.
+
+#[cfg(target_os = "linux")]
+mod linux;
 
 use std::cell::Cell;
 
@@ -69,6 +73,12 @@ pub fn show_message_box_with_checkbox(window: &Window, in_tests: InTests, level:
     let (sender, receiver) = oneshot::channel();
     #[cfg(target_os = "macos")]
     let ns_window = app_kit_window(window);
+    #[cfg(target_os = "linux")]
+    let x_window = crate::webview::supported().then(|| crate::webview::gpui_x_window(window));
+    #[cfg(target_os = "linux")]
+    let native_box = x_window.is_some();
+    #[cfg(not(target_os = "linux"))]
+    let native_box = true;
     let workbench = crate::workbench::auxiliary_windows::window_workbench(window, cx);
     let (message, detail, checkbox) = (message.to_owned(), detail.map(str::to_owned), checkbox.map(|(label, checked)| (label.to_owned(), checked)));
     let buttons: Vec<String> = buttons.iter().map(|button| button.to_string()).collect();
@@ -83,8 +93,8 @@ pub fn show_message_box_with_checkbox(window: &Window, in_tests: InTests, level:
             }
             return;
         }
-        // Linux has no native message box yet: the custom dialog stands in for Electron's GTK one.
-        if let (true, Some(workbench)) = (custom || cfg!(target_os = "linux"), workbench) {
+        // Without GTK on X11 (a Wayland session) the custom dialog stands in for Electron's GTK message box.
+        if let (true, Some(workbench)) = (custom || !native_box, workbench) {
             let answer = workbench.update(cx, |workbench, cx| workbench.show_custom_message_box(level, message, detail, buttons, checkbox, cx));
             if let Ok(answer) = answer.await {
                 let _ = sender.send(answer);
@@ -94,6 +104,10 @@ pub fn show_message_box_with_checkbox(window: &Window, in_tests: InTests, level:
         #[cfg(target_os = "macos")]
         if let Some(ns_window) = ns_window {
             begin_alert_sheet(&ns_window, level, &message, detail.as_deref(), &buttons, checkbox, sender);
+        }
+        #[cfg(target_os = "linux")]
+        if let Some(x_window) = x_window {
+            linux::show(x_window, level, &message, detail.as_deref(), &buttons, checkbox, sender);
         }
     })
     .detach();

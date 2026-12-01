@@ -373,7 +373,7 @@ fn embedded_window(parent: xlib::Window) -> gtk::Window {
     window
 }
 
-fn gpui_x_window(window: &Window) -> xlib::Window {
+pub fn gpui_x_window(window: &Window) -> xlib::Window {
     let handle = HasWindowHandle::window_handle(window).expect("an open window has a handle");
     match handle.as_raw() {
         RawWindowHandle::Xcb(handle) => handle.window.get().into(),

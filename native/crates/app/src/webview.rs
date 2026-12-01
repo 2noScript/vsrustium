@@ -13,7 +13,7 @@ mod linux;
 #[cfg(target_os = "macos")]
 mod macos;
 #[cfg(target_os = "linux")]
-pub use linux::{ClipView, Retained, Webview, pump_gtk, place, supported};
+pub use linux::{ClipView, Retained, Webview, gpui_x_window, pump_gtk, place, supported};
 #[cfg(target_os = "macos")]
 pub use macos::{ClipView, Retained, Webview, place, supported};
 
