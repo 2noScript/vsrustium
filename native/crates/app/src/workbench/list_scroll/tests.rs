@@ -238,3 +238,20 @@ fn the_views_and_pages_draw_their_bodies_in_a_scrollable(cx: &mut TestAppContext
     }
     std::fs::remove_dir_all(dir).unwrap();
 }
+
+/// A list's scroll layer is laid out from the list's bounds of the frame before: a list drawn for the first time, as
+/// Quick Open's, draws again once measured, so its wheel hitbox covers it and no stale frame stays on screen.
+#[gpui::test]
+fn a_list_drawn_for_the_first_time_draws_again_once_measured(cx: &mut TestAppContext) {
+    let (dir, workbench, cx) = explorer("first-measure", cx);
+    workbench.update_in(cx, |workbench, window, cx| workbench.open_file(dir.join("a.txt"), true, window, cx));
+    cx.run_until_parked();
+    for command in ["workbench.action.quickOpen", "workbench.action.showCommands", super::super::editor_status::CHANGE_INDENTATION] {
+        run(&workbench, command, cx);
+        assert!(workbench.read_with(cx, |workbench, _| workbench.quick_inputs.current().is_some()));
+        assert_eq!(cx.update(|window, cx| window.retained_frame_difference(cx)), None, "{command}");
+        cx.simulate_keystrokes("escape");
+        cx.run_until_parked();
+    }
+    std::fs::remove_dir_all(dir).unwrap();
+}

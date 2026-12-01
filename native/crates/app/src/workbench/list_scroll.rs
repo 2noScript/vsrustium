@@ -502,6 +502,11 @@ impl Workbench {
                 (list_hitbox, tracks)
             },
             move |_, (list_hitbox, tracks), window, cx| {
+                // The bars are laid out from the list's bounds of the frame before, and a list may prepaint after this
+                // layer: one measured differently draws again.
+                if scroller.bounds() != bounds || scroller.max_position() != max {
+                    super::part_view::redraw_after_frame(window, cx);
+                }
                 let view = window.current_view();
                 workbench.update(cx, |workbench, _| workbench.list_scroll(list).view = Some(view));
                 let mut sliders = Vec::new();

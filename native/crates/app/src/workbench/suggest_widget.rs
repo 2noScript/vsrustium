@@ -788,13 +788,25 @@ impl Workbench {
         let (top, focused) = (self.suggest.widget.top, self.suggest.widget.focused);
         let frozen = self.suggest_widget_frozen();
         let items: Vec<CompletionItem> = self.suggest_items().iter().skip(top).take(visible).cloned().collect();
+        let list_bounds = self.suggest.widget.list_bounds.clone();
+        // The list's scroll layer is laid out from these bounds: new ones draw again.
+        let measure = canvas(
+            move |bounds, window, cx| {
+                if list_bounds.replace(bounds) != bounds {
+                    super::part_view::redraw_after_frame(window, cx);
+                }
+            },
+            |_, _, _, _| {},
+        )
+        .absolute()
+        .size_full();
         let mut list = div()
             .id("suggest-list")
             .relative()
             .flex()
             .flex_col()
             .size_full()
-            .child(super::output_view::bounds_tracker(self.suggest.widget.list_bounds.clone()));
+            .child(measure);
         let shown = items.len();
         for (offset, item) in items.into_iter().enumerate() {
             let index = top + offset;
