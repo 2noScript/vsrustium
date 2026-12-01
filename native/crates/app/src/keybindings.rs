@@ -20,6 +20,19 @@ use scan_codes::SCAN_CODE_INFO;
 
 use crate::keyboard_mapper::{self, KeyboardMapper, ScanCodeChord};
 
+/// platform.ts `OperatingSystem`: which default table, `contributes.keybindings` key and labels apply.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Os {
+    Macintosh,
+    Windows,
+    // Only the tests build it until M23 makes it Linux's `OS`.
+    #[allow(dead_code)]
+    Linux,
+}
+
+/// This build's `OS`. Linux keeps the macOS table and labels until M23 ports its table (`default_table`).
+pub const OS: Os = if cfg!(target_os = "windows") { Os::Windows } else { Os::Macintosh };
+
 /// One key press with its modifiers: a `KeyCodeChord` (`key` indexes `KEY_CODES`, 0 is `KeyCode.Unknown`), or a
 /// `ScanCodeChord` when `scan_code` (an index of `SCAN_CODE_INFO`) is set, where `key` is the US key code it stands
 /// for without a keyboard mapper. The labels come from the current layout's keyboard mapper when there is one.
@@ -75,41 +88,55 @@ impl Chord {
         (self.ctrl && key == "Ctrl") || (self.shift && key == "Shift") || (self.alt && key == "Alt") || (self.meta && key == "Meta")
     }
 
-    /// The chord as the current layout types it (`resolveKeybinding`'s first result), when a mapper is installed.
-    fn mapped(&self) -> Option<(std::sync::Arc<KeyboardMapper>, ScanCodeChord)> {
+    /// The chord as the current layout types it (`resolveKeybinding`'s first result), when a mapper is installed: the
+    /// macOS and Linux one; Windows has no windowsKeyboardMapper yet, so its labels are the US layout's.
+    fn mapped(&self, os: Os) -> Option<(std::sync::Arc<KeyboardMapper>, ScanCodeChord)> {
+        if os == Os::Windows {
+            return None;
+        }
         let mapper = keyboard_mapper::current()?;
         let chord = mapper.resolve_chord(self).into_iter().next()?;
         Some((mapper, chord))
     }
 
-    /// The macOS UI label: modifier symbols in Ctrl-Shift-Alt-Cmd order, arrows as arrows.
     pub fn label(&self) -> String {
-        if let Some(label) = self.mapped().and_then(|(mapper, chord)| mapper.label(&[chord])) {
+        self.label_in(OS)
+    }
+
+    /// `UILabelProvider` on `os`: macOS symbols without a separator and arrows as arrows, else names joined by `+`.
+    pub fn label_in(&self, os: Os) -> String {
+        if let Some(label) = self.mapped(os).and_then(|(mapper, chord)| mapper.label(&[chord])) {
             return label;
         }
         let key = match KEY_CODES[self.key].0 {
             _ if self.is_duplicate_modifier_case() => "",
-            "LeftArrow" => "←",
-            "UpArrow" => "↑",
-            "RightArrow" => "→",
-            "DownArrow" => "↓",
+            "LeftArrow" if os == Os::Macintosh => "←",
+            "UpArrow" if os == Os::Macintosh => "↑",
+            "RightArrow" if os == Os::Macintosh => "→",
+            "DownArrow" if os == Os::Macintosh => "↓",
             key => key,
         };
-        self.with_modifiers(["\u{2303}", "⇧", "⌥", "⌘"], "", key)
+        let (modifiers, separator) = ui_modifier_labels(os);
+        self.with_modifiers(modifiers, separator, key)
+    }
+
+    pub fn key_caps(&self) -> Vec<String> {
+        self.key_caps_in(OS)
     }
 
     /// The boxes `KeybindingLabel.renderChord` draws: one per modifier, then the key.
-    pub fn key_caps(&self) -> Vec<String> {
-        if let Some((mapper, chord)) = self.mapped().filter(|(mapper, chord)| mapper.label(&[*chord]).is_some()) {
+    pub fn key_caps_in(&self, os: Os) -> Vec<String> {
+        if let Some((mapper, chord)) = self.mapped(os).filter(|(mapper, chord)| mapper.label(&[*chord]).is_some()) {
             return mapper.key_caps(&chord);
         }
         let mut caps = Vec::new();
-        for (symbol, pressed) in [("\u{2303}", self.ctrl), ("⇧", self.shift), ("⌥", self.alt), ("⌘", self.meta)] {
+        let (labels, _) = ui_modifier_labels(os);
+        for (symbol, pressed) in labels.into_iter().zip([self.ctrl, self.shift, self.alt, self.meta]) {
             if pressed {
                 caps.push(symbol.to_string());
             }
         }
-        let key = Chord { ctrl: false, shift: false, alt: false, meta: false, key: self.key, scan_code: None }.label();
+        let key = Chord { ctrl: false, shift: false, alt: false, meta: false, key: self.key, scan_code: None }.label_in(os);
         if !key.is_empty() && !self.is_duplicate_modifier_case() {
             caps.push(key);
         }
@@ -117,28 +144,48 @@ impl Chord {
     }
 
     pub fn aria_label(&self) -> String {
-        if let Some(label) = self.mapped().and_then(|(mapper, chord)| mapper.aria_label(&[chord])) {
+        self.aria_label_in(OS)
+    }
+
+    /// `AriaLabelProvider` on `os`.
+    pub fn aria_label_in(&self, os: Os) -> String {
+        if let Some(label) = self.mapped(os).and_then(|(mapper, chord)| mapper.aria_label(&[chord])) {
             return label;
         }
         let key = if self.is_duplicate_modifier_case() { "" } else { KEY_CODES[self.key].0 };
-        self.with_modifiers(["Control", "Shift", "Option", "Command"], "+", key)
+        let labels = match os {
+            Os::Macintosh => ["Control", "Shift", "Option", "Command"],
+            Os::Windows => ["Control", "Shift", "Alt", "Windows"],
+            Os::Linux => ["Control", "Shift", "Alt", "Super"],
+        };
+        self.with_modifiers(labels, "+", key)
     }
 
     /// `keyAriaLabel` of a `ResolvedChord`.
     pub fn key_aria_label(&self) -> String {
         let modifierless = |chord: ScanCodeChord| ScanCodeChord { ctrl: false, shift: false, alt: false, meta: false, ..chord };
-        if let Some(label) = self.mapped().and_then(|(mapper, chord)| mapper.aria_label(&[modifierless(chord)])) {
+        if let Some(label) = self.mapped(OS).and_then(|(mapper, chord)| mapper.aria_label(&[modifierless(chord)])) {
             return label;
         }
         KEY_CODES[self.key].0.to_string()
     }
 
     pub fn user_settings_label(&self) -> String {
-        if let Some(label) = self.mapped().and_then(|(mapper, chord)| mapper.user_settings_label(&[chord])) {
+        self.user_settings_label_in(OS)
+    }
+
+    /// `UserSettingsLabelProvider` on `os`: the Meta key is `cmd`, `win` or `meta`.
+    pub fn user_settings_label_in(&self, os: Os) -> String {
+        if let Some(label) = self.mapped(os).and_then(|(mapper, chord)| mapper.user_settings_label(&[chord])) {
             return label;
         }
         let key = if self.is_duplicate_modifier_case() { String::new() } else { KEY_CODES[self.key].1.to_lowercase() };
-        self.with_modifiers(["ctrl", "shift", "alt", "cmd"], "+", &key)
+        let meta = match os {
+            Os::Macintosh => "cmd",
+            Os::Windows => "win",
+            Os::Linux => "meta",
+        };
+        self.with_modifiers(["ctrl", "shift", "alt", meta], "+", &key)
     }
 
     /// The source `gpui::KeyBinding` parses, `shift-cmd-s`; `None` where Electron has no accelerator either.
@@ -163,6 +210,15 @@ impl Chord {
 
     fn with_modifiers(&self, labels: [&str; 4], separator: &str, key: &str) -> String {
         with_modifiers([self.ctrl, self.shift, self.alt, self.meta], labels, separator, key)
+    }
+}
+
+/// `UILabelProvider`'s modifier labels (Ctrl, Shift, Alt, Meta) and separator on `os`.
+fn ui_modifier_labels(os: Os) -> ([&'static str; 4], &'static str) {
+    match os {
+        Os::Macintosh => (["\u{2303}", "⇧", "⌥", "⌘"], ""),
+        Os::Windows => (["Ctrl", "Shift", "Alt", "Windows"], "+"),
+        Os::Linux => (["Ctrl", "Shift", "Alt", "Super"], "+"),
     }
 }
 
@@ -245,14 +301,20 @@ pub fn user_settings_label(chords: &[Chord]) -> String {
 /// the plain key), else `toElectronAccelerator`'s key name after the modifiers; on the layout's keyboard mapper
 /// when there is one.
 pub fn electron_accelerator(chords: &[Chord]) -> Option<String> {
-    if let Some(mapper) = keyboard_mapper::current() {
+    electron_accelerator_in(OS, chords)
+}
+
+/// `ElectronAcceleratorLabelProvider` on `os`: the Meta key is `Cmd` on macOS, `Super` elsewhere.
+pub fn electron_accelerator_in(os: Os, chords: &[Chord]) -> Option<String> {
+    if os != Os::Windows && let Some(mapper) = keyboard_mapper::current() {
         return mapper.resolve_keybinding(chords).first().and_then(|first| mapper.electron_accelerator(first));
     }
     let [chord] = chords else { return None };
     if chord.is_duplicate_modifier_case() {
         return None;
     }
-    Some(chord.with_modifiers(["Ctrl", "Shift", "Alt", "Cmd"], "+", electron_key(chord.key)?))
+    let meta = if os == Os::Macintosh { "Cmd" } else { "Super" };
+    Some(chord.with_modifiers(["Ctrl", "Shift", "Alt", meta], "+", electron_key(chord.key)?))
 }
 
 /// `KeyCodeUtils.toElectronAccelerator`: none for numpad keys, Electron's names for the arrows and Delete.
@@ -623,10 +685,16 @@ fn rule_item(rule: &Value, key: &str, is_default: bool) -> Option<Item> {
     Some(Item { system_wide, source_key, when_text, ..Item::new(parse_keybinding(key), command, rule.get("args").cloned(), when, is_default) })
 }
 
-/// The macOS default keybindings of the workbench: the reference's own `--export-default-keybindings` output
-/// without the built-in extensions' rows, which come from `contributes.keybindings` here. Rows without a
-/// weight sort below every extension rule (weights under 300); the rest carry their `KeybindingWeight`.
-const DEFAULT_KEYBINDINGS: &str = include_str!("keybindings/default-macos.json");
+/// The workbench's default keybindings on `os`: the reference's own `--export-default-keybindings` output without the
+/// built-in extensions' rows, which come from `contributes.keybindings` here (port/tools/default-keybindings). Rows
+/// without a weight sort below every extension rule (weights under 300); the rest carry their `KeybindingWeight`.
+fn default_table(os: Os) -> &'static str {
+    match os {
+        Os::Windows => include_str!("keybindings/default-win.json"),
+        // shortcut: Linux has the macOS table until M23 adds default-linux.json (M23 row app/src/keybindings.rs:86).
+        Os::Macintosh | Os::Linux => include_str!("keybindings/default-macos.json"),
+    }
+}
 
 struct Weighted {
     weight: u64,
@@ -634,10 +702,14 @@ struct Weighted {
     item: Item,
 }
 
-/// `KeybindingsRegistry.getDefaultKeybindings()` plus the extensions' `contributes.keybindings`, sorted as upstream's
-/// `sorter`: by weight, then command, then registration order.
 pub fn default_keybindings(extensions: &[ScannedExtension]) -> Vec<Item> {
-    let rows: Vec<Value> = serde_json::from_str(DEFAULT_KEYBINDINGS).expect("the bundled default keybindings are JSON");
+    default_keybindings_in(OS, extensions)
+}
+
+/// `KeybindingsRegistry.getDefaultKeybindings()` plus the extensions' `contributes.keybindings` on `os`, sorted as
+/// upstream's `sorter`: by weight, then command, then registration order.
+pub fn default_keybindings_in(os: Os, extensions: &[ScannedExtension]) -> Vec<Item> {
+    let rows: Vec<Value> = serde_json::from_str(default_table(os)).expect("the bundled default keybindings are JSON");
     let mut items = Vec::new();
     let mut weighted = Vec::new();
     for row in &rows {
@@ -649,7 +721,7 @@ pub fn default_keybindings(extensions: &[ScannedExtension]) -> Vec<Item> {
     }
     let enablements = command_enablements(extensions);
     for extension in extensions {
-        weighted.extend(extension_keybindings(extension, &enablements).into_iter().map(|(weight, item)| Weighted { weight, order: 0, item }));
+        weighted.extend(extension_keybindings(os, extension, &enablements).into_iter().map(|(weight, item)| Weighted { weight, order: 0, item }));
     }
     weighted.sort_by(|a, b| a.weight.cmp(&b.weight).then_with(|| a.item.command.cmp(&b.item.command)).then(a.order.cmp(&b.order)));
     items.extend(weighted.into_iter().map(|weighted| weighted.item));
@@ -659,18 +731,24 @@ pub fn default_keybindings(extensions: &[ScannedExtension]) -> Vec<Item> {
 /// keybindingsExport.contribution.ts `_getDefaultKeybindingsContentForOS` on macOS: the core rows in registry order, then
 /// each built-in extension's rules in their own order, unsorted.
 pub fn exported_default_keybindings(extensions: &[ScannedExtension]) -> Vec<Item> {
-    let rows: Vec<Value> = serde_json::from_str(DEFAULT_KEYBINDINGS).expect("the bundled default keybindings are JSON");
+    let rows: Vec<Value> = serde_json::from_str(default_table(Os::Macintosh)).expect("the bundled default keybindings are JSON");
     let mut items: Vec<Item> = rows.iter().map(|row| rule_item(row, row["key"].as_str().expect("every default row has a key"), true).expect("every default row has a command")).collect();
     let enablements = command_enablements(extensions);
     for extension in extensions.iter().filter(|extension| extension.description["isBuiltin"] == true) {
-        items.extend(extension_keybindings(extension, &enablements).into_iter().map(|(_, item)| item));
+        items.extend(extension_keybindings(Os::Macintosh, extension, &enablements).into_iter().map(|(_, item)| item));
     }
     items
 }
 
-/// `WorkbenchKeybindingService._asCommandRule`: the macOS key (`mac`, else `key`), a weight of 300 (built-in)
-/// or 400 (external) plus the rule's 1-based index, and the command's `enablement` joined to its `when`.
-fn extension_keybindings(extension: &ScannedExtension, enablements: &HashMap<&str, Expr>) -> Vec<(u64, Item)> {
+/// `WorkbenchKeybindingService._asCommandRule`: the key of `os` (`bindToCurrentPlatform`: `mac`, `win` or `linux`, else
+/// `key`), a weight of 300 (built-in) or 400 (external) plus the rule's 1-based index, and the command's `enablement`
+/// joined to its `when`.
+fn extension_keybindings(os: Os, extension: &ScannedExtension, enablements: &HashMap<&str, Expr>) -> Vec<(u64, Item)> {
+    let platform_key = match os {
+        Os::Macintosh => "mac",
+        Os::Windows => "win",
+        Os::Linux => "linux",
+    };
     let rules = match extension.description["contributes"].get("keybindings") {
         None => return Vec::new(),
         Some(Value::Array(rules)) => rules.iter().collect(),
@@ -684,7 +762,8 @@ fn extension_keybindings(extension: &ScannedExtension, enablements: &HashMap<&st
             crate::perf::extension_point_message(&extension.id, crate::notifications::Severity::Error, format!("Invalid `contributes.keybindings`: {reject}"));
             continue;
         }
-        let Some(key) = rule.get("mac").or_else(|| rule.get("key")).and_then(Value::as_str) else { continue };
+        let platform = rule.get(platform_key).and_then(Value::as_str).filter(|key| !key.is_empty());
+        let Some(key) = platform.or_else(|| rule.get("key").and_then(Value::as_str)) else { continue };
         let Some(command) = rule.get("command").and_then(Value::as_str) else { continue };
         let when = rule.get("when").and_then(Value::as_str).and_then(Expr::deserialize);
         let when = match (when, enablements.get(command).cloned()) {

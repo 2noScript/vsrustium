@@ -1,12 +1,12 @@
 //! Ported from platform/keybinding/test/common/keybindingResolver.test.ts and keybindingLabels.test.ts, and
 //! base/test/common/keybindings.test.ts. Keybindings are written as user settings strings instead of
-//! `KeyMod | KeyCode` numbers; the macOS cases only, as the port runs on macOS.
+//! `KeyMod | KeyCode` numbers; the macOS cases, and the Windows and Linux label cases through the `_in(os)` labels.
 
 use std::collections::HashMap;
 
 use serde_json::{Value, json};
 
-use super::{Item, Resolution, Resolver, aria_label, label, parse_keybinding, user_settings_label};
+use super::{Item, Os, Resolution, Resolver, aria_label, label, parse_keybinding, user_settings_label};
 use crate::contextkey::Expr;
 
 fn context(values: &[(&str, Value)]) -> HashMap<String, Value> {
@@ -407,4 +407,84 @@ fn invalid_contributed_keybindings_are_extension_messages() {
     assert!(items.iter().any(|item| item.command == "b.run") && !items.iter().any(|item| item.command == "a.run"));
     let messages: Vec<String> = crate::perf::messages(&extension.id).into_iter().map(|(_, message)| message).collect();
     assert_eq!(messages, ["Invalid `contributes.keybindings`: property `command` is mandatory and must be of type `string`", "Invalid `contributes.keybindings`: property `when` can be omitted or must be of type `string`"]);
+}
+
+/// keybindingLabels.test.ts 'Windows US label' and 'Linux US label' (`KeyMod.CtrlCmd` is ctrl there, `WinCtrl` the Meta key).
+#[test]
+fn windows_and_linux_us_labels() {
+    let label_in = |os, keybinding: &str| parse_keybinding(keybinding).iter().map(|chord| chord.label_in(os)).collect::<Vec<_>>().join(" ");
+    for (os, meta) in [(Os::Windows, "Windows"), (Os::Linux, "Super")] {
+        for (keybinding, expected) in [
+            ("a", "A".to_string()),
+            ("ctrl+a", "Ctrl+A".into()),
+            ("shift+a", "Shift+A".into()),
+            ("alt+a", "Alt+A".into()),
+            ("win+a", format!("{meta}+A")),
+            ("ctrl+shift+a", "Ctrl+Shift+A".into()),
+            ("ctrl+alt+a", "Ctrl+Alt+A".into()),
+            ("ctrl+win+a", format!("Ctrl+{meta}+A")),
+            ("shift+alt+a", "Shift+Alt+A".into()),
+            ("shift+win+a", format!("Shift+{meta}+A")),
+            ("alt+win+a", format!("Alt+{meta}+A")),
+            ("ctrl+shift+alt+a", "Ctrl+Shift+Alt+A".into()),
+            ("ctrl+shift+win+a", format!("Ctrl+Shift+{meta}+A")),
+            ("ctrl+alt+win+a", format!("Ctrl+Alt+{meta}+A")),
+            ("shift+alt+win+a", format!("Shift+Alt+{meta}+A")),
+            ("ctrl+shift+alt+win+a", format!("Ctrl+Shift+Alt+{meta}+A")),
+            ("ctrl+a ctrl+b", "Ctrl+A Ctrl+B".into()),
+            ("left", "LeftArrow".into()),
+        ] {
+            assert_eq!(label_in(os, keybinding), expected, "{os:?} {keybinding}");
+        }
+    }
+    assert_eq!(parse_keybinding("ctrl+shift+p")[0].key_caps_in(Os::Windows), ["Ctrl", "Shift", "P"]);
+}
+
+/// keybindingLabels.test.ts 'Aria label', 'Electron Accelerator label' and 'User Settings label' on Windows and Linux.
+#[test]
+fn windows_and_linux_aria_electron_and_user_settings_labels() {
+    let all = parse_keybinding("ctrl+shift+alt+win+a");
+    assert_eq!(all[0].aria_label_in(Os::Windows), "Control+Shift+Alt+Windows+A");
+    assert_eq!(all[0].aria_label_in(Os::Linux), "Control+Shift+Alt+Super+A");
+    assert_eq!(super::electron_accelerator_in(Os::Windows, &all).as_deref(), Some("Ctrl+Shift+Alt+Super+A"));
+    assert_eq!(super::electron_accelerator_in(Os::Windows, &parse_keybinding("ctrl+a ctrl+b")), None);
+    assert_eq!(super::electron_accelerator_in(Os::Windows, &parse_keybinding("numpad1")), None);
+    assert_eq!(all[0].user_settings_label_in(Os::Windows), "ctrl+shift+alt+win+a");
+    assert_eq!(all[0].user_settings_label_in(Os::Linux), "ctrl+shift+alt+meta+a");
+}
+
+/// The Windows default table (default-win.json, the reference's doc.keybindings.win.json): Ctrl where macOS has Cmd,
+/// and Windows' own rules such as Ctrl+Y for redo.
+#[test]
+fn windows_default_table_binds_ctrl_keys() {
+    let resolver = Resolver::new(super::default_keybindings_in(Os::Windows, &[]), vec![]);
+    let editor = context(&[("textInputFocus", json!(true)), ("editorTextFocus", json!(true))]);
+    let command = |context: &HashMap<String, Value>, key: &str| match resolver.resolve(context, &[], chord(key)) {
+        Resolution::KbFound { command, .. } => command,
+        other => format!("{other:?}"),
+    };
+    assert_eq!(command(&context(&[]), "ctrl+shift+p"), "workbench.action.showCommands");
+    assert_eq!(command(&editor, "ctrl+c"), "editor.action.clipboardCopyAction");
+    assert_eq!(command(&editor, "ctrl+right"), "cursorWordEndRight");
+    assert_eq!(command(&editor, "ctrl+y"), "redo");
+    assert_ne!(command(&context(&[]), "shift+win+p"), "workbench.action.showCommands");
+    assert_eq!(resolver.resolve(&context(&[]), &[], chord("ctrl+k")), Resolution::MoreChordsNeeded);
+}
+
+/// keybindingService.ts `bindToCurrentPlatform`: the rule's `win`, `mac` or `linux` key on its platform, else `key`.
+#[test]
+fn contributed_keybindings_use_the_platform_key() {
+    let description = json!({ "contributes": { "keybindings": [
+        { "command": "a.run", "key": "ctrl+1", "mac": "cmd+1", "win": "alt+1", "linux": "shift+1" },
+        { "command": "b.run", "key": "ctrl+2", "win": "" },
+    ] } });
+    let extension = exthost::scan::ScannedExtension { id: "test.platform-keys".into(), location: "/x".into(), description };
+    let key = |os| {
+        let items = super::default_keybindings_in(os, std::slice::from_ref(&extension));
+        let label = |command: &str| items.iter().find(|item| item.command == command).map(|item| item.keybinding[0].user_settings_label_in(Os::Linux));
+        (label("a.run"), label("b.run"))
+    };
+    assert_eq!(key(Os::Windows), (Some("alt+1".into()), Some("ctrl+2".into())));
+    assert_eq!(key(Os::Macintosh), (Some("meta+1".into()), Some("ctrl+2".into())));
+    assert_eq!(key(Os::Linux), (Some("shift+1".into()), Some("ctrl+2".into())));
 }
