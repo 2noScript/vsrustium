@@ -94,7 +94,7 @@ impl Workbench {
     }
 
     /// `compact_activity_icon`'s glyph as a drag image.
-    fn compact_activity_drag_icon(&self, container: &'static str) -> SharedString {
+    pub(super) fn compact_activity_drag_icon(&self, container: &'static str) -> SharedString {
         if let Some((_, icon, ..)) = VIEW_CONTAINERS.into_iter().find(|(_, _, _, command, _)| *command == container) {
             return self.codicon_svg(icon);
         }
@@ -104,12 +104,20 @@ impl Workbench {
                 ContainerIcon::Codicon(name) => self.codicon_svg(name),
                 ContainerIcon::File(path) => path.to_string_lossy().into_owned().into(),
             },
-            _ => self.codicon_svg(self.generated_container_view(container).expect("a container with a view").icon),
+            _ => self.codicon_svg(self.container_codicon(container)),
+        }
+    }
+
+    /// viewPane.ts `getIcon` of a panel container's or a generated container's first view.
+    fn container_codicon(&self, container: &str) -> &'static str {
+        match self.panel.views.iter().find(|view| view.id == container) {
+            Some(view) => self.view_container_icon(view.view_id),
+            None => self.generated_container_view(container).expect("a container with a view").icon,
         }
     }
 
     /// The side bar view an `activity_bar_containers` entry opens.
-    fn compact_activity_view(&self, container: &'static str) -> SideBarView {
+    pub(super) fn compact_activity_view(&self, container: &'static str) -> SideBarView {
         if let Some((.., view)) = VIEW_CONTAINERS.into_iter().find(|(_, _, _, command, _)| *command == container) {
             return view.expect("a built-in container opens a view");
         }
@@ -122,7 +130,7 @@ impl Workbench {
 
     /// An `activity_bar_containers` entry's 16px icon: the compact bar's codicon of a built-in container, else the
     /// icon its activity bar item shows; `hover` while its item is hovered.
-    fn compact_activity_icon(&self, container: &'static str, color: Rgba, hover: Rgba) -> Div {
+    pub(super) fn compact_activity_icon(&self, container: &'static str, color: Rgba, hover: Rgba) -> Div {
         let style = move |icon: gpui::Svg| icon.text_color(color).group_hover(super::ACTIVITY_ITEM_GROUP, move |icon| icon.text_color(hover));
         if let Some((_, icon, ..)) = VIEW_CONTAINERS.into_iter().find(|(_, _, _, command, _)| *command == container) {
             return self.styled_icon(icon, 36., 16., style);
@@ -133,7 +141,7 @@ impl Workbench {
                 ContainerIcon::Codicon(name) => self.styled_icon(name, 36., 16., style),
                 ContainerIcon::File(path) => div().debug_selector(move || format!("uri-icon-{id}")).size(px(36.)).flex_none().flex().items_center().justify_center().child(style(svg().external_path(path.to_string_lossy().into_owned()).size(px(16.)))),
             },
-            _ => self.styled_icon(self.generated_container_view(container).expect("a container with a view").icon, 36., 16., style),
+            _ => self.styled_icon(self.container_codicon(container), 36., 16., style),
         }
     }
 

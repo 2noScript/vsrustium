@@ -607,4 +607,130 @@ fn a_header_dropped_on_a_panel_view_shown_alone_moves_into_its_container(cx: &mu
     workbench.update(cx, |workbench, cx| workbench.drop_pane_from_container(OUTLINE_VIEW, pane_container(output), output, false, cx));
     cx.run_until_parked();
     assert!(workbench.read_with(cx, |workbench, _| workbench.view_container(&workbench.movable_view(OUTLINE_VIEW).unwrap()) == output));
+    workbench.update(cx, |workbench, cx| workbench.show_view_container(output, cx));
+    cx.update(|window, cx| drop(window.draw(cx)));
+    let panes = workbench.read_with(cx, |workbench, _| workbench.panes(pane_container(output)).view.as_ref().unwrap().ids().to_vec());
+    assert_eq!(panes.first(), Some(&OUTLINE_VIEW), "dropped on the view's first half: {panes:?}");
+}
+
+#[gpui::test]
+fn a_container_dropped_on_a_pane_puts_its_first_active_view_there(cx: &mut TestAppContext) {
+    let (workbench, cx) = open(Arc::new(Mutex::new(Storage::in_memory())), cx);
+    let output = crate::workbench::output_view::OUTPUT_VIEW_ID;
+    // Without a repository the hidden Repositories view is inactive (`scm.providerCount`), so Changes is the anchor.
+    workbench.update(cx, |workbench, cx| workbench.merge_container_into(SCM_CONTAINER, pane_container(output), Some((output, false)), cx));
+    workbench.update(cx, |workbench, cx| workbench.show_view_container(output, cx));
+    cx.update(|window, cx| drop(window.draw(cx)));
+    let panes = workbench.read_with(cx, |workbench, _| workbench.panes(pane_container(output)).view.as_ref().unwrap().ids().to_vec());
+    assert_eq!(panes, [crate::workbench::view_panes::SCM_CHANGES_VIEW, output]);
+    // viewPane.ts `calculateTitle`: the moved view's header names its default container.
+    let titles = workbench.read_with(cx, |workbench, _| [workbench.moved_view_title(crate::workbench::view_panes::SCM_CHANGES_VIEW, "Changes".into()), workbench.moved_view_title(output, "Output".into())]);
+    assert_eq!(titles, ["Source Control: Changes", "Output"]);
+    // paneview.css `.actions { display: none }`: the Output actions leave the title its room until hovered.
+    let actions = format!("pane-actions-{output}").leak();
+    assert!(cx.debug_bounds(actions).is_none());
+    let header = cx.debug_bounds(format!("pane-header-{output}").leak()).unwrap().center();
+    cx.simulate_mouse_move(header, None, gpui::Modifiers::none());
+    assert!(cx.debug_bounds(actions).is_some());
+}
+
+#[gpui::test]
+fn a_pane_drop_overlay_goes_when_the_drag_leaves_the_pane(cx: &mut TestAppContext) {
+    let (workbench, cx) = open(Arc::new(Mutex::new(Storage::in_memory())), cx);
+    let header = cx.debug_bounds("pane-header-outline").unwrap().center();
+    let timeline = cx.debug_bounds("pane-header-timeline").unwrap().center();
+    cx.simulate_mouse_down(header, gpui::MouseButton::Left, gpui::Modifiers::none());
+    cx.simulate_mouse_move(header + gpui::point(gpui::px(10.), gpui::px(0.)), gpui::MouseButton::Left, gpui::Modifiers::none());
+    cx.simulate_mouse_move(timeline, gpui::MouseButton::Left, gpui::Modifiers::none());
+    assert_eq!(workbench.read_with(cx, |workbench, _| workbench.panes(PaneContainer::Explorer).drop.map(|(id, _)| id)), Some(TIMELINE_VIEW));
+    cx.simulate_mouse_move(gpui::point(gpui::px(600.), timeline.y), gpui::MouseButton::Left, gpui::Modifiers::none());
+    assert_eq!(workbench.read_with(cx, |workbench, _| workbench.panes(PaneContainer::Explorer).drop), None);
+    cx.simulate_mouse_up(gpui::point(gpui::px(600.), timeline.y), gpui::MouseButton::Left, gpui::Modifiers::none());
+}
+
+#[gpui::test]
+fn the_active_side_bar_container_is_restored_while_it_stays_in_the_side_bar(cx: &mut TestAppContext) {
+    let (workbench, cx) = open(Arc::new(Mutex::new(Storage::in_memory())), cx);
+    workbench.update(cx, |workbench, cx| workbench.drop_view_on_location(OUTLINE_VIEW, Part::SideBar, None, cx));
+    cx.run_until_parked();
+    let restart = |workbench: &mut Workbench| {
+        workbench.store_active_side_bar_container();
+        workbench.side_bar_view = SideBarView::Search;
+        workbench.restore_workspace_state(workbench.workspace_storage.clone());
+        workbench.side_bar_view
+    };
+    let container = workbench.read_with(cx, |workbench, _| workbench.view_container(&workbench.movable_view(OUTLINE_VIEW).unwrap()));
+    assert_eq!(workbench.update(cx, |workbench, _| restart(workbench)), SideBarView::Generated(container));
+    workbench.update_in(cx, |workbench, window, cx| workbench.drop_composite(container, Part::Panel, None, window, cx));
+    let restored = workbench.update(cx, |workbench, _| {
+        workbench.restore_workspace_state(workbench.workspace_storage.clone());
+        workbench.side_bar_view
+    });
+    assert_eq!(restored, SideBarView::Explorer);
+    assert!(workbench.read_with(cx, |workbench, _| workbench.workspace_storage.lock().unwrap().get(ACTIVE_VIEWLET_KEY).is_some()));
+}
+
+/// auxiliaryBarPart.ts `resolveConfiguration`: with the activity bar on top the secondary side bar cannot show labels,
+/// so its composite bar is a header of 36x32 icon items over a title row without Hide Secondary Side Bar.
+#[gpui::test]
+fn the_secondary_side_bar_shows_icons_over_a_title_with_the_activity_bar_on_top(cx: &mut TestAppContext) {
+    let (workbench, cx) = open(Arc::new(Mutex::new(Storage::in_memory())), cx);
+    let dir = std::env::temp_dir().join(format!("vsrustium-{}-{}", crate::test_name(), std::process::id()));
+    workbench.update_in(cx, |workbench, window, cx| {
+        workbench.settings = Arc::new(Mutex::new(config::service::Settings::load(config::registry::Registry::with_extensions(&[]), dir.join("User"), None)));
+        workbench.update_setting("workbench.activityBar.location", json!("top"));
+        workbench.drop_composite(MARKERS_CONTAINER_ID, Part::AuxiliaryBar, None, window, cx);
+        workbench.set_part_hidden(Part::AuxiliaryBar, false, cx);
+    });
+    cx.update(|window, cx| drop(window.draw(cx)));
+    cx.update(|window, cx| drop(window.draw(cx)));
+    let tab = cx.debug_bounds(MARKERS_CONTAINER_ID).unwrap();
+    assert_eq!(tab.size, gpui::size(gpui::px(36.), gpui::px(32.)));
+    assert_eq!(cx.debug_bounds("pane-composite-title").unwrap().origin.y, tab.bottom(), "the title row under the icons");
+    assert!(cx.debug_bounds("workbench.action.toggleMaximizedAuxiliaryBar").is_some());
+    assert!(cx.debug_bounds("workbench.action.closeAuxiliaryBar").is_none(), "Hide shows only with the default location");
+}
+
+/// compositeBarActions.ts `DelayedDragHandler`: a header held over an unchecked activity item for 800ms opens it.
+#[gpui::test]
+fn a_header_held_over_an_activity_item_opens_it_after_800ms(cx: &mut TestAppContext) {
+    let (workbench, cx) = open(Arc::new(Mutex::new(Storage::in_memory())), cx);
+    let header = cx.debug_bounds("pane-header-outline").unwrap().center();
+    let item = cx.debug_bounds(SCM_CONTAINER).unwrap().center();
+    cx.simulate_mouse_down(header, gpui::MouseButton::Left, gpui::Modifiers::none());
+    cx.simulate_mouse_move(header + gpui::point(gpui::px(10.), gpui::px(0.)), gpui::MouseButton::Left, gpui::Modifiers::none());
+    cx.simulate_mouse_move(item, gpui::MouseButton::Left, gpui::Modifiers::none());
+    cx.executor().advance_clock(std::time::Duration::from_millis(700));
+    assert_eq!(workbench.read_with(cx, |workbench, _| workbench.side_bar_view), SideBarView::Explorer);
+    cx.executor().advance_clock(std::time::Duration::from_millis(100));
+    assert_eq!(workbench.read_with(cx, |workbench, _| workbench.side_bar_view), SideBarView::Scm);
+    cx.simulate_mouse_up(item, gpui::MouseButton::Left, gpui::Modifiers::none());
+}
+
+#[gpui::test]
+fn a_composite_dropped_where_it_already_is_still_opens(cx: &mut TestAppContext) {
+    let (workbench, cx) = open(Arc::new(Mutex::new(Storage::in_memory())), cx);
+    workbench.update_in(cx, |workbench, window, cx| {
+        workbench.side_bar_view = SideBarView::Scm;
+        workbench.drop_composite(SEARCH_CONTAINER, Part::SideBar, Some((SCM_CONTAINER, true)), window, cx);
+    });
+    assert_eq!(workbench.read_with(cx, |workbench, _| workbench.side_bar_view), SideBarView::Search);
+}
+
+#[gpui::test]
+fn a_header_dragged_over_a_bar_item_shows_the_insert_line_on_its_side(cx: &mut TestAppContext) {
+    let (_workbench, cx) = open(Arc::new(Mutex::new(Storage::in_memory())), cx);
+    let header = cx.debug_bounds("pane-header-outline").unwrap().center();
+    let item = cx.debug_bounds(SCM_CONTAINER).unwrap();
+    let quarter = item.size.height / 4.;
+    cx.simulate_mouse_down(header, gpui::MouseButton::Left, gpui::Modifiers::none());
+    cx.simulate_mouse_move(header + gpui::point(gpui::px(10.), gpui::px(0.)), gpui::MouseButton::Left, gpui::Modifiers::none());
+    cx.simulate_mouse_move(item.center() - gpui::point(gpui::px(0.), quarter), gpui::MouseButton::Left, gpui::Modifiers::none());
+    let before = cx.debug_bounds("bar-insert-before").expect("the line above SCM");
+    assert_eq!((before.size.width, before.size.height, before.top()), (item.size.width, gpui::px(2.), item.top()));
+    cx.simulate_mouse_move(item.center() + gpui::point(gpui::px(0.), quarter), gpui::MouseButton::Left, gpui::Modifiers::none());
+    assert!(cx.debug_bounds("bar-insert-before").is_none() && cx.debug_bounds("bar-insert-after").is_some());
+    cx.simulate_mouse_move(header, gpui::MouseButton::Left, gpui::Modifiers::none());
+    assert!(cx.debug_bounds("bar-insert-after").is_none());
+    cx.simulate_mouse_up(header, gpui::MouseButton::Left, gpui::Modifiers::none());
 }

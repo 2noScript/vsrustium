@@ -51,6 +51,7 @@ impl Workbench {
     pub fn restore_workspace_state(&mut self, storage: Arc<Mutex<Storage>>) {
         self.workspace_storage = storage;
         self.reset_part_grid();
+        self.restore_active_side_bar_container();
         let stored = self.workspace_storage.lock().unwrap().get(HISTORY_STORAGE_KEY).map(str::to_owned);
         let excluded = self.history_exclude_matcher();
         self.quick_access.editor_history = EditorHistory::load(stored.as_deref(), |path| !excluded(path, None));

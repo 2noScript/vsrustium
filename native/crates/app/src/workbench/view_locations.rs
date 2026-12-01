@@ -29,6 +29,8 @@ pub(super) const SEARCH_VIEW: &str = "workbench.view.search";
 pub(super) const TESTING_CONTAINER: &str = "workbench.view.extension.test";
 /// The built-in side bar containers views move between, as Move View lists them.
 const SIDE_BAR_CONTAINERS: [&str; 4] = [EXPLORER_CONTAINER, SEARCH_CONTAINER, SCM_CONTAINER, DEBUG_CONTAINER];
+/// sidebarPart.ts `activeViewletSettingsKey`, in workspace storage.
+const ACTIVE_VIEWLET_KEY: &str = "workbench.sidebar.activeviewletid";
 /// viewDescriptorService.ts `COMMON_CONTAINER_ID_PREFIX`.
 const GENERATED_PREFIX: &str = "workbench.views.service";
 
@@ -341,6 +343,27 @@ impl Workbench {
         self.side_bar_view = self.containers_in(Part::SideBar).first().map_or(SideBarView::Extensions, |container| side_bar_view_of(container));
     }
 
+    /// compositePart.ts `activeCompositeSettingsKey` of the side bar: the active container, removed when it is the
+    /// default one. Upstream stores on each open; the port's caller runs it when the window closes or the app quits.
+    pub(super) fn store_active_side_bar_container(&self) {
+        let container = if self.side_bar_view == SideBarView::Extensions { Some(super::extensions_view::VIEWLET_ID) } else { self.side_bar_container() };
+        let mut storage = self.workspace_storage.lock().unwrap();
+        match container {
+            Some(container) if container != EXPLORER_CONTAINER => storage.set(ACTIVE_VIEWLET_KEY, container.to_owned()),
+            _ => storage.delete(ACTIVE_VIEWLET_KEY),
+        }
+    }
+
+    /// layout.ts `restoreParts`: the side bar opens the stored container while it is still there.
+    pub(super) fn restore_active_side_bar_container(&mut self) {
+        let stored = self.workspace_storage.lock().unwrap().get(ACTIVE_VIEWLET_KEY).map(str::to_owned);
+        let mut containers = self.containers_in(Part::SideBar);
+        containers.push(super::extensions_view::VIEWLET_ID);
+        if let Some(restored) = containers.into_iter().find(|id| Some(*id) == stored.as_deref() && self.container_location(id) == Part::SideBar) {
+            self.side_bar_view = side_bar_view_of(restored);
+        }
+    }
+
     /// `viewsService.isViewVisible` of a movable view: its container shows and the view's pane is expanded.
     pub(super) fn is_view_visible(&self, id: &str) -> bool {
         let Some(view) = self.movable_view(id) else { return false };
@@ -550,6 +573,19 @@ impl Workbench {
             _ if is_generated_container(id) => self.generated_container_view(id).map_or_else(String::new, |view| view.name.into()),
             _ => self.panel.views.iter().find(|view| view.id == id).map_or_else(String::new, |view| view.title.into()),
         }
+    }
+
+    /// viewPane.ts `calculateTitle`: a view away from its default container is titled after that container too.
+    pub(super) fn moved_view_title(&self, id: &str, title: String) -> String {
+        let Some(view) = self.movable_view(id) else {
+            return title;
+        };
+        let current = self.view_container(&view);
+        let container_title = self.container_title(view.default_container);
+        if current == view.default_container || container_title == self.container_title(current) || title == container_title {
+            return title;
+        }
+        format!("{container_title}: {title}")
     }
 
     /// MoveViewAction `getView`: the movable views grouped by container, the first one active (upstream selects the

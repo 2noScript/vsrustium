@@ -85,6 +85,10 @@ pub(super) struct Panel {
     auxiliary_bar: CompositeBar,
     /// The part a dragged view container is over (`CompositeDragAndDropObserver` `onDragEnter`).
     pub(super) drop_target: Option<Part>,
+    /// The bar item a drag has been over since the timer started (dnd.ts `DelayedDragHandler`).
+    pub(super) delayed_drag_open: Option<(&'static str, gpui::Task<()>)>,
+    /// The bar and item a drag can drop on, and whether before it: compositeBarActions.ts `updateFromDragging`.
+    pub(super) bar_insert: Option<(&'static str, &'static str, bool)>,
 }
 
 /// A part title's action bars (actionbar.ts), one tab stop each: the composite bar's tabs and the global actions.
@@ -421,11 +425,15 @@ impl Workbench {
     }
 
     /// The secondary side bar card: `MenuId.AuxiliaryBarTitle`'s Toggle Maximized Secondary Side Bar (toggled: the
-    /// other tooltip and the toolbar's `highlightToggledItems` background), then Hide Secondary Side Bar.
+    /// other tooltip and the toolbar's `highlightToggledItems` background), then Hide Secondary Side Bar while
+    /// `workbench.activityBar.location` is `default`.
     pub(super) fn auxiliary_bar_part(&mut self, window: &mut Window, cx: &mut Context<Self>) -> Div {
         let maximized = self.is_auxiliary_bar_maximized();
         let maximize_title = if maximized { "Restore Secondary Side Bar" } else { "Maximize Secondary Side Bar" };
-        let actions = vec![("screen-full", maximize_title, "workbench.action.toggleMaximizedAuxiliaryBar", maximized), ("close", "Hide Secondary Side Bar", "workbench.action.closeAuxiliaryBar", false)];
+        let mut actions = vec![("screen-full", maximize_title, "workbench.action.toggleMaximizedAuxiliaryBar", maximized)];
+        if self.setting("workbench.activityBar.location") == "default" {
+            actions.push(("close", "Hide Secondary Side Bar", "workbench.action.closeAuxiliaryBar", false));
+        }
         self.pane_composite_part(Part::AuxiliaryBar, actions, window, cx)
     }
 
@@ -441,13 +449,18 @@ impl Workbench {
         let mut tabs: Vec<AnyElement> = Vec::new();
         let mut overflowing = Vec::new();
         let mut previous_inactive = false;
+        let icon_bar = self.icon_composite_bar(part);
         for tab in self.part_tabs(part) {
             match shown.contains(&tab.id) {
                 true => {
                     let checked = Some(tab.id) == active;
                     let divider = previous_inactive && !checked;
                     previous_inactive = !checked;
-                    let item = self.action_bar_item(tabs_bar, tab.id, self.panel_tab(&tab, checked, tabs.is_empty(), divider, background, window, cx), cx);
+                    let tab_element = match icon_bar {
+                        Some(footer) => self.icon_composite_tab(&tab, checked, tabs.is_empty(), footer, window, cx),
+                        None => self.panel_tab(&tab, checked, tabs.is_empty(), divider, background, window, cx),
+                    };
+                    let item = self.action_bar_item(tabs_bar, tab.id, tab_element, cx);
                     let item = self.with_composite_menu(item, tabs_bar, tab.id, part, cx);
                     tabs.push(self.with_composite_drop(item, tabs_bar, tab.id, part, cx).into_any_element());
                 }
@@ -470,7 +483,8 @@ impl Workbench {
         });
         let progress_bars = active.into_iter().chain(merged_view).filter_map(|scope| self.scoped_progress_bar(scope)).map(|bar| bar.top(px(-2.)));
         let view_actions = merged_view.or(active).zip(view_actions);
-        self.pane_composite_card(part, background)
+        let content = div().relative().flex_1().min_h_0().flex().flex_col().child(size_tracker(content_bounds)).child(content).children(progress_bars);
+        let card = self.pane_composite_card(part, background)
             .on_drag_move(cx.listener(move |workbench, event: &DragMoveEvent<DraggedComposite>, _, cx| {
                 workbench.track_part_drop_target(part, event.bounds.contains(&event.event.position), cx);
             }))
@@ -486,9 +500,88 @@ impl Workbench {
             .on_drop(cx.listener(move |workbench, dragged: &super::view_panes::DraggedPane, _, cx| {
                 workbench.panel.drop_target = None;
                 workbench.drop_view_on_location(dragged.id, part, None, cx);
+            }));
+        let Some(footer) = icon_bar else {
+            return card.child(self.with_bar_end_drop(self.pane_composite_title(part, tabs, view_actions, actions, drop_feedback, cx), part, cx)).child(content);
+        };
+        let strip = self.with_bar_end_drop(self.icon_composite_strip(part, tabs, footer, cx), part, cx);
+        let label = active.and_then(|container| self.part_tabs(part).into_iter().find(|tab| tab.id == container)).map(|tab| self.view_header_text(tab.title, false));
+        let title = self.icon_bar_title(part, label, view_actions, actions, drop_feedback, cx);
+        match footer {
+            false => card.child(strip).child(title).child(content),
+            true => card.child(title).child(content).child(strip),
+        }
+    }
+
+    /// auxiliaryBarPart.ts `resolveConfiguration`: with the activity bar on top or at the bottom the secondary side bar
+    /// cannot show labels; its composite bar is a header (`false`) or a footer (`true`) of icons.
+    pub(super) fn icon_composite_bar(&self, part: Part) -> Option<bool> {
+        if part != Part::AuxiliaryBar {
+            return None;
+        }
+        self.compact_activity_bar_location()
+    }
+
+    /// The header or footer composite bar: the side bar's compact activity bar strip with the part's icon tabs.
+    fn icon_composite_strip(&self, part: Part, tabs: Vec<AnyElement>, footer: bool, cx: &mut Context<Self>) -> Div {
+        let line = div().absolute().left_0().right_0().h(px(1.)).bg(self.connected_pane_tab_border());
+        let line = if footer { line.top_0() } else { line.bottom_0() };
+        let strip = div()
+            .relative()
+            .h(px(TITLE_HEIGHT))
+            .flex_none()
+            .flex()
+            .bg(self.tab_strip_background())
+            .on_mouse_down(MouseButton::Right, cx.listener(move |workbench, event: &MouseDownEvent, window, cx| workbench.show_bar_context_menu(part, event.position, window, cx)))
+            .child(line)
+            .child(size_tracker(self.composite_bar(part).title_bounds.clone()));
+        self.action_bar(title_bars(part)[0], false, strip, cx).children(tabs)
+    }
+
+    /// compositeBarActions.ts `CompositeBarActionViewItem` with `icon: true`: the container's 16px icon in a 36px item,
+    /// colored as the activity bar on top (`activityBarTop.*`).
+    fn icon_composite_tab(&self, tab: &CompositeTab, active: bool, first: bool, footer: bool, window: &Window, cx: &mut Context<Self>) -> Stateful<Div> {
+        let id = tab.id;
+        let color = if active { self.color("activityBarTop.foreground") } else { self.color("activityBarTop.inactiveForeground") };
+        let hover_color = if active { color } else { self.foreground_or("modernTab.hoverForeground") };
+        let hover_group = SharedString::from(super::ACTIVITY_ITEM_GROUP);
+        let dragged = DraggedComposite { id, label: tab.title.into(), icon: Some(self.compact_activity_drag_icon(id)), foreground: color, background: self.color("sideBar.background") };
+        div()
+            .id(id)
+            .debug_selector(move || id.to_owned())
+            .relative()
+            .h(px(TITLE_HEIGHT))
+            .w(px(ICON_TAB_WIDTH))
+            .flex_none()
+            .cursor_pointer()
+            .group(hover_group.clone())
+            .when(active, |item| item.child(self.connected_pane_tab_fill(first, footer, "sideBar.background")))
+            .when(!active, |item| item.child(self.inactive_pane_tab_hover(&hover_group, true)))
+            .child(self.compact_activity_icon(id, color, hover_color).h(px(TITLE_HEIGHT)))
+            .child(self.panel_tab_hover(tab, window))
+            .on_drag(dragged, |dragged, _, _, cx| cx.new(|_| dragged.clone()))
+            .on_click(cx.listener(move |workbench, _, window, cx| match workbench.panel.views.iter().find(|view| view.id == id) {
+                Some(view) => (view.open)(workbench, window, cx),
+                None => workbench.show_view_container(id, cx),
             }))
-            .child(self.with_bar_end_drop(self.pane_composite_title(part, tabs, view_actions, actions, drop_feedback, cx), part, cx))
-            .child(div().relative().flex_1().min_h_0().flex().flex_col().child(size_tracker(content_bounds)).child(content).children(progress_bars))
+    }
+
+    /// compositePart.ts title area under a header composite bar: the active container's title label, as the side
+    /// bar's, and the title actions.
+    fn icon_bar_title(&self, part: Part, label: Option<String>, view_actions: Option<(&'static str, AnyElement)>, actions: Vec<GlobalAction>, drop_feedback: bool, cx: &mut Context<Self>) -> Div {
+        let background = if drop_feedback { self.color("editorGroup.dropBackground") } else { self.color("sideBar.background") };
+        let label = label.map(|label| div().min_w_0().truncate().pl(px(8.)).line_height(px(TITLE_HEIGHT)).text_size(px(12.)).font_weight(gpui::FontWeight::SEMIBOLD).text_color(self.foreground_or("sideBarTitle.foreground")).child(label));
+        div()
+            .relative()
+            .h(px(TITLE_HEIGHT))
+            .flex_none()
+            .flex()
+            .items_center()
+            .px(px(4.))
+            .bg(background)
+            .debug_selector(|| "pane-composite-title".into())
+            .children(label)
+            .child(self.pane_composite_actions(part, view_actions, actions, cx))
     }
 
     /// The container's content and title actions: a single view merged into it (its body, its actions in the
@@ -553,8 +646,7 @@ impl Workbench {
     /// `.composite.title`: the tab strip's background with its bottom line, tabs on the left, then the active view's
     /// title actions, a separator (actionbar.css `.separator`) and the global actions on the right: three tab stops.
     fn pane_composite_title(&self, part: Part, tabs: Vec<AnyElement>, view_actions: Option<(&'static str, AnyElement)>, actions: Vec<GlobalAction>, drop_feedback: bool, cx: &mut Context<Self>) -> Div {
-        let [tabs_bar, global_bar] = title_bars(part);
-        let foreground = self.color("icon.foreground");
+        let tabs_bar = title_bars(part)[0];
         let bottom_line = div().absolute().bottom_0().left_0().right_0().h(px(1.)).bg(self.connected_pane_tab_border());
         let bar = self.composite_bar(part);
         let background = if drop_feedback { self.color("editorGroup.dropBackground") } else { self.tab_strip_background() };
@@ -573,19 +665,27 @@ impl Workbench {
             .child(bottom_line)
             .child(size_tracker(bar.title_bounds.clone()))
             .child(self.action_bar(tabs_bar, false, div().h_full().flex().children(tabs), cx))
-            // The actions keep their width: the tab layout measures them, so they must not shrink for tabs that overflow.
-            .child(div().relative().flex_none().ml_auto().h_full().flex().items_center().gap(px(4.)).child(size_tracker(bar.actions_bounds.clone())).when_some(view_actions, |bar, (view, view_actions)| {
+            .child(self.pane_composite_actions(part, view_actions, actions, cx))
+    }
+
+    /// The active view's title actions, a separator (actionbar.css `.separator`) and the part's global actions.
+    fn pane_composite_actions(&self, part: Part, view_actions: Option<(&'static str, AnyElement)>, actions: Vec<GlobalAction>, cx: &mut Context<Self>) -> Div {
+        let global_bar = title_bars(part)[1];
+        let foreground = self.color("icon.foreground");
+        let bar = self.composite_bar(part);
+        // The actions keep their width: the tab layout measures them, so they must not shrink for tabs that overflow.
+        div().relative().flex_none().ml_auto().h_full().flex().items_center().gap(px(4.)).child(size_tracker(bar.actions_bounds.clone())).when_some(view_actions, |bar, (view, view_actions)| {
                 // The bar's 4px gap is the separator's right margin.
                 bar.child(self.action_bar(view, false, div().flex().items_center().child(view_actions), cx)).child(div().w(px(1.)).h(px(16.)).ml(px(4.)).bg(self.color("disabledForeground")))
             }).child(self.action_bar(global_bar, false, div().flex().items_center().gap(px(4.)).children(actions.into_iter().map(|(icon, title, command, toggled)| {
                 let toggled_background = self.theme.color("actionBar.toggledBackground").unwrap_or(self.color("inputOption.activeBackground"));
-                let action = self.icon(icon, 22., 16., foreground).id(command).rounded(px(4.)).cursor_pointer().when(toggled, |action| action.bg(toggled_background)).child(self.action_hover(title, command, HoverOptions::managed())).on_click(cx.listener(
+                let action = self.icon(icon, 22., 16., foreground).id(command).debug_selector(move || command.to_owned()).rounded(px(4.)).cursor_pointer().when(toggled, |action| action.bg(toggled_background)).child(self.action_hover(title, command, HoverOptions::managed())).on_click(cx.listener(
                     move |workbench, _, window, cx| {
                         workbench.execute_command(command, Vec::new(), window, cx);
                     },
                 ));
                 self.action_bar_item(global_bar, command, action, cx)
-            })), cx)))
+            })), cx))
     }
 
     /// A composite bar tab (`.action-item` with 16px padding); the checked one is the part's own fill, connected to
@@ -742,11 +842,17 @@ impl Workbench {
     /// (a started terminal's actions); not when they shrink, as the reference (View as Table drops Collapse All without
     /// bringing Terminal back).
     fn tabs_that_fit(&self, part: Part, active: Option<&'static str>, window: &Window) -> Vec<&'static str> {
-        let tabs: Vec<(&'static str, f32)> = self.part_tabs(part).into_iter().map(|view| (view.id, panel_tab_width(&view, self, window))).collect();
+        let icon_bar = self.icon_composite_bar(part).is_some();
+        let tabs: Vec<(&'static str, f32)> = self.part_tabs(part).into_iter().map(|view| (view.id, if icon_bar { ICON_TAB_WIDTH } else { panel_tab_width(&view, self, window) })).collect();
         let bar = self.composite_bar(part);
         let title = bar.title_bounds.get().size.width;
         if title <= px(0.) {
             return tabs.into_iter().map(|(id, _)| id).collect();
+        }
+        // paneCompositePart.ts `layoutCompositeBar` outside the title: 8px padding and the part's 1px border, no
+        // toolbars; auxiliaryBarPart.ts `overflowActionSize` 30.
+        if icon_bar {
+            return fitting_tabs(&tabs, active, (f32::from(title) - 9.).max(MIN_COMPOSITE_BAR_WIDTH), 30.);
         }
         // paneCompositePart.ts `layoutCompositeBar`: 16px title padding, the toolbars and their 8px padding. The filter
         // box counts at its 200px resting width: the reference lays the tabs out on resize, not when the box grows on focus.

@@ -275,7 +275,7 @@ pub(super) struct ContainerPanes {
     hovered_sash: Option<usize>,
     sash_hover: Option<(usize, Task<()>)>,
     /// The pane a header is dragged over, and whether over its lower half.
-    drop: Option<(&'static str, bool)>,
+    pub(super) drop: Option<(&'static str, bool)>,
     /// The header a pointer focused: paneHeaders.css `:focus:not(:focus-visible)` draws no outline until a key.
     pointer_focused: Option<&'static str>,
     /// Each pane's bounds in the last frame. `.pane:hover` tests the pointer against them: GPUI's `is_hovered` turns
@@ -558,15 +558,21 @@ impl Workbench {
     }
 
     /// viewPaneContainer.ts `onDrop` of a `composite` on a pane: the container's views move into `container`, its
-    /// first one beside `target`.
+    /// first active one (`allViewDescriptors[0]`) beside `target` when it has a pane, the hidden Repositories none.
     pub(super) fn merge_container_into(&mut self, dragged: &'static str, container: PaneContainer, target: Option<(&'static str, bool)>, cx: &mut Context<Self>) {
         if !self.can_merge_container(dragged, container.container_id()) {
             return;
         }
         let views = self.views_in(dragged);
-        for (index, view) in views.iter().enumerate() {
+        let active = |view: &super::view_locations::MovableView| match view.id {
+            SCM_REPOSITORIES_VIEW => !self.scm.model.providers.is_empty(),
+            OPEN_EDITORS_VIEW | OUTLINE_VIEW | TIMELINE_VIEW => true,
+            _ => self.movable_view_shown(view),
+        };
+        let anchor = views.iter().find(|view| active(view)).filter(|view| self.movable_view_shown(view)).map(|view| view.id);
+        for view in &views {
             match target {
-                Some((target, below)) if index == 0 => self.drop_pane_from_container(view.id, container, target, below, cx),
+                Some((target, below)) if Some(view.id) == anchor => self.drop_pane_from_container(view.id, container, target, below, cx),
                 _ => self.move_view_to_container(view.id, container.container_id(), cx),
             }
         }
@@ -703,6 +709,7 @@ impl Workbench {
         };
         pane.on_drag_move(cx.listener(move |workbench, event: &DragMoveEvent<DraggedPane>, _, cx| {
             if !event.bounds.contains(&event.event.position) {
+                workbench.leave_pane_drop(container, id, cx);
                 return;
             }
             let dragged = event.drag(cx);
@@ -711,6 +718,7 @@ impl Workbench {
         }))
         .on_drag_move(cx.listener(move |workbench, event: &DragMoveEvent<super::panel::DraggedComposite>, _, cx| {
             if !event.bounds.contains(&event.event.position) {
+                workbench.leave_pane_drop(container, id, cx);
                 return;
             }
             let accepts = workbench.can_merge_container(event.drag(cx).id, container.container_id());
@@ -741,6 +749,14 @@ impl Workbench {
             };
             pane.child(half.when_some(outline, |half, color| half.border_2().border_dashed().border_color(color)))
         })
+    }
+
+    /// `onDragLeave` disposes the overlay of pane `id`.
+    fn leave_pane_drop(&mut self, container: PaneContainer, id: &'static str, cx: &mut Context<Self>) {
+        // A generated container's panes go when it moves away, while its last frame's handlers still run.
+        if self.panes_laid_out(container) && self.panes(container).drop.is_some_and(|(target, _)| target == id) {
+            self.set_pane_drop(container, None, cx);
+        }
     }
 
     fn set_pane_drop(&mut self, container: PaneContainer, drop: Option<(&'static str, bool)>, cx: &mut Context<Self>) {
@@ -779,8 +795,7 @@ impl Workbench {
     /// neighbouring header; dragged onto another pane it moves this one.
     #[allow(clippy::too_many_arguments)]
     fn pane_header(&self, container: PaneContainer, index: usize, id: &'static str, title: &str, description: Option<String>, actions: Option<AnyElement>, show_actions: bool, expanded: bool, count: usize, window: &Window, cx: &mut Context<Self>) -> Div {
-        let title = crate::nls::localize_in(id, title);
-        let has_actions = expanded && actions.is_some();
+        let title = self.moved_view_title(id, crate::nls::localize_in(id, title).into_owned());
         let focus = &self.panes(container).focus[id];
         let focused = focus.is_focused(window);
         // paneview.css: the actions show on `.pane:focus-within` and with `workbench.view.alwaysShowHeaderActions`.
@@ -791,6 +806,9 @@ impl Workbench {
             || (id == OUTLINE_VIEW && self.outline_pane.focus.is_focused(window))
             || (id == super::testing_view::TESTING_VIEW && (self.testing_view.tree_focus.is_focused(window) || self.testing_view.filter.focus.is_focused(window)))
             || self.setting("workbench.view.alwaysShowHeaderActions") == json!(true);
+        // paneview.css: the actions are `display: none` until shown, so they take no room from the title.
+        let actions = actions.filter(|_| expanded && (show_actions || self.pane_hovered(container, id, window)));
+        let has_actions = actions.is_some();
         let foreground = self.foreground_or("sideBarSectionHeader.foreground");
         // modernUI paneHeaders.css: in the panel the header takes the panel's background and separator colors.
         let in_panel = self.container_location(container.container_id()) == super::layout::Part::Panel;
@@ -848,8 +866,8 @@ impl Workbench {
                     div().ml(px(10.)).text_size(px(12.)).text_color(self.color("panelTitle.inactiveForeground")).overflow_hidden().whitespace_nowrap().child(description)
                 }))
                 .when(id == SCM_HISTORY_VIEW, |header| header.children(self.scm_graph_outdated_badge()))
-                .children(actions.filter(|_| expanded).map(|actions| {
-                    let bar = div().flex_none().ml_auto().mr(px(4.)).invisible().when(show_actions || self.pane_hovered(container, id, window), |actions| actions.visible()).child(actions);
+                .children(actions.map(|actions| {
+                    let bar = div().flex_none().ml_auto().mr(px(4.)).debug_selector(move || format!("pane-actions-{id}")).child(actions);
                     self.action_bar(id, false, bar, cx)
                 }))
                 // extensionsViews.ts `renderHeader`: the count badge after the actions, at the right end.

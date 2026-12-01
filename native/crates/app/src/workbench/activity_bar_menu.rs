@@ -4,7 +4,7 @@
 
 use std::collections::HashMap;
 
-use gpui::{App, AppContext, Bounds, Context, Div, InteractiveElement, MouseButton, MouseDownEvent, ParentElement, Pixels, Point, SharedString, Stateful, StatefulInteractiveElement, Window, prelude::FluentBuilder};
+use gpui::{App, AppContext, Bounds, Context, Div, DragMoveEvent, InteractiveElement, MouseButton, MouseDownEvent, ParentElement, Pixels, Point, SharedString, Stateful, StatefulInteractiveElement, Styled, Window, div, prelude::FluentBuilder, px};
 use serde_json::{Value, json};
 
 use super::Workbench;
@@ -79,6 +79,10 @@ fn view_open_command(view: &str) -> Option<&'static str> {
 
 fn composite_container(item: &'static str) -> &'static str {
     if item == TESTING_ITEM { TESTING_CONTAINER } else { item }
+}
+
+fn before_in(bar: &str, bounds: Bounds<Pixels>, pointer: Point<Pixels>) -> bool {
+    if bar == "activity" { pointer.y <= bounds.center().y } else { pointer.x <= bounds.center().x }
 }
 
 fn composite_arg(args: &[Value]) -> Option<&'static str> {
@@ -163,15 +167,15 @@ impl Workbench {
         if before && from < to {
             to -= 1;
         }
-        if to >= ids.len() || to == from {
-            return;
+        // compositeBar.ts `drop`: the composite opens focused even when the move leaves the order as it was.
+        if to < ids.len() && to != from {
+            ids.remove(from);
+            ids.insert(to, id);
+            // `CompositeBarModel.move`: a moved composite gets pinned.
+            let mut unpinned = self.unpinned_containers(part);
+            unpinned.retain(|other| other != id);
+            self.save_bar_items(part, &ids, &unpinned);
         }
-        ids.remove(from);
-        ids.insert(to, id);
-        // `CompositeBarModel.move`: a moved composite gets pinned.
-        let mut unpinned = self.unpinned_containers(part);
-        unpinned.retain(|other| other != id);
-        self.save_bar_items(part, &ids, &unpinned);
         self.open_bar_composite(id, part, window, cx);
         self.focus_pane_composite(part, window, cx);
     }
@@ -375,18 +379,83 @@ impl Workbench {
     }
 
     /// compositeBarActions.ts `onDrop` on an item: the composite goes before it when the pointer is in the item's first
-    /// half along the bar (`updateFromDragging`'s `preferTop` and `preferLeft`).
+    /// half along the bar (`updateFromDragging`'s `preferTop` and `preferLeft`), where the insert line shows.
     pub(super) fn with_composite_drop(&self, item: Stateful<Div>, bar: &'static str, id: &'static str, part: Part, cx: &mut Context<Self>) -> Stateful<Div> {
-        item.on_drop(cx.listener(move |workbench, dragged: &DraggedComposite, window, cx| {
+        let insert = self.panel.bar_insert.filter(|&(insert_bar, insert_id, _)| insert_bar == bar && insert_id == id && cx.has_active_drag());
+        let line = insert.map(|(.., before)| self.bar_insert_line(bar, part, before));
+        item.on_drag_move(cx.listener(move |workbench, event: &DragMoveEvent<DraggedComposite>, _, cx| {
+            let over = event.bounds.contains(&event.event.position);
+            workbench.track_delayed_drag_open(part, id, over, cx);
+            // compositeBar.ts `canDrop`: a composite over its own item in its own bar has no feedback.
+            let dragged = event.drag(cx).id;
+            let accepts = workbench.container_location(dragged) != part || dragged != composite_container(id);
+            workbench.track_bar_insert(bar, id, (over && accepts).then(|| before_in(bar, event.bounds, event.event.position)), cx);
+        }))
+        .on_drag_move(cx.listener(move |workbench, event: &DragMoveEvent<super::view_panes::DraggedPane>, _, cx| {
+            let over = event.bounds.contains(&event.event.position);
+            workbench.track_delayed_drag_open(part, id, over, cx);
+            let accepts = workbench.can_move_view(event.drag(cx).id);
+            workbench.track_bar_insert(bar, id, (over && accepts).then(|| before_in(bar, event.bounds, event.event.position)), cx);
+        }))
+        .on_drop(cx.listener(move |workbench, dragged: &DraggedComposite, window, cx| {
             cx.stop_propagation();
+            workbench.panel.bar_insert = None;
             let before = workbench.drops_before(bar, id, window, cx);
             workbench.drop_composite(dragged.id, part, Some((id, before)), window, cx);
         }))
         .on_drop(cx.listener(move |workbench, dragged: &super::view_panes::DraggedPane, window, cx| {
             cx.stop_propagation();
+            workbench.panel.bar_insert = None;
             let before = workbench.drops_before(bar, id, window, cx);
             workbench.drop_view_on_location(dragged.id, part, Some((id, before)), cx);
         }))
+        .children(line)
+    }
+
+    /// compositeBarActions.ts: a drag that stays over an unchecked item for 800ms runs it (dnd.ts `DelayedDragHandler`,
+    /// cleared on `dragleave`, `drop` and `dragend`).
+    fn track_delayed_drag_open(&mut self, part: Part, id: &'static str, over: bool, cx: &mut Context<Self>) {
+        let pending = self.panel.delayed_drag_open.as_ref().map(|(pending, _)| *pending);
+        if !over {
+            if pending == Some(id) {
+                self.panel.delayed_drag_open = None;
+            }
+            return;
+        }
+        if pending == Some(id) || self.bar_item_checked(part, id) {
+            return;
+        }
+        let timer = cx.spawn(async move |workbench, cx| {
+            cx.background_executor().timer(std::time::Duration::from_millis(800)).await;
+            let _ = workbench.update(cx, |workbench, cx| {
+                workbench.panel.delayed_drag_open = None;
+                if cx.has_active_drag() {
+                    workbench.open_bar_item(part, id, cx);
+                }
+            });
+        });
+        self.panel.delayed_drag_open = Some((id, timer));
+    }
+
+    fn bar_item_checked(&self, part: Part, id: &'static str) -> bool {
+        if !self.is_part_visible(part) {
+            return false;
+        }
+        match part {
+            Part::SideBar => self.compact_activity_view(id) == self.side_bar_view,
+            _ => self.active_container_in(part) == Some(id),
+        }
+    }
+
+    fn open_bar_item(&mut self, part: Part, id: &'static str, cx: &mut Context<Self>) {
+        match part {
+            Part::SideBar => {
+                self.side_bar_view = self.compact_activity_view(id);
+                self.set_part_hidden(Part::SideBar, false, cx);
+            }
+            _ => self.show_view_container(id, cx),
+        }
+        cx.notify();
     }
 
     /// compositeBar.ts `CompositeBarDndCallbacks.onDrop`: a composite or a view dropped on `part`'s bar past its items
@@ -409,9 +478,36 @@ impl Workbench {
 
     /// Whether the pointer is in the first half of `bar`'s item `id`; the activity bar is the one vertical bar.
     fn drops_before(&self, bar: &'static str, id: &'static str, window: &Window, cx: &App) -> bool {
-        let bounds = self.drawn_action_bar_item_bounds(bar, id, cx);
-        let pointer = window.mouse_position();
-        if bar == "activity" { pointer.y <= bounds.center().y } else { pointer.x <= bounds.center().x }
+        before_in(bar, self.drawn_action_bar_item_bounds(bar, id, cx), window.mouse_position())
+    }
+
+    /// Sets the insert line of `bar`'s item `id` (`before` it, or after), or clears it when the drag left that item.
+    fn track_bar_insert(&mut self, bar: &'static str, id: &'static str, before: Option<bool>, cx: &mut Context<Self>) {
+        let insert = match before {
+            Some(before) => Some((bar, id, before)),
+            None if self.panel.bar_insert.is_some_and(|(insert_bar, insert_id, _)| insert_bar == bar && insert_id == id) => None,
+            None => return,
+        };
+        if self.panel.bar_insert != insert {
+            self.panel.bar_insert = insert;
+            cx.notify();
+        }
+    }
+
+    /// paneCompositePart.css: a 2x24px `--insert-border-color` line at the item's side; activityaction.css: a 2px one
+    /// across the vertical activity bar's item at its top or bottom.
+    fn bar_insert_line(&self, bar: &'static str, part: Part, before: bool) -> Div {
+        let color = match part {
+            _ if bar == "activity" => "activityBar.dropBorder",
+            Part::Panel => "panel.dropBorder",
+            Part::AuxiliaryBar if self.icon_composite_bar(part).is_none() => "panel.dropBorder",
+            _ => "activityBarTop.dropBorder",
+        };
+        let line = div().absolute().bg(self.color(color)).debug_selector(move || format!("bar-insert-{}", if before { "before" } else { "after" }));
+        if bar == "activity" {
+            return line.left_0().right_0().h(px(2.)).when(before, |line| line.top_0()).when(!before, |line| line.bottom_0());
+        }
+        line.top(gpui::relative(0.5)).mt(px(-12.)).w(px(2.)).h(px(24.)).when(before, |line| line.left(px(-1.))).when(!before, |line| line.right(px(-1.)))
     }
 
     /// paneCompositeBar.ts: a container at its default location with one view whose default container is another
