@@ -40,8 +40,8 @@ impl Breadcrumbs {
 enum BreadcrumbElement {
     /// The resource's scheme and path.
     File(String, PathBuf),
-    /// A folder of the path and whether it is a FileKind.ROOT_FOLDER (`~` or a workspace folder).
-    Folder(PathBuf, bool),
+    /// The resource's scheme, a folder of its path and whether it is a FileKind.ROOT_FOLDER (`~` or a workspace folder).
+    Folder(String, PathBuf, bool),
     /// An outline symbol by id; the `…` item and a notebook's cells have none.
     Symbol(Option<String>),
 }
@@ -219,13 +219,11 @@ impl Workbench {
         let editor = self.active_text_editor_control().or(self.editors.active()).expect("breadcrumbs of an editor");
         let foreground = self.color("breadcrumb.foreground");
         let (notebook_path, notebook_items) = self.notebook_breadcrumbs_of(editor, foreground, super::editor_view::BREADCRUMBS_HEIGHT).unzip();
-        let path = self.breadcrumbs_resource(editor, notebook_path);
-        // shortcut: a notebook's or custom editor's resource opens as a file, upgrade when breadcrumbs keep the URI.
-        let scheme = if path == editor.document().path { editor.document().scheme.clone() } else { "file".into() };
-        let (segments, _, has_root_folder) = self.breadcrumb_file_segments(&path);
+        let (scheme, path) = self.breadcrumbs_resource(editor, notebook_path);
+        let (segments, _, has_root_folder) = self.breadcrumb_file_segments(&scheme, &path);
         let file = segments.len() - 1;
         // Each item above the file is the folder as many levels up, `~` the home and a workspace's name its folder.
-        let mut elements: Vec<_> = (0..file).map(|index| BreadcrumbElement::Folder(path.ancestors().nth(file - index).expect("an ancestor per item").to_path_buf(), has_root_folder && index == 0)).collect();
+        let mut elements: Vec<_> = (0..file).map(|index| BreadcrumbElement::Folder(scheme.clone(), path.ancestors().nth(file - index).expect("an ancestor per item").to_path_buf(), has_root_folder && index == 0)).collect();
         elements.push(BreadcrumbElement::File(scheme, path));
         match notebook_items {
             Some(items) => elements.extend(items.iter().map(|_| BreadcrumbElement::Symbol(None))),

@@ -756,9 +756,16 @@ impl Workbench {
 
     /// The file a custom editor or media preview panel shows.
     pub(super) fn webview_resource(&self, path: &Path) -> Option<PathBuf> {
-        let panel = self.webview_panel(path)?;
-        let resource = &panel.custom.as_ref()?.resource;
-        (resource["scheme"] == "file").then(|| PathBuf::from(resource["path"].as_str().unwrap_or_default()))
+        self.custom_editor_resource(path).filter(|(scheme, _)| scheme == "file").map(|(_, path)| path)
+    }
+
+    /// A custom editor's resource when a file system provider serves its scheme (breadcrumbsControl.ts
+    /// `fileService.hasProvider`), as `vscode-debug-memory` for View Binary Data's hex editor.
+    pub(super) fn custom_editor_resource(&self, path: &Path) -> Option<(String, PathBuf)> {
+        let resource = &self.webview_panel(path)?.custom.as_ref()?.resource;
+        let scheme = resource["scheme"].as_str()?;
+        let has_provider = crate::editor::on_disk(scheme) || scheme == exthost::main_thread_files::DEBUG_MEMORY_SCHEME || self.file_system_providers.contains(scheme);
+        has_provider.then(|| (scheme.to_owned(), PathBuf::from(resource["path"].as_str().unwrap_or_default())))
     }
 
     fn webview_panel(&self, path: &Path) -> Option<&WebviewPanel> {

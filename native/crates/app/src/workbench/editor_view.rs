@@ -113,7 +113,7 @@ impl Workbench {
                 // The playground's focused snippet is the active editor; the page draws it with the others.
                 _ if self.playground_active() => part.child(self.playground_body(window, cx)),
                 // A webview panel's resource has no file system provider, a custom editor's has.
-                WEBVIEW_PANEL_SCHEME if self.webview_resource(&editor.document().path).is_none() => part,
+                WEBVIEW_PANEL_SCHEME if self.custom_editor_resource(&editor.document().path).is_none() => part,
                 _ if self.active_notebook_resource().is_some_and(|(scheme, _)| scheme == "untitled") => part,
                 super::modal_editor_group::PREFERENCES_EDITOR_SCHEME => part,
                 super::extension_editor::EXTENSION_EDITOR_SCHEME => part.child(self.extension_editor_body(&editor.document().path, cx)),
@@ -154,7 +154,7 @@ impl Workbench {
         let document = editor.document();
         let scheme = document.scheme.as_str();
         !self.playground_active()
-            && !(scheme == WEBVIEW_PANEL_SCHEME && self.webview_resource(&document.path).is_none())
+            && !(scheme == WEBVIEW_PANEL_SCHEME && self.custom_editor_resource(&document.path).is_none())
             && !self.active_notebook_resource().is_some_and(|(scheme, _)| scheme == "untitled")
             && !matches!(scheme, super::extension_editor::EXTENSION_EDITOR_SCHEME | super::welcome_page::WALKTHROUGH_SCHEME | super::disassembly_view::DISASSEMBLY_SCHEME | SEARCH_EDITOR_SCHEME | crate::output::OUTPUT_SCHEME | "untitled" | TERMINAL_EDITOR_SCHEME)
             && self.editors.active_multi_diff().is_none()
@@ -909,18 +909,25 @@ impl Workbench {
     }
 
     /// The resource the breadcrumbs show: a custom editor's is its resource's (`EditorResourceAccessor.getOriginalUri`).
-    pub(super) fn breadcrumbs_resource(&self, editor: &OpenEditor, notebook_path: Option<PathBuf>) -> PathBuf {
+    pub(super) fn breadcrumbs_resource(&self, editor: &OpenEditor, notebook_path: Option<PathBuf>) -> (String, PathBuf) {
         // customEditorDiffInput.ts: a custom editor diff's resource is its modified side.
         let custom_diff = self.editors.active_diff().filter(|diff| diff.custom.is_some()).map(|diff| diff.modified.path.clone());
-        notebook_path.or(custom_diff).or_else(|| self.webview_resource(&editor.document().path)).unwrap_or_else(|| editor.document().path.clone())
+        // shortcut: a notebook's or custom editor diff's resource opens as a file, upgrade when they keep the URI.
+        if let Some(path) = notebook_path.or(custom_diff) {
+            return ("file".into(), path);
+        }
+        let document = editor.document();
+        self.custom_editor_resource(&document.path).unwrap_or_else(|| (document.scheme.clone(), document.path.clone()))
     }
 
     /// breadcrumbsModel.ts `_initFilePathInfo`: the path's items as labels, whether the first is relative to a folder or
     /// the home, and whether the first is a root folder.
-    pub(super) fn breadcrumb_file_segments(&self, path: &Path) -> (Vec<String>, bool, bool) {
+    pub(super) fn breadcrumb_file_segments(&self, scheme: &str, path: &Path) -> (Vec<String>, bool, bool) {
         let workspace = self.workspace();
-        let folder = workspace.and_then(|workspace| workspace.folder_of(path));
-        let home = std::env::home_dir().filter(|home| folder.is_none() && path.starts_with(home));
+        // A folder or the home of another scheme never holds the resource: `vscode-debug-memory:/3/memory.bin` is `3 > memory.bin`.
+        let local = crate::editor::on_disk(scheme);
+        let folder = workspace.filter(|_| local).and_then(|workspace| workspace.folder_of(path));
+        let home = std::env::home_dir().filter(|home| local && folder.is_none() && path.starts_with(home));
         // breadcrumbsModel.ts `_initFilePathInfo`: the path below the workspace folder, else below the user home as
         // `~` (`getUriHome`), else below the root, which has no item.
         let (relative, root): (PathBuf, Option<String>) = match (folder, &home) {
@@ -942,8 +949,8 @@ impl Workbench {
         let foreground = self.color("breadcrumb.foreground");
         let line_height = if inline { SINGLE_TAB_TITLE_HEIGHT } else { BREADCRUMBS_HEIGHT };
         let (notebook_path, notebook_items) = self.notebook_breadcrumbs_of(editor, foreground, line_height).unzip();
-        let path = self.breadcrumbs_resource(editor, notebook_path.clone());
-        let (segments, is_relative, has_root_folder) = self.breadcrumb_file_segments(&path);
+        let (scheme, path) = self.breadcrumbs_resource(editor, notebook_path.clone());
+        let (segments, is_relative, has_root_folder) = self.breadcrumb_file_segments(&scheme, &path);
         let file = segments.len() - 1;
         let symbol_items: Vec<(Option<Div>, String)> = match notebook_items {
             Some(items) => items,

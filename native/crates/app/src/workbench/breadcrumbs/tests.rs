@@ -189,3 +189,38 @@ fn toggle_to_on_and_use_quick_pick(cx: &mut TestAppContext) {
         assert_eq!(value, Some(String::new()), "the file item opens Quick Open");
     });
 }
+
+/// breadcrumbsControl.ts takes any resource with a file system provider: View Binary Data's hex editor on
+/// `vscode-debug-memory://<session>/3/memory.bin` shows `3 > memory.bin`, outside the workspace folder and the home.
+#[gpui::test]
+fn a_custom_editor_on_a_debug_memory_resource_has_breadcrumbs(cx: &mut TestAppContext) {
+    let (workbench, cx, _receiver, _dir) = open(cx, "breadcrumbs-debug-memory", "text\n");
+    workbench.update(cx, |workbench, cx| {
+        let custom = crate::workbench::custom_editors::CustomEditor {
+            resource: crate::workbench::debug_memory::memory_uri("session-1", "3"),
+            resolved: true,
+            backup_id: None,
+            navigation: crate::workbench::custom_editors::Navigation::None,
+            diff: None,
+        };
+        workbench.add_custom_document_editor("hexEditor.hexedit", "memory.bin".into(), &json!({}), false, Some(custom), false);
+        cx.notify();
+    });
+    cx.run_until_parked();
+    let elements = workbench.read_with(cx, |workbench, _| {
+        workbench.breadcrumb_elements().into_iter().map(|element| match element {
+            super::BreadcrumbElement::Folder(scheme, path, root) => format!("folder {scheme}:{} {root}", path.display()),
+            super::BreadcrumbElement::File(scheme, path) => format!("file {scheme}:{}", path.display()),
+            super::BreadcrumbElement::Symbol(_) => "symbol".into(),
+        }).collect::<Vec<_>>()
+    });
+    assert_eq!(elements, ["folder vscode-debug-memory:/3 false", "file vscode-debug-memory:/3/memory.bin"]);
+    assert!(cx.debug_bounds("breadcrumb-item-1").is_some(), "3 > memory.bin is drawn");
+    assert!(cx.debug_bounds("breadcrumb-item-2").is_none());
+
+    // FileDataSource resolves the folder `3` through the provider, whose `stat` answers a file: no rows, not the disk's `/`.
+    let folder_item = cx.debug_bounds("breadcrumb-item-0").unwrap().center();
+    cx.simulate_click(folder_item, gpui::Modifiers::none());
+    let rows = workbench.read_with(cx, |workbench, _| workbench.breadcrumbs.picker.as_ref().map(|picker| workbench.breadcrumbs_picker_rows(picker).len()));
+    assert_eq!(rows, Some(0));
+}

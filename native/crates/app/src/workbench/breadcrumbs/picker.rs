@@ -36,6 +36,9 @@ pub(in crate::workbench) struct Picker {
 enum Source {
     /// `BreadcrumbsFilePicker`: the children of the folder, or the workspace's folders when `None`.
     Files(Option<PathBuf>),
+    /// The folder of a resource of another scheme, which the port lists nothing of: debugMemory.ts `stat` makes every
+    /// `vscode-debug-memory` folder a file, without children.
+    Unlisted,
     /// `BreadcrumbsOutlinePicker`: the outline of the model, whose resource opens to the side.
     Outline { model_id: u32, scheme: String, path: PathBuf },
 }
@@ -60,13 +63,14 @@ impl Workbench {
     /// `_onSelectEvent`'s `showContextView` and `_setInput`: the picker of `element`, its own row revealed and focused.
     pub(super) fn new_breadcrumbs_picker(&mut self, group: u32, item: usize, element: BreadcrumbElement, click_x: Option<f32>, window: &mut Window, cx: &mut Context<Self>) -> Picker {
         let (source, expanded, focused) = match element {
-            BreadcrumbElement::Folder(path, true) => {
+            BreadcrumbElement::Folder(_, path, true) => {
                 let key = path.to_string_lossy().into_owned();
                 (Source::Files(None), HashSet::new(), Some(key))
             }
-            BreadcrumbElement::Folder(path, false) | BreadcrumbElement::File(_, path) => {
+            BreadcrumbElement::Folder(scheme, path, false) | BreadcrumbElement::File(scheme, path) => {
                 let key = path.to_string_lossy().into_owned();
-                (Source::Files(path.parent().map(PathBuf::from)), HashSet::new(), Some(key))
+                let source = if crate::editor::on_disk(&scheme) { Source::Files(path.parent().map(PathBuf::from)) } else { Source::Unlisted };
+                (source, HashSet::new(), Some(key))
             }
             BreadcrumbElement::Symbol(id) => {
                 let editor = self.active_text_editor_control().or(self.editors.active()).expect("breadcrumbs of an editor");
@@ -119,6 +123,7 @@ impl Workbench {
                 }
                 rows
             }
+            Source::Unlisted => Vec::new(),
             Source::Outline { model_id, .. } => {
                 let Status::Ready { model_id: shown, outline, .. } = &self.outline_pane.status else { return Vec::new() };
                 if shown != model_id {
@@ -261,7 +266,7 @@ impl Workbench {
         let group = picker.group;
         let outline_resource = match &picker.source {
             Source::Outline { scheme, path, .. } => Some(crate::editor::uri_value(scheme, path)),
-            Source::Files(_) => None,
+            Source::Files(_) | Source::Unlisted => None,
         };
         let opened = match &self.breadcrumbs_picker_rows(picker)[index].target {
             Target::File(path) => Some((crate::editor::uri_value("file", path), None)),

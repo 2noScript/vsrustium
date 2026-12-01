@@ -291,3 +291,7 @@ Same tree, the suites the RPC and document changes touch: `MOCHA_GREP="vscode AP
 ## Milestone 20: custom root certificate on Bun
 
 On the Studio, branch `port-m20-sweep` (proxyResolver.ts `addBunSecureContext`), `port/tools/build-exthost && MOCHA_GREP='network proxy' SUITE_TIMEOUT=600 port/tools/api-tests`: api-folder 2 passing, 1 pending (`separate local / remote proxy settings`, skipped upstream), 0 failing: `custom root certificate` and `basic auth` pass on the Bun host. Before the change `custom root certificate` failed on Bun and passed with `--node`.
+
+## Milestone 8 done check
+
+`MOCHA_GREP="vscode API - editor|vscode API - window|vscode API - documents" SUITE_TIMEOUT=900 port/tools/api-tests` on the Studio (branch small-gaps): api-folder 53 passing, 0 pending, 0 failing; api-workspace 0/0/0. The reference's bash run has the same 53 tests: 52 passing and `active editor not always correct... #49125` pending because its window had no focus (see above). 1.147.0 has no `documents.test.ts`; the done-when's documents tests are the editors and window suites' text document cases.
