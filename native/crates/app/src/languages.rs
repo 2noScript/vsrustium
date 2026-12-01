@@ -22,6 +22,9 @@ struct Association {
     filename: Option<String>,
     extension: Option<String>,
     filepattern: Option<(String, Glob)>,
+    // Lowercased once here: guess_language runs per Explorer row on every draw.
+    filename_lowercase: Option<String>,
+    extension_lowercase: Option<String>,
 }
 
 /// `ICommentsConfiguration`: the line comment token, whether it goes in the first column, the block comment tokens.
@@ -127,7 +130,14 @@ impl Languages {
     fn register(&mut self, language: &Value, location: Option<&Path>) {
         let Some(id) = language["id"].as_str() else { return };
         let strings = |key: &str| language[key].as_array().into_iter().flatten().filter_map(Value::as_str).map(str::to_string).collect::<Vec<_>>();
-        let association = |filename, extension, filepattern| Association { id: id.into(), filename, extension, filepattern };
+        let association = |filename: Option<String>, extension: Option<String>, filepattern| Association {
+            id: id.into(),
+            filename_lowercase: filename.as_deref().map(str::to_lowercase),
+            extension_lowercase: extension.as_deref().map(str::to_lowercase),
+            filename,
+            extension,
+            filepattern,
+        };
         for extension in strings("extensions") {
             self.associations.push(association(None, Some(extension), None));
         }
@@ -251,7 +261,7 @@ impl Languages {
         let mut extension_match: Option<&Association> = None;
         // Later registrations win, so walk backwards; an exact filename ends the search.
         for association in self.associations.iter().rev() {
-            if association.filename.as_ref().is_some_and(|name| name.to_lowercase() == filename) {
+            if association.filename_lowercase.as_deref() == Some(filename) {
                 return Some(&association.id);
             }
             if let Some((pattern, parsed)) = &association.filepattern {
@@ -263,7 +273,7 @@ impl Languages {
             }
             if let Some(extension) = &association.extension {
                 let longer = extension_match.is_none_or(|best| extension.len() > best.extension.as_ref().unwrap().len());
-                if longer && filename.ends_with(&extension.to_lowercase()) {
+                if longer && filename.ends_with(association.extension_lowercase.as_deref().unwrap()) {
                     extension_match = Some(association);
                 }
             }
@@ -531,6 +541,8 @@ mod tests {
             ("/w/notes.txt", "plaintext"),
             ("/w/README.md", "markdown"),
             ("/w/src/main.ts", "typescript"),
+            ("/w/SRC/MAIN.TS", "typescript"),
+            ("/w/DOCKERFILE", "dockerfile"),
             ("/w/package.json", "json"),
             ("/w/tsconfig.json", "jsonc"),
             ("/w/tsconfig.base.json", "jsonc"),
