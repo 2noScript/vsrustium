@@ -44,13 +44,14 @@ Release builds of both with default settings and the same built-in extensions, A
 ## Coverage
 
 <!-- coverage:start -->
-**435 of the 435 parts of VS Code 1.148.0 the port covers match upstream 1:1 (100%).** 155 more are left out on purpose. A part is one upstream folder: a feature, a service or a built-in extension, counted from [port/ledger.md](port/ledger.md).
+**465 of 550 items done (84%).** 435 of the 435 parts of VS Code 1.148.0 the port covers match upstream 1:1. 85 work items are still open: 7 for Linux, 35 for Windows, 43 for the VS Code 1.148.0 uplift. 155 more parts are left out on purpose. A part is one upstream folder: a feature, a service or a built-in extension; a work item is one row of a milestone's work (Linux, Windows, the uplift). Both are counted from [port/ledger.md](port/ledger.md).
 
 ```mermaid
-%%{init: {"theme": "base", "themeVariables": {"pie1": "#2da44e", "pie2": "#d4a72c", "pie3": "#8c959f", "pieStrokeColor": "#ffffff", "pieOuterStrokeColor": "#ffffff", "pieSectionTextColor": "#ffffff", "pieLegendTextColor": "#8c959f", "pieTitleTextColor": "#8c959f"}}}%%
+%%{init: {"theme": "base", "themeVariables": {"pie1": "#2da44e", "pie2": "#d4a72c", "pie3": "#cf222e", "pie4": "#8c959f", "pieStrokeColor": "#ffffff", "pieOuterStrokeColor": "#ffffff", "pieSectionTextColor": "#ffffff", "pieLegendTextColor": "#8c959f", "pieTitleTextColor": "#8c959f"}}}%%
 pie showData
     "Matches VS Code 1:1" : 435
     "Works, with open gaps" : 0
+    "Work items still open" : 85
     "Left out on purpose" : 155
 ```
 
@@ -73,6 +74,12 @@ pie showData
 | **All** | **435** | **0** | **155** | `████████████████████` 100% |
 
 "Matches 1:1" means upstream's tests or a named check against VS Code pass. No part works with open gaps.
+
+| Milestone work | Done | Open | Progress |
+|---|---:|---:|---|
+| M21 uplift | 11 | 43 | `████░░░░░░░░░░░░░░░░` 20% |
+| M24 Windows | 1 | 35 | `░░░░░░░░░░░░░░░░░░░░` 2% |
+| M23 Linux | 18 | 7 | `██████████████░░░░░░` 72% |
 
 </details>
 <!-- coverage:end -->

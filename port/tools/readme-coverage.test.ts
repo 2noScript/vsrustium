@@ -3,7 +3,7 @@ import { cpSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } f
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 
-function coverageBlock(units: string[]) {
+function coverageBlock(units: string[], work: string[] = []) {
 	const root = mkdtempSync(join(tmpdir(), 'readme-coverage-test-'));
 	mkdirSync(join(root, 'port/tools'), { recursive: true });
 	mkdirSync(join(root, 'upstream'));
@@ -12,7 +12,7 @@ function coverageBlock(units: string[]) {
 	}
 	writeFileSync(join(root, 'upstream/package.json'), '{"version": "1.148.0"}');
 	writeFileSync(join(root, 'README.md'), '<!-- coverage:start -->\n<!-- coverage:end -->\n');
-	writeFileSync(join(root, 'port/ledger.md'), ['# Port ledger', '', '## Units', '', '| unit | area | milestone | status | gaps | check |', '|---|---|---|---|---|---|', ...units].join('\n'));
+	writeFileSync(join(root, 'port/ledger.md'), ['# Port ledger', '', '## Work', '', ...work, '', '## Units', '', '| unit | area | milestone | status | gaps | check |', '|---|---|---|---|---|---|', ...units].join('\n'));
 	const run = Bun.spawnSync(['bun', join(root, 'port/tools/readme-coverage.ts')], { env: { ...process.env, VSCODE_SRC: 'upstream' } });
 	expect(run.exitCode).toBe(0);
 	const readme = readFileSync(join(root, 'README.md'), 'utf8');
@@ -22,7 +22,7 @@ function coverageBlock(units: string[]) {
 
 test('with every covered part verified, the block names no open parts', () => {
 	const readme = coverageBlock(['| a | port feature | M1 | verified |  | check |', '| b | port feature |  | removed |  | why |']);
-	expect(readme).toContain('**1 of the 1 parts of VS Code 1.148.0 the port covers match upstream 1:1 (100%).** 1 more are left out on purpose.');
+	expect(readme).toContain('**1 of 1 items done (100%).** 1 of the 1 parts of VS Code 1.148.0 the port covers match upstream 1:1. 1 more parts are left out on purpose.');
 	expect(readme).toContain('No part works with open gaps.');
 	expect(readme).not.toContain('The other 0');
 	expect(readme).not.toMatch(/\n\.\n/);
@@ -32,4 +32,12 @@ test('an open part is listed with its gap count', () => {
 	const readme = coverageBlock(['| a | port feature | M1 | verified |  | check |', '| b | port feature | M1 | ported | [x S] | check |']);
 	expect(readme).toContain('The other one works, with open gaps listed below.');
 	expect(readme).toContain('`b` 1.');
+});
+
+test('open milestone work rows keep the total below 100%', () => {
+	const readme = coverageBlock(['| a | port feature | M1 | verified |  | check |'], ['| M23 Linux | a.rs:1 | done | [linux S] x |  |', '| M23 Linux | b.rs:1 | open | [linux S] y |  |', '| M24 Windows | c.rs:1 | in progress | [windows M] z |  |']);
+	expect(readme).toContain('**2 of 4 items done (50%).**');
+	expect(readme).toContain('2 work items are still open: 1 for Linux, 1 for Windows.');
+	expect(readme).toContain('"Work items still open" : 2');
+	expect(readme).toContain('| M23 Linux | 1 | 1 |');
 });

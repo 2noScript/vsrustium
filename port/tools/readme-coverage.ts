@@ -1,5 +1,6 @@
 #!/usr/bin/env bun
-// Writes the coverage block of README.md (between the `coverage` markers) from port/ledger.md's Units table.
+// Writes the coverage block of README.md (between the `coverage` markers) from port/ledger.md's Units table
+// and the milestone work rows of its Work table (`| M23 Linux | ...`), so open platform and uplift work counts too.
 // Run after a ledger recount: bun port/tools/readme-coverage.ts
 import { readFileSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
@@ -24,7 +25,33 @@ const areaNames: Record<string, string> = {
 const empty = () => ({ verified: 0, ported: 0, stub: 0, todo: 0, removed: 0, 'n/a': 0 });
 const areas = new Map<string, ReturnType<typeof empty>>();
 const openRows: { id: string; gaps: number }[] = [];
-const units = readFileSync(join(root, 'port/ledger.md'), 'utf8').split('\n## Units')[1];
+const workNames: Record<string, string> = {
+	'M21 uplift': 'the VS Code 1.148.0 uplift',
+	'M23 Linux': 'Linux',
+	'M24 Windows': 'Windows',
+};
+const ledger = readFileSync(join(root, 'port/ledger.md'), 'utf8');
+const [work, units] = ledger.split('\n## Units');
+const workItems = new Map<string, { done: number; open: number }>();
+for (const line of work.split('\n')) {
+	const cells = line.split(' | ');
+	if (!/^\| M\d+ /.test(line) || cells.length < 5) {
+		continue;
+	}
+	const milestone = cells[0].slice(2);
+	if (!(milestone in workNames)) {
+		throw new Error(`readme-coverage.ts has no plain name for the ledger work rows "${milestone}"`);
+	}
+	const counts = workItems.get(milestone) ?? { done: 0, open: 0 };
+	counts[cells[2] === 'done' ? 'done' : 'open']++;
+	workItems.set(milestone, counts);
+}
+let workDone = 0;
+let workOpen = 0;
+for (const counts of workItems.values()) {
+	workDone += counts.done;
+	workOpen += counts.open;
+}
 for (const line of units.split('\n')) {
 	const cells = line.split(' | ');
 	if (!line.startsWith('| ') || cells.length < 6 || cells[3] === 'status' || cells[3].startsWith('-')) {
@@ -60,14 +87,17 @@ const bar = (c: typeof total) => {
 	return `\`${'█'.repeat(filled)}${'░'.repeat(20 - filled)}\` ${percent(c)}%`;
 };
 
+const itemsDone = total.verified + workDone;
+const items = inScope(total) + workDone + workOpen;
 const lines = [
-	`**${total.verified} of the ${inScope(total)} parts of VS Code ${version} the port covers match upstream 1:1 (${percent(total)}%).** ${otherParts(inScope(total) - total.verified)}${leftOut(total)} more are left out on purpose. A part is one upstream folder: a feature, a service or a built-in extension, counted from [port/ledger.md](port/ledger.md).`,
+	`**${itemsDone} of ${items} items done (${Math.floor((itemsDone / items) * 100)}%).** ${total.verified} of the ${inScope(total)} parts of VS Code ${version} the port covers match upstream 1:1. ${otherParts(inScope(total) - total.verified)}${openWork()}${leftOut(total)} more parts are left out on purpose. A part is one upstream folder: a feature, a service or a built-in extension; a work item is one row of a milestone's work (Linux, Windows, the uplift). Both are counted from [port/ledger.md](port/ledger.md).`,
 	'',
 	'```mermaid',
-	`%%{init: {"theme": "base", "themeVariables": {"pie1": "#2da44e", "pie2": "#d4a72c", "pie3": "#8c959f", "pieStrokeColor": "#ffffff", "pieOuterStrokeColor": "#ffffff", "pieSectionTextColor": "#ffffff", "pieLegendTextColor": "#8c959f", "pieTitleTextColor": "#8c959f"}}}%%`,
+	`%%{init: {"theme": "base", "themeVariables": {"pie1": "#2da44e", "pie2": "#d4a72c", "pie3": "#cf222e", "pie4": "#8c959f", "pieStrokeColor": "#ffffff", "pieOuterStrokeColor": "#ffffff", "pieSectionTextColor": "#ffffff", "pieLegendTextColor": "#8c959f", "pieTitleTextColor": "#8c959f"}}}%%`,
 	'pie showData',
 	`    "Matches VS Code 1:1" : ${total.verified}`,
 	`    "Works, with open gaps" : ${inScope(total) - total.verified}`,
+	`    "Work items still open" : ${workOpen}`,
 	`    "Left out on purpose" : ${leftOut(total)}`,
 	'```',
 	'',
@@ -85,6 +115,10 @@ openRows.sort((a, b) => b.gaps - a.gaps || a.id.localeCompare(b.id));
 if (openRows.length > 0) {
 	lines.push('', openRows.map(row => `\`${row.id}\` ${row.gaps}`).join(', ') + '.');
 }
+lines.push('', '| Milestone work | Done | Open | Progress |', '|---|---:|---:|---|');
+for (const [milestone, c] of [...workItems].sort((a, b) => b[1].open - a[1].open)) {
+	lines.push(`| ${milestone} | ${c.done} | ${c.open} | ${workBar(c.done, c.done + c.open)} |`);
+}
 lines.push('', '</details>');
 
 const readmePath = join(root, 'README.md');
@@ -95,6 +129,20 @@ if (!readme.includes(start) || !readme.includes(end)) {
 	throw new Error(`README.md has no ${start} ... ${end} block`);
 }
 writeFileSync(readmePath, readme.slice(0, readme.indexOf(start) + start.length) + '\n' + lines.join('\n') + '\n' + readme.slice(readme.indexOf(end)));
+
+function workBar(done: number, all: number) {
+	const percent = Math.floor((done / all) * 100);
+	const filled = Math.floor(percent / 5);
+	return `\`${'█'.repeat(filled)}${'░'.repeat(20 - filled)}\` ${percent}%`;
+}
+
+function openWork() {
+	if (workOpen === 0) {
+		return '';
+	}
+	const parts = [...workItems].filter(([, c]) => c.open > 0).map(([milestone, c]) => `${c.open} for ${workNames[milestone]}`);
+	return `${workOpen} work items are still open: ${parts.join(', ')}. `;
+}
 
 function otherParts(count: number) {
 	if (count === 0) {
