@@ -59,7 +59,7 @@ const bar = (c: typeof total) => {
 };
 
 const lines = [
-	`**${total.verified} of the ${inScope(total)} parts of VS Code 1.147.0 the port covers match upstream 1:1 (${percent(total)}%).** The other ${inScope(total) - total.verified} work, with open gaps listed below. ${leftOut(total)} more are left out on purpose. A part is one upstream folder: a feature, a service or a built-in extension, counted from [port/ledger.md](port/ledger.md).`,
+	`**${total.verified} of the ${inScope(total)} parts of VS Code 1.147.0 the port covers match upstream 1:1 (${percent(total)}%).** The other ${inScope(total) - total.verified} ${inScope(total) - total.verified === 1 ? 'works' : 'work'}, with open gaps listed below. ${leftOut(total)} more are left out on purpose. A part is one upstream folder: a feature, a service or a built-in extension, counted from [port/ledger.md](port/ledger.md).`,
 	'',
 	'```mermaid',
 	`%%{init: {"theme": "base", "themeVariables": {"pie1": "#2da44e", "pie2": "#d4a72c", "pie3": "#8c959f", "pieStrokeColor": "#ffffff", "pieOuterStrokeColor": "#ffffff", "pieSectionTextColor": "#ffffff", "pieLegendTextColor": "#8c959f", "pieTitleTextColor": "#8c959f"}}}%%`,
@@ -68,6 +68,8 @@ const lines = [
 	`    "Works, with open gaps" : ${inScope(total) - total.verified}`,
 	`    "Left out on purpose" : ${leftOut(total)}`,
 	'```',
+	'',
+	'<details><summary>By area</summary>',
 	'',
 	'| What | Matches 1:1 | With gaps | Left out | Done |',
 	'|---|---:|---:|---:|---|',
@@ -78,7 +80,7 @@ for (const [area, c] of [...areas].sort((a, b) => inScope(b[1]) + leftOut(b[1]) 
 lines.push(`| **All** | **${total.verified}** | **${inScope(total) - total.verified}** | **${leftOut(total)}** | ${bar(total)} |`);
 lines.push('', '"Matches 1:1" means upstream\'s tests or a named check against VS Code pass. Parts that work with open gaps, by gap count:', '');
 openRows.sort((a, b) => b.gaps - a.gaps || a.id.localeCompare(b.id));
-lines.push(openRows.map(row => `\`${row.id}\` ${row.gaps}`).join(', ') + '.');
+lines.push(openRows.map(row => `\`${row.id}\` ${row.gaps}`).join(', ') + '.', '', '</details>');
 
 const readmePath = join(root, 'README.md');
 const readme = readFileSync(readmePath, 'utf8');
