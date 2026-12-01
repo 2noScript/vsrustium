@@ -8,14 +8,19 @@
 #   cpu: CPU time of the process tree at ready (processes that exited before are not counted)
 #   idle: CPU of the tree from IDLE_FROM s after launch over IDLE_SECONDS, % of a core: one window for every app, past
 #         startup and extension activation (VS Code 1.148.0 bursts at about 30 s)
-#   memory: footprint(1) summed over the tree after that, and the part of it in extension host processes
+#   memory (port/tools/bench-memory.swift, from launch to the end of the idle window, every process of the tree, kept
+#          after its parent exits): peak footprint and peak RSS of the tree (the largest sum of one scan), the sums of
+#          each process's own peaks (the kernel's lifetime peak footprint, the largest RSS seen), footprint and RSS of
+#          the tree at the end of the idle window and the extension host processes' part of that footprint, and the
+#          machine's largest memory pressure level (1 normal, 2 warning, 4 critical), compressor, swap and 1-min load
 #   quit: the quit Apple event to the launched process until every process of the tree is gone
 # Prints one TSV row per app and metric: the median and the samples.
 #
 #   APPS="name1=command1;name2=command2" FOLDER=<dir> port/tools/bench
 #   Each command gets --disable-workspace-trust --user-data-dir <dir> --extensions-dir <dir> <FOLDER> appended; the
 #   command must exec the app's binary (the process that owns its windows). SETTINGS (a JSON object) becomes every
-#   app's user settings.json. RUNS (5), IDLE_FROM (60) and IDLE_SECONDS (30) override the defaults.
+#   app's user settings.json. RUNS (5), IDLE_FROM (60) and IDLE_SECONDS (30) override the defaults. COLD=1 empties the
+#   file cache with `sudo -n purge` before every run (needs passwordless sudo for purge); by default the cache stays warm.
 set -euo pipefail
 
 source "$(dirname "$0")/gui-lock.sh"
@@ -27,6 +32,8 @@ IFS=';' read -r -a apps <<< "${APPS:?set APPS=\"name=command;...\"}"
 scratch=$(mktemp -d)
 trap 'rm -rf "$scratch"; [[ -n ${PORT_GUI_LOCK_HELD:-} ]] || rm -rf /tmp/port-gui.lock' EXIT
 swiftc -O "$(dirname "$0")/bench-window.swift" -o "$scratch/bench-window"
+swiftc -O "$(dirname "$0")/bench-memory.swift" -o "$scratch/bench-memory"
+"$scratch/bench-memory" selftest >&2
 
 now() {
   perl -MTime::HiRes=time -e 'printf "%.3f", time'
@@ -50,33 +57,24 @@ tree_cpu() {
     }'
 }
 
-footprint_kb() {
-  local line value unit
-  line=$(timeout 30 footprint -p "$1" 2>/dev/null | rg -m1 'Footprint:') || return 1
-  value=$(sed -E 's/.*Footprint: ([0-9.]+) ([KMG]B).*/\1/' <<< "$line")
-  unit=$(sed -E 's/.*Footprint: ([0-9.]+) ([KMG]B).*/\2/' <<< "$line")
-  case "$unit" in
-    KB) awk -v v="$value" 'BEGIN { printf "%d", v }' ;;
-    MB) awk -v v="$value" 'BEGIN { printf "%d", v * 1024 }' ;;
-    GB) awk -v v="$value" 'BEGIN { printf "%d", v * 1024 * 1024 }' ;;
-  esac
-}
-
 # The extension host: bootstrap-exthost.js in its arguments (port), or an Electron utility process whose
 # environment has VSCODE_ESM_ENTRYPOINT=vs/workbench/api/node/extensionHostProcess (VS Code).
 is_extension_host() {
   ps -E -o command= -p "$1" | rg -q 'bootstrap-exthost|VSCODE_ESM_ENTRYPOINT=vs/workbench/api/node/extensionHostProcess'
 }
 
-# Prints "<window s> <ready s> <cpu s> <idle %> <memory MiB> <extension host MiB> <quit s>".
+# Prints "<window s> <ready s> <cpu s> <idle %> <extension host MiB> <quit s>" and the line of bench-memory watch.
 measure_once() {
-  local command=$1 dir=$2 start pid shown ready cpu before after p kb total=0 exthost=0 pids quit_start quit
+  local command=$1 dir=$2 start pid sampler shown ready cpu before after memory p mib exthost=0 pids quit_start quit
+  [[ -z ${COLD:-} ]] || sudo -n purge
   start=$(now)
   bash -c "exec $command --disable-workspace-trust --user-data-dir '$dir/user-data' --extensions-dir '$dir/extensions' '$FOLDER'" >/dev/null 2>&1 &
   pid=$!
+  "$scratch/bench-memory" watch "$pid" > "$dir/memory" &
+  sampler=$!
   if ! shown=$("$scratch/bench-window" wait "$pid" 60); then
     echo "bench: $command showed no window in 60 s" >&2
-    kill -9 $(descendant_pids "$pid") 2>/dev/null || true
+    kill -9 $sampler $(descendant_pids "$pid") 2>/dev/null || true
     return 1
   fi
   ready=
@@ -99,7 +97,7 @@ measure_once() {
     fi
     if [[ -z $ready ]] && awk -v t="$sample_start" -v s="$start" 'BEGIN { exit !(t - s > 180) }'; then
       echo "bench: CPU of $command did not settle in 180 s" >&2
-      kill -9 $(descendant_pids "$pid") 2>/dev/null || true
+      kill -9 $sampler $(descendant_pids "$pid") 2>/dev/null || true
       return 1
     fi
   done
@@ -108,13 +106,14 @@ measure_once() {
   idle_start=$(tree_cpu "$pid")
   sleep "$IDLE_SECONDS"
   idle=$(awk -v a="$(tree_cpu "$pid")" -v b="$idle_start" -v s="$IDLE_SECONDS" 'BEGIN { printf "%.1f", (a - b) / s * 100 }')
-  for p in $(descendant_pids "$pid"); do
-    kb=$(footprint_kb "$p") || continue
-    total=$((total + kb))
+  kill -TERM "$sampler"
+  wait "$sampler"
+  memory=$(head -1 "$dir/memory")
+  while read -r p mib; do
     if is_extension_host "$p"; then
-      exthost=$((exthost + kb))
+      exthost=$((exthost + mib))
     fi
-  done
+  done < <(tail -n +2 "$dir/memory")
   pids=$(descendant_pids "$pid")
   quit_start=$(now)
   "$scratch/bench-window" quit "$pid"
@@ -135,16 +134,18 @@ measure_once() {
     return 1
   fi
   wait "$pid" 2>/dev/null || true
-  awk -v w="$shown" -v r="$ready" -v s="$start" -v c="$cpu" -v i="$idle" -v t="$total" -v x="$exthost" -v q="$quit" \
-    'BEGIN { printf "%.2f %.2f %.2f %s %.0f %.0f %s\n", w - s, r - s, c, i, t / 1024, x / 1024, q }'
+  awk -v w="$shown" -v r="$ready" -v s="$start" -v c="$cpu" -v i="$idle" -v x="$exthost" -v q="$quit" -v m="$memory" \
+    'BEGIN { printf "%.2f %.2f %.2f %s %d %s %s\n", w - s, r - s, c, i, x, q, m }'
 }
 
 median() {
   printf '%s\n' "$@" | sort -n | awk '{ v[NR] = $1 } END { m = NR % 2 ? v[(NR + 1) / 2] : (v[NR / 2] + v[NR / 2 + 1]) / 2; print m }'
 }
 
-metrics=(window_s ready_s cpu_s idle_pct memory_mib exthost_mib quit_s)
-# macOS ships bash 3.2: no associative arrays, so the samples of app i, metric m sit at index i * 7 + m.
+metrics=(window_s ready_s cpu_s idle_pct exthost_mib quit_s peak_footprint_mib peak_rss_mib process_peaks_footprint_mib
+  process_peaks_rss_mib footprint_mib rss_mib pressure_level compressor_mib swap_mib load)
+n=${#metrics[@]}
+# macOS ships bash 3.2: no associative arrays, so the samples of app i, metric m sit at index i * n + m.
 samples=()
 for i in "${!apps[@]}"; do
   mkdir -p "$scratch/$i/user-data/User" "$scratch/$i/extensions"
@@ -158,7 +159,7 @@ for ((run = 0; run <= RUNS; run++)); do
     echo "  ${values[*]}" >&2
     ((run > 0)) || continue
     for m in "${!metrics[@]}"; do
-      samples[i * 7 + m]="${samples[i * 7 + m]:-}${values[$m]} "
+      samples[i * n + m]="${samples[i * n + m]:-}${values[$m]} "
     done
   done
 done
@@ -167,6 +168,6 @@ printf 'app\tmetric\tmedian\tsamples\n'
 for i in "${!apps[@]}"; do
   for m in "${!metrics[@]}"; do
     # shellcheck disable=SC2086
-    printf '%s\t%s\t%s\t%s\n' "${apps[$i]%%=*}" "${metrics[$m]}" "$(median ${samples[i * 7 + m]})" "${samples[i * 7 + m]}"
+    printf '%s\t%s\t%s\t%s\n' "${apps[$i]%%=*}" "${metrics[$m]}" "$(median ${samples[i * n + m]})" "${samples[i * n + m]}"
   done
 done

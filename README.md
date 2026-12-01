@@ -30,12 +30,14 @@ Opening the VS Code 1.148.0 source (21,627 files) with warm caches, median of 5 
 
 | | VSRustium | VS Code 1.148.0 |
 |---|---|---|
-| Window with the folder | **0.65 s** | 2.38 s |
-| Ready (CPU settled) | **6.2 s** | 13.4 s |
-| Memory (footprint, all processes) | **218 MiB** | 584 MiB |
-| CPU time until ready | **2.2 s** | 9.4 s |
-| Idle CPU, 60 to 90 s after launch | 0.4 % of a core | **0.3 %** of a core |
-| Quit | **0.15 s** | 1.28 s |
+| Window with the folder | **0.66 s** | 0.67 s |
+| Ready (CPU settled) | **2.9 s** | 5.1 s |
+| Peak memory (footprint, all processes) | **488 MiB** | 1042 MiB |
+| Peak memory (RSS, all processes) | **755 MiB** | 1753 MiB |
+| Memory at 90 s (footprint, all processes) | **223 MiB** | 584 MiB |
+| CPU time until ready | **2.4 s** | 7.8 s |
+| Idle CPU, 60 to 90 s after launch | 0.5 % of a core | **0.2 %** of a core |
+| Quit | **0.13 s** | 0.23 s |
 
 Release builds of both with default settings and the same built-in extensions, AI features off in VS Code (VSRustium leaves them out), on a Mac Studio (M1 Max, 32 GB, macOS 27). Both are measured from outside the same way: [`port/tools/bench`](port/tools/bench) runs it, and [port/results/benchmark.md](port/results/benchmark.md) has the method, the raw samples and the command.
 
