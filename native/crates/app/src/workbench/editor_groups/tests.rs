@@ -68,7 +68,7 @@ fn a_divider_separates_two_inactive_tabs_only(cx: &mut TestAppContext) {
 fn split_editor_shows_the_same_model_in_a_new_group_to_the_right(cx: &mut TestAppContext) {
     let (_dir, workbench, cx) = workbench_with("split", &["a.txt"], cx);
     workbench.update(cx, |workbench, _| workbench.editors.active_mut().unwrap().move_to(Position::new(1, 3), false));
-    cx.simulate_keystrokes("cmd-\\");
+    cx.simulate_keystrokes("secondary-\\");
     cx.run_until_parked();
     assert_eq!(groups(&workbench, cx), (vec![vec!["a.txt".to_string()], vec!["a.txt".to_string()]], 1));
     workbench.update(cx, |workbench, _| {
@@ -210,14 +210,14 @@ fn the_output_view_shows_in_the_panel_and_takes_the_focus_from_the_groups(cx: &m
 #[gpui::test]
 fn close_editors_in_other_groups_leaves_the_active_group(cx: &mut TestAppContext) {
     let (_dir, workbench, cx) = workbench_with("close-others", &["a.txt"], cx);
-    cx.simulate_keystrokes("cmd-\\");
-    cx.simulate_keystrokes("cmd-\\");
+    cx.simulate_keystrokes("secondary-\\");
+    cx.simulate_keystrokes("secondary-\\");
     cx.run_until_parked();
     assert_eq!(groups(&workbench, cx).0.len(), 3);
     run(&workbench, "workbench.action.closeEditorsInOtherGroups", cx);
     assert_eq!(groups(&workbench, cx), (vec![vec!["a.txt".to_string()]], 0));
     // CloseAllEditorsAction empties every group; the emptied ones close.
-    cx.simulate_keystrokes("cmd-\\");
+    cx.simulate_keystrokes("secondary-\\");
     run(&workbench, "workbench.action.closeAllEditors", cx);
     assert_eq!(groups(&workbench, cx), (vec![Vec::<String>::new()], 0));
 }
@@ -225,7 +225,7 @@ fn close_editors_in_other_groups_leaves_the_active_group(cx: &mut TestAppContext
 #[gpui::test]
 fn the_grid_and_its_editors_come_back_from_workspace_storage(cx: &mut TestAppContext) {
     let (_dir, workbench, cx) = workbench_with("part-state", &["a.txt", "b.txt"], cx);
-    cx.simulate_keystrokes("cmd-\\");
+    cx.simulate_keystrokes("secondary-\\");
     cx.run_until_parked();
     run(&workbench, "workbench.action.focusFirstEditorGroup", cx);
     let saved = workbench.read_with(cx, |workbench, _| workbench.workspace_storage.lock().unwrap().get("memento/workbench.parts.editor").map(str::to_owned).unwrap());

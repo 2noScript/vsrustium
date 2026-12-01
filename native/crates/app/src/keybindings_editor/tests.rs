@@ -173,7 +173,7 @@ fn filter_by_command_and_when() {
     let items = [item("a1", "escape", Some("context1 && context2"), true), item("a1", "alt+escape", Some("whenContext1"), true)];
     let model = model(&items, &[], &[]);
     let actual = model.fetch("@command:a1 +when:whenContext1", false);
-    assert_eq!(actual.iter().map(|entry| keybindings::label(&entry.row.keybinding)).collect::<Vec<_>>(), ["⌥Escape"]);
+    assert_eq!(actual.iter().map(|entry| keybindings::label(&entry.row.keybinding)).collect::<Vec<_>>(), [keybindings::label(&keybindings::parse_keybinding("alt+escape"))]);
     let actual = model.fetch("@command:a1 +when:other", false);
     assert_eq!(actual.iter().map(|entry| (entry.row.keybinding.is_empty(), entry.row.when.as_str(), entry.row.is_default)).collect::<Vec<_>>(), [(true, "other", false)]);
 }

@@ -637,7 +637,7 @@ pub(super) mod tests {
         click("scope/Local/x", cx);
         cx.run_until_parked();
         host.try_iter().for_each(drop);
-        cx.simulate_keystrokes("cmd-c");
+        cx.simulate_keystrokes("secondary-c");
         cx.run_until_parked();
         let request = sent_request(&host, "evaluate");
         assert_eq!(request["arguments"], json!({ "expression": "obj.x", "frameId": 9, "context": "variables" }));
@@ -647,12 +647,12 @@ pub(super) mod tests {
         assert_eq!(stop_editing(cx), Some(Editing::Variable { session: "s".into(), parent_reference: 4, name: "x".into(), watch: false }));
 
         click(format!("watch/{id}").leak(), cx);
-        cx.simulate_keystrokes("cmd-alt-c");
+        cx.simulate_keystrokes("secondary-alt-c");
         assert_eq!(clipboard(cx).as_deref(), Some("a + b"));
         cx.simulate_keystrokes("enter");
         assert_eq!(stop_editing(cx), Some(Editing::Watch(id)));
         workbench.update_in(cx, |workbench, window, cx| window.focus(&workbench.debug_view.list_focus[WATCH_VIEW], cx));
-        cx.simulate_keystrokes("cmd-backspace");
+        cx.simulate_keystrokes(if cfg!(target_os = "macos") { "cmd-backspace" } else { "delete" });
         assert!(workbench.read_with(cx, |workbench, _| workbench.debug.model.watch_expressions.is_empty()));
     }
 

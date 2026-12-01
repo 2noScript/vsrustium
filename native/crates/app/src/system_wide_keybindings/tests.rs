@@ -20,7 +20,12 @@ fn candidate(accelerator: &str, key: &str, command: &str, args: Option<serde_jso
 }
 
 fn rejection(command: &str, label: &str) -> Rejection {
-    Rejection { command: command.into(), user_settings_label: label.into() }
+    Rejection { command: command.into(), user_settings_label: meta(label) }
+}
+
+/// The Meta key as this OS names it: Electron's `Cmd` and the label's `cmd` on macOS, `Super` and `win` on Windows.
+fn meta(text: &str) -> String {
+    if cfg!(windows) { text.replace("Cmd", "Super").replace("cmd", "win") } else { text.to_owned() }
 }
 
 #[test]
@@ -34,7 +39,7 @@ fn selects_only_user_system_wide_single_combo_bindings_and_preserves_args_and_wh
     ]));
     items[2].is_default = true;
 
-    let expected = Selection { candidates: vec![candidate("Ctrl+Cmd+A", "ctrl+cmd+a", "workbench.action.openAgentsWindow", Some(json!({ "foo": 1 })), true)], ..Selection::default() };
+    let expected = Selection { candidates: vec![candidate(&meta("Ctrl+Cmd+A"), &meta("ctrl+cmd+a"), "workbench.action.openAgentsWindow", Some(json!({ "foo": 1 })), true)], ..Selection::default() };
     assert_eq!(select(&items), expected);
 }
 
@@ -57,16 +62,16 @@ fn keeps_the_first_binding_on_accelerator_conflicts() {
         { "key": "cmd+a", "command": "second.loses", "systemWide": true },
     ]));
 
-    let expected = Selection { candidates: vec![candidate("Cmd+A", "cmd+a", "first.wins", None, false)], duplicates: vec![rejection("second.loses", "cmd+a")], ..Selection::default() };
+    let expected = Selection { candidates: vec![candidate(&meta("Cmd+A"), &meta("cmd+a"), "first.wins", None, false)], duplicates: vec![rejection("second.loses", "cmd+a")], ..Selection::default() };
     assert_eq!(select(&items), expected);
 }
 
 #[test]
 fn accelerators_use_electrons_key_names() {
     let accelerator = |key: &str| crate::keybindings::electron_accelerator(&parse_keybinding(key));
-    assert_eq!(accelerator("ctrl+shift+alt+cmd+up"), Some("Ctrl+Shift+Alt+Cmd+Up".into()));
+    assert_eq!(accelerator("ctrl+shift+alt+cmd+up"), Some(meta("Ctrl+Shift+Alt+Cmd+Up")));
     assert_eq!(accelerator("alt+delete"), Some("Alt+Delete".into()));
-    assert_eq!(accelerator("cmd+;"), Some("Cmd+;".into()));
+    assert_eq!(accelerator("cmd+;"), Some(meta("Cmd+;")));
     assert_eq!(accelerator("ctrl+f19"), Some("Ctrl+F19".into()));
 }
 

@@ -95,7 +95,7 @@ fn a_column_width_must_be_an_integer_percentage() {
 #[gpui::test]
 fn resize_column_sets_the_picked_column_to_a_percentage_of_the_table(cx: &mut TestAppContext) {
     let (workbench, cx, _) = keybindings_editor_window(cx, "resize-column", "");
-    cx.simulate_keystrokes("cmd-k cmd-s");
+    cx.simulate_keystrokes("secondary-k secondary-s");
     workbench.update_in(cx, |workbench, window, cx| drop(workbench.execute_command("keybindings.editor.focusKeybindings", Vec::new(), window, cx)));
     cx.run_until_parked();
     let width = workbench.read_with(cx, |workbench, _| workbench.keybindings_editor.columns.size());
@@ -190,7 +190,7 @@ fn search(workbench: &gpui::Entity<Workbench>, query: &str, cx: &mut VisualTestC
 #[gpui::test]
 fn keys_define_a_keybinding_that_lands_in_keybindings_json(cx: &mut TestAppContext) {
     let (workbench, cx, file) = keybindings_editor_window(cx, "define", "");
-    cx.simulate_keystrokes("cmd-k cmd-s");
+    cx.simulate_keystrokes("secondary-k secondary-s");
     assert!(workbench.read_with(cx, |workbench, _| workbench.keybindings_editor.open));
     assert!(shown_commands(&workbench, cx).len() > 100, "every command is listed");
 
@@ -198,13 +198,13 @@ fn keys_define_a_keybinding_that_lands_in_keybindings_json(cx: &mut TestAppConte
     // define widget closes the modal, as in 1.147.0: its capture listener runs closeModalEditor first.
     cx.simulate_input("copy");
     filter(cx);
-    cx.simulate_keystrokes("cmd-down");
+    cx.simulate_keystrokes("secondary-down");
     assert!(workbench.read_with(cx, |workbench, _| workbench.keybindings_editor.open), "Cmd+Down keeps the modal");
     cx.simulate_keystrokes("enter");
     assert!(workbench.read_with(cx, |workbench, _| workbench.keybindings_editor.define.is_some()), "Enter in the table opens the define widget");
     cx.simulate_keystrokes("escape");
     assert!(workbench.read_with(cx, |workbench, _| !workbench.keybindings_editor.open));
-    cx.simulate_keystrokes("cmd-k cmd-s");
+    cx.simulate_keystrokes("secondary-k secondary-s");
     filter(cx);
     assert!(workbench.read_with(cx, |workbench, _| workbench.keybindings_editor.search.value.is_empty()), "the modal opens with an empty search");
 
@@ -221,7 +221,7 @@ fn keys_define_a_keybinding_that_lands_in_keybindings_json(cx: &mut TestAppConte
     assert_eq!(workbench.read_with(cx, |workbench, _| workbench.keybindings_editor.selected), Some(0));
     cx.simulate_keystrokes("enter");
     assert!(workbench.read_with(cx, |workbench, _| workbench.keybindings_editor.define.is_some()), "Enter opens the define widget");
-    cx.simulate_keystrokes("cmd-k cmd-j");
+    cx.simulate_keystrokes("secondary-k secondary-j");
     assert_eq!(workbench.read_with(cx, |workbench, _| workbench.keybindings_editor.define.as_ref().unwrap().chords.clone()), parse_keybinding("cmd+k cmd+j"));
     cx.simulate_keystrokes("enter");
     cx.run_until_parked();
@@ -229,8 +229,8 @@ fn keys_define_a_keybinding_that_lands_in_keybindings_json(cx: &mut TestAppConte
     assert!(written.contains("\"key\": \"cmd+k cmd+j\"") && written.contains("\"command\": \"workbench.action.clearCommandHistory\""), "{written}");
     assert_eq!(workbench.read_with(cx, |workbench, _| workbench.keybindings_editor.entries[0].row.keybinding.clone()), parse_keybinding("cmd+k cmd+j"));
 
-    // Cmd+Backspace removes it; the list keys move through the rows, Escape in the table closes the modal.
-    cx.simulate_keystrokes("cmd-backspace");
+    // Cmd+Backspace (Delete outside macOS) removes it; the list keys move through the rows, Escape in the table closes the modal.
+    cx.simulate_keystrokes(if cfg!(target_os = "macos") { "cmd-backspace" } else { "delete" });
     cx.run_until_parked();
     assert!(!std::fs::read_to_string(&file).unwrap().contains("cmd+k cmd+j"));
     search(&workbench, "workbench.action", cx);
@@ -252,7 +252,7 @@ fn writes_wait_until_an_open_keybindings_json_is_saved(cx: &mut TestAppContext) 
     // The bound row's Remove Keybinding refuses, the file keeps the keybinding.
     search(&workbench, "@command:workbench.action.clearCommandHistory", cx);
     assert_eq!(workbench.read_with(cx, |workbench, _| workbench.keybindings_editor.entries[0].row.keybinding.clone()), parse_keybinding("cmd+k cmd+j"));
-    cx.simulate_keystrokes("cmd-backspace");
+    cx.simulate_keystrokes(if cfg!(target_os = "macos") { "cmd-backspace" } else { "delete" });
     cx.run_until_parked();
     assert_eq!(std::fs::read_to_string(&file).unwrap(), content);
     // keybindingsEditor.ts `onKeybindingEditingError`: an error notification, not a dialog.
@@ -264,8 +264,8 @@ fn writes_wait_until_an_open_keybindings_json_is_saved(cx: &mut TestAppContext) 
 #[gpui::test]
 fn the_modal_blocks_the_command_palette_key_but_not_the_command(cx: &mut TestAppContext) {
     let (workbench, cx, _) = keybindings_editor_window(cx, "palette", "");
-    cx.simulate_keystrokes("cmd-k cmd-s");
-    cx.simulate_keystrokes("cmd-shift-p");
+    cx.simulate_keystrokes("secondary-k secondary-s");
+    cx.simulate_keystrokes("secondary-shift-p");
     assert!(workbench.read_with(cx, |workbench, _| workbench.quick_inputs.current().is_none()), "modalEditorPart.ts stops workbench.action.showCommands");
 
     // The menu bar's View > Command Palette... runs the command itself; the quick input draws above the modal.
@@ -279,8 +279,8 @@ fn the_modal_blocks_the_command_palette_key_but_not_the_command(cx: &mut TestApp
 fn with_use_modal_off_the_command_palette_key_runs(cx: &mut TestAppContext) {
     let (workbench, cx, _) = keybindings_editor_window(cx, "palette-modal-off", "");
     workbench.update(cx, |workbench, _| workbench.update_user_setting("workbench.editor.useModal", serde_json::json!("off")));
-    cx.simulate_keystrokes("cmd-k cmd-s");
-    cx.simulate_keystrokes("cmd-shift-p");
+    cx.simulate_keystrokes("secondary-k secondary-s");
+    cx.simulate_keystrokes("secondary-shift-p");
     assert!(workbench.read_with(cx, |workbench, _| workbench.quick_inputs.current().is_some()));
 }
 
@@ -289,7 +289,7 @@ fn with_use_modal_off_the_command_palette_key_runs(cx: &mut TestAppContext) {
 #[gpui::test]
 fn typing_in_the_table_focuses_the_next_matching_command(cx: &mut TestAppContext) {
     let (workbench, cx, _) = keybindings_editor_window(cx, "type-navigation", "");
-    cx.simulate_keystrokes("cmd-k cmd-s");
+    cx.simulate_keystrokes("secondary-k secondary-s");
     workbench.update_in(cx, |workbench, window, cx| drop(workbench.execute_command("keybindings.editor.focusKeybindings", Vec::new(), window, cx)));
     cx.run_until_parked();
     let focused_label = |cx: &mut VisualTestContext| {

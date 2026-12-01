@@ -202,7 +202,7 @@ fn toggle_between_inputs_moves_the_keyboard_focus(cx: &mut TestAppContext) {
     open_with_keybindings(&workbench, &dir, cx);
     let focus = |cx: &mut VisualTestContext| workbench.update_in(cx, |workbench, window, _| (workbench.editors.active_merge().unwrap().focused_input, workbench.key_context(window)["isMergeResultEditor"].clone()));
     assert_eq!(focus(cx), (None, json!(true)));
-    cx.simulate_keystrokes("shift-cmd-t");
+    cx.simulate_keystrokes("shift-secondary-t");
     assert_eq!(focus(cx), (Some(Input::One), json!(false)));
     cx.simulate_keystrokes("x");
     let texts = workbench.read_with(cx, |workbench, _| {
@@ -211,9 +211,9 @@ fn toggle_between_inputs_moves_the_keyboard_focus(cx: &mut TestAppContext) {
         (text(&merge.input1.side), text(&merge.result))
     });
     assert_eq!(texts, ("one\nTWO incoming\nthree".to_string(), "one\ntwo\nthree".to_string()), "a focused input takes no typing");
-    cx.simulate_keystrokes("shift-cmd-t");
+    cx.simulate_keystrokes("shift-secondary-t");
     assert_eq!(focus(cx), (Some(Input::Two), json!(false)));
-    cx.simulate_keystrokes("shift-cmd-t");
+    cx.simulate_keystrokes("shift-secondary-t");
     assert_eq!(focus(cx), (Some(Input::One), json!(false)));
     std::fs::remove_dir_all(dir).unwrap();
 }

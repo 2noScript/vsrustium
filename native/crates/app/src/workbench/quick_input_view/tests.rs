@@ -26,7 +26,7 @@ fn dragging_the_header_moves_the_quick_input_and_a_double_click_puts_it_back(cx:
         workbench
     });
     cx.run_until_parked();
-    cx.simulate_keystrokes("shift-cmd-p");
+    cx.simulate_keystrokes("shift-secondary-p");
     let bounds = |cx: &mut gpui::VisualTestContext| workbench.read_with(cx, |workbench, _| workbench.quick_inputs.bounds.get());
     let start = bounds(cx);
 
@@ -79,7 +79,7 @@ fn the_quick_input_stays_open_while_the_window_is_inactive(cx: &mut TestAppConte
     });
     cx.update(|window, _| window.activate_window());
     cx.run_until_parked();
-    cx.simulate_keystrokes("shift-cmd-p");
+    cx.simulate_keystrokes("shift-secondary-p");
     let shown = |cx: &mut gpui::VisualTestContext| workbench.read_with(cx, |workbench, _| workbench.quick_inputs.visible.is_some());
     assert!(shown(cx));
 
@@ -118,7 +118,7 @@ fn the_word_highlight_stops_while_the_quick_input_has_the_focus(cx: &mut TestApp
     let highlights = |cx: &mut gpui::VisualTestContext| workbench.read_with(cx, |workbench, _| workbench.editors.active().unwrap().highlights.len());
     assert_eq!(highlights(cx), 2);
 
-    cx.simulate_keystrokes("cmd-p");
+    cx.simulate_keystrokes("secondary-p");
     assert_eq!(highlights(cx), 0, "onDidBlurEditorWidget");
     cx.deactivate_window();
     cx.update(|window, _| window.activate_window());
@@ -129,7 +129,7 @@ fn the_word_highlight_stops_while_the_quick_input_has_the_focus(cx: &mut TestApp
 
     // A picked command that shows another quick input (Compare Active File With...): the editor had the focus back
     // for a moment, so upstream's query, 50 ms later, still highlights.
-    cx.simulate_keystrokes("cmd-p");
+    cx.simulate_keystrokes("secondary-p");
     workbench.update_in(cx, |workbench, window, cx| {
         let id = workbench.quick_inputs.visible.unwrap();
         workbench.hide_quick_input_by_id(id, window, cx);
@@ -144,7 +144,7 @@ fn the_word_highlight_stops_while_the_quick_input_has_the_focus(cx: &mut TestApp
     cx.simulate_keystrokes("escape");
 
     // A picked command edits before GPUI reports the restored focus; the edit stops upstream's pending query.
-    cx.simulate_keystrokes("cmd-p");
+    cx.simulate_keystrokes("secondary-p");
     workbench.update_in(cx, |workbench, window, cx| {
         workbench.editors.active_mut().unwrap().type_text("x");
         window.focus(&workbench.editor_focus.clone(), cx);
@@ -154,7 +154,7 @@ fn the_word_highlight_stops_while_the_quick_input_has_the_focus(cx: &mut TestApp
 
     // A window deactivation keeps the DOM focus: the highlights stay, and the reactivation runs no query, so an
     // edit made meanwhile (a dialog's action) leaves them off.
-    cx.simulate_keystrokes("cmd-z");
+    cx.simulate_keystrokes("secondary-z");
     workbench.update(cx, |workbench, _| workbench.editors.active_mut().unwrap().refresh_highlights());
     assert_eq!(highlights(cx), 2);
     cx.deactivate_window();

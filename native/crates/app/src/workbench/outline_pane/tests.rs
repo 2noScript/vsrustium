@@ -147,7 +147,7 @@ fn find_filters_or_highlights_the_symbols(cx: &mut TestAppContext) {
     run("outline.focus", cx);
     assert_eq!(rows(cx), ["B", "a"]);
 
-    cx.simulate_keystrokes("alt-cmd-f");
+    cx.simulate_keystrokes("alt-secondary-f");
     assert!(workbench.update_in(cx, |workbench, window, _| workbench.outline_pane.find.is_open() && workbench.outline_pane.find.focus.is_focused(window)));
     cx.simulate_input("ru");
     assert_eq!(rows(cx), ["B", "  run"], "the filter keeps the match and its parent, expanded");

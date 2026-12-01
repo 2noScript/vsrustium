@@ -66,7 +66,7 @@ fn move_editor_into_new_window_opens_a_part_with_the_editor(cx: &mut TestAppCont
     // The editor window's keys reach the workbench: Cmd+W closes its last editor, and the window with it.
     let handle = editor_window(&workbench, cx);
     let mut window_cx = VisualTestContext::from_window(handle, cx);
-    window_cx.simulate_keystrokes("cmd-w");
+    window_cx.simulate_keystrokes("secondary-w");
     window_cx.run_until_parked();
     assert_eq!(parts(&workbench, cx), vec![vec![vec!["a.txt".to_string()]]]);
     assert_eq!(cx.windows().len(), 1);

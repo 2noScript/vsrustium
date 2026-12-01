@@ -33,6 +33,15 @@ fn command<'a>(menubar: &'a Menubar, menu: &str, id: &str) -> &'a MenuAction {
     actions.iter().find(|action| matches!(action, MenuAction::Command { id: found, .. } if found == id)).unwrap()
 }
 
+/// The Preferences menu is a top-level menu on macOS only, for the app menu; elsewhere it is in File.
+fn main_menu_titles() -> Vec<&'static str> {
+    let mut titles = vec!["File", "Edit", "Selection", "View", "Go", "Help"];
+    if cfg!(target_os = "macos") {
+        titles.push("Preferences");
+    }
+    titles
+}
+
 fn enabled(action: &MenuAction) -> bool {
     matches!(action, MenuAction::Command { enabled: true, .. })
 }
@@ -59,7 +68,7 @@ fn menus_follow_the_reference_order_and_enablement(cx: &mut TestAppContext) {
     let (workbench, cx) = workbench(None, cx);
     let menubar = cx.update(|window, cx| workbench.read(cx).menubar(window));
     let titles: Vec<&str> = menubar.menus.iter().map(|(title, _)| title.as_str()).collect();
-    assert_eq!(titles, ["File", "Edit", "Selection", "View", "Go", "Help", "Preferences"]);
+    assert_eq!(titles, main_menu_titles());
     // The empty window of the reference capture: Save, Save All and Revert File are disabled.
     for id in ["workbench.action.files.save", "saveAll", "workbench.action.files.revert"] {
         assert!(!enabled(command(&menubar, "File", id)), "{id}");
@@ -96,6 +105,8 @@ fn the_selection_menu_names_the_multi_cursor_modifier_it_switches_to(cx: &mut Te
     assert_eq!(title(cx), "Switch to Alt+Click for Multi-Cursor");
 }
 
+// The macOS app menu holds Preferences and the Cmd key equivalents.
+#[cfg(target_os = "macos")]
 #[gpui::test]
 fn native_menus_show_keybindings_as_key_equivalents_or_in_the_label(cx: &mut TestAppContext) {
     let (workbench, cx) = workbench(None, cx);
@@ -184,7 +195,7 @@ fn a_custom_menu_bar_title_opens_its_menu(cx: &mut TestAppContext) {
         MenuAction::Submenu { title, .. } => title,
         _ => "-".into(),
     }).collect();
-    assert_eq!(titles, ["File", "Edit", "Selection", "View", "Go", "Help", "Preferences"]);
+    assert_eq!(titles, main_menu_titles());
 }
 
 /// menubar.ts `setMacWindowMenu`: Always on Top, checked from the window level, then Switch Window.
@@ -222,7 +233,8 @@ fn open_recent_lists_folders_then_files_before_more(cx: &mut TestAppContext) {
         });
         workbench.read(cx).menubar(window)
     });
-    assert_eq!(menubar.recent.iter().map(|(label, _)| label.as_str()).collect::<Vec<_>>(), ["/tmp/a&b", "/tmp/one.txt"]);
+    let (folder, file) = (Path::new("/tmp/a&b").display().to_string(), Path::new("/tmp/one.txt").display().to_string());
+    assert_eq!(menubar.recent.iter().map(|(label, _)| label.as_str()).collect::<Vec<_>>(), [folder.as_str(), file.as_str()]);
     assert_eq!(menubar.recent_workspaces, 1);
     let (menus, _) = native_menus(&menubar);
     let MenuItem::Submenu(recent) = menus[1].items.iter().find(|item| matches!(item, MenuItem::Submenu(menu) if menu.name.as_ref() == "Open Recent")).unwrap() else { unreachable!() };
@@ -231,7 +243,7 @@ fn open_recent_lists_folders_then_files_before_more(cx: &mut TestAppContext) {
         MenuItem::Separator => "-".into(),
         _ => "?".into(),
     }).collect();
-    assert_eq!(names[..7], ["Reopen Closed Editor", "-", "/tmp/a&b", "-", "/tmp/one.txt", "-", "More…"]);
+    assert_eq!(names[..7], ["Reopen Closed Editor", "-", folder.as_str(), "-", file.as_str(), "-", "More…"]);
 }
 
 #[test]
@@ -240,6 +252,7 @@ fn truncate_middle_keeps_both_ends() {
     assert_eq!(truncate_middle("abc", 5), "abc");
 }
 
+#[cfg(target_os = "macos")]
 /// The menu bar against 1.147.0's `IMenubarData` (`port/tools/ref-menubar`, menus and keybinding labels kept in
 /// `reference-empty.json` and `reference-file.json`): every reference item whose command the port registers, in the
 /// reference's order, groups, labels and enablement, nothing more. Open Recent's entries depend on the history.
@@ -296,6 +309,7 @@ fn assert_menubar_matches_the_reference(reference: &str, folder: Option<&Path>, 
     std::fs::remove_dir_all(user).unwrap();
 }
 
+#[cfg(target_os = "macos")]
 fn reference_ids(menus: &Value) -> Vec<String> {
     let mut ids = Vec::new();
     let mut stack: Vec<&Value> = menus.as_object().unwrap().values().map(|menu| &menu["items"]).collect();
@@ -310,10 +324,12 @@ fn reference_ids(menus: &Value) -> Vec<String> {
     ids
 }
 
+#[cfg(target_os = "macos")]
 fn label(title: &str) -> String {
     title.replace("&&", "")
 }
 
+#[cfg(target_os = "macos")]
 fn port_lines(actions: &[MenuAction], depth: usize, lines: &mut Vec<String>) {
     let indent = "  ".repeat(depth);
     for action in actions {
@@ -328,6 +344,7 @@ fn port_lines(actions: &[MenuAction], depth: usize, lines: &mut Vec<String>) {
     }
 }
 
+#[cfg(target_os = "macos")]
 /// The reference items the port can show; separators collapse as `getFlatContextMenuActions` leaves them.
 fn reference_lines(items: &Value, depth: usize, registered: &[String], lines: &mut Vec<String>) {
     let indent = "  ".repeat(depth);
@@ -356,11 +373,14 @@ fn reference_lines(items: &Value, depth: usize, registered: &[String], lines: &m
     }
 }
 
+// The references are macOS captures.
+#[cfg(target_os = "macos")]
 #[gpui::test]
 fn the_empty_window_menu_bar_matches_the_reference(cx: &mut TestAppContext) {
     assert_menubar_matches_the_reference(include_str!("reference-empty.json"), None, None, cx);
 }
 
+#[cfg(target_os = "macos")]
 #[gpui::test]
 fn the_folder_and_file_menu_bar_matches_the_reference(cx: &mut TestAppContext) {
     let folder = std::env::temp_dir().join(format!("code-gpui-menubar-folder-{}", std::process::id()));

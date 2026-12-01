@@ -325,7 +325,7 @@ fn notebook_find_goes_through_the_matches_of_all_cells_and_replaces_them(cx: &mu
         { "cellKind": 1, "language": "markdown", "source": "x md", "outputs": [], "metadata": {} },
     ]);
     let (workbench, cx, _) = workbench_with_cells(cells, cx);
-    cx.simulate_keystrokes("cmd-f");
+    cx.simulate_keystrokes("secondary-f");
     workbench.update_in(cx, |workbench, window, cx| {
         assert!(workbench.notebook_views.find.find_focus.is_focused(window), "Cmd+F in the cell list focuses the notebook find input");
         workbench.edit_notebook_find_input(super::super::input_box_view::InputId::NotebookFind, |input| input.set_value("x".into()), cx);
@@ -475,7 +475,7 @@ fn the_cell_list_takes_the_keyboard_and_enter_and_escape_move_into_and_out_of_a_
     assert_eq!(state(cx), (0, false, true), "Enter edits the markdown cell");
     cx.simulate_keystrokes("escape");
     assert_eq!(state(cx), (0, true, false), "Escape leaves the cell editor for the list");
-    cx.simulate_keystrokes("cmd-down");
+    cx.simulate_keystrokes("secondary-down");
     assert_eq!(state(cx), (1, true, false));
     let crumbs = workbench.read_with(cx, |workbench, _| workbench.notebook_breadcrumbs(gpui::rgba(0xffffffff), 22.).unwrap().1.into_iter().map(|(_, label)| label).collect::<Vec<_>>());
     // notebookOutline.ts renders `' ' + label` right after a margin-less codicon.

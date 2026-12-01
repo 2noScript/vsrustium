@@ -60,7 +60,14 @@ fn set_context(workbench: &Entity<Workbench>, key: &str, value: Option<bool>, cx
     });
 }
 
-const WAITING: &str = "(⌘K) was pressed. Waiting for second key of chord...";
+/// `cmd` is the Windows key outside macOS, so the labels follow the OS.
+fn key_label(keybinding: &str) -> String {
+    crate::keybindings::label(&parse_keybinding(keybinding))
+}
+
+fn waiting() -> String {
+    format!("({}) was pressed. Waiting for second key of chord...", key_label("cmd+k"))
+}
 
 #[gpui::test]
 fn a_single_chord_keybinding_is_dispatched(cx: &mut TestAppContext) {
@@ -71,7 +78,7 @@ fn a_single_chord_keybinding_is_dispatched(cx: &mut TestAppContext) {
 #[gpui::test]
 fn a_multi_chord_keybinding_is_dispatched(cx: &mut TestAppContext) {
     let (workbench, cx, calls) = workbench_with(vec![kb_item("cmd+k cmd+i", "myCommand", None)], cx);
-    assert_eq!(press(&workbench, "cmd-k", cx, &calls), (vec![], Some(WAITING.into()), None));
+    assert_eq!(press(&workbench, "cmd-k", cx, &calls), (vec![], Some(waiting()), None));
     assert_eq!(press(&workbench, "cmd-i", cx, &calls), (vec!["myCommand".into()], None, None));
 }
 
@@ -84,15 +91,15 @@ fn a_single_chord_keybinding_with_an_empty_command_unbinds_it(cx: &mut TestAppCo
 #[gpui::test]
 fn a_multi_chord_keybinding_with_an_empty_command_is_not_a_command(cx: &mut TestAppContext) {
     let (workbench, cx, calls) = workbench_with(vec![kb_item("cmd+k cmd+i", "myCommand", None), kb_item("cmd+k cmd+i", "", None)], cx);
-    assert_eq!(press(&workbench, "cmd-k", cx, &calls), (vec![], Some(WAITING.into()), None));
-    assert_eq!(press(&workbench, "cmd-i", cx, &calls), (vec![], None, Some("The key combination (⌘K, ⌘I) is not a command.".into())));
+    assert_eq!(press(&workbench, "cmd-k", cx, &calls), (vec![], Some(waiting()), None));
+    assert_eq!(press(&workbench, "cmd-i", cx, &calls), (vec![], None, Some(format!("The key combination ({}, {}) is not a command.", key_label("cmd+k"), key_label("cmd+i")))));
 }
 
 #[gpui::test]
 fn issue_16498_chord_mode_is_quit_for_invalid_chords(cx: &mut TestAppContext) {
     let (workbench, cx, calls) = workbench_with(vec![kb_item("cmd+k cmd+x", "chordCommand", None), kb_item("backspace", "simpleCommand", None)], cx);
-    assert_eq!(press(&workbench, "cmd-k", cx, &calls), (vec![], Some(WAITING.into()), None));
-    assert_eq!(press(&workbench, "backspace", cx, &calls), (vec![], None, Some("The key combination (⌘K, Backspace) is not a command.".into())));
+    assert_eq!(press(&workbench, "cmd-k", cx, &calls), (vec![], Some(waiting()), None));
+    assert_eq!(press(&workbench, "backspace", cx, &calls), (vec![], None, Some(format!("The key combination ({}, Backspace) is not a command.", key_label("cmd+k")))));
     assert_eq!(press(&workbench, "backspace", cx, &calls).0, ["simpleCommand"]);
 }
 
@@ -111,7 +118,7 @@ fn can_trigger_command_that_is_sharing_keybinding_with_chord(cx: &mut TestAppCon
     set_context(&workbench, "key1", Some(true), cx);
     assert_eq!(press(&workbench, "cmd-k", cx, &calls), (vec!["simpleCommand".into()], None, None));
     set_context(&workbench, "key1", None, cx);
-    assert_eq!(press(&workbench, "cmd-k", cx, &calls), (vec![], Some(WAITING.into()), None));
+    assert_eq!(press(&workbench, "cmd-k", cx, &calls), (vec![], Some(waiting()), None));
     assert_eq!(press(&workbench, "cmd-x", cx, &calls), (vec!["chordCommand".into()], None, None));
 }
 

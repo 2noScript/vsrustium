@@ -107,14 +107,14 @@ fn the_message_words_take_their_exact_width(cx: &mut TestAppContext) {
 #[gpui::test]
 fn typing_searches_after_the_debounce_and_an_invalid_regex_does_not(cx: &mut TestAppContext) {
     let (dir, workbench, cx) = search("search-type", cx);
-    cx.simulate_keystrokes("cmd-shift-f");
+    cx.simulate_keystrokes("secondary-shift-f");
     cx.simulate_input("beta");
     assert!(workbench.read_with(cx, |workbench, _| workbench.search.result.is_empty()), "the search waits for the debounce");
     cx.executor().advance_clock(Duration::from_millis(300));
     cx.run_until_parked();
     assert_eq!(result_files(&workbench, &dir, cx), [("a.txt".to_string(), 1)]);
 
-    cx.simulate_keystrokes("alt-cmd-r");
+    cx.simulate_keystrokes(if cfg!(target_os = "macos") { "alt-cmd-r" } else { "alt-r" });
     cx.simulate_input("(");
     cx.executor().advance_clock(Duration::from_millis(300));
     cx.run_until_parked();
@@ -144,13 +144,13 @@ fn replacing_one_match_keeps_the_others_and_dismiss_drops_a_file(cx: &mut TestAp
         workbench.search.focused = Some(second.clone());
         window.focus(&workbench.search.focus.clone(), cx);
     });
-    cx.simulate_keystrokes("shift-cmd-1");
+    cx.simulate_keystrokes("shift-secondary-1");
     cx.run_until_parked();
     assert_eq!(std::fs::read_to_string(dir.join("a.txt")).unwrap(), "alpha beta\nOmega\n");
     assert_eq!(result_files(&workbench, &dir, cx), [("a.txt".to_string(), 1), ("sub/b.txt".to_string(), 2)]);
 
     workbench.update_in(cx, |workbench, _, _| workbench.search.focused = Some(RowKey::File(dir.join("sub/b.txt"))));
-    cx.simulate_keystrokes("cmd-backspace");
+    cx.simulate_keystrokes(if cfg!(target_os = "macos") { "cmd-backspace" } else { "delete" });
     assert_eq!(result_files(&workbench, &dir, cx), [("a.txt".to_string(), 1)]);
     assert_eq!(message(&workbench, cx), "1 result in 1 file - [Open in editor]");
     std::fs::remove_dir_all(dir).unwrap();
@@ -250,16 +250,16 @@ fn find_in_files_seeds_the_query_from_the_editor_word(cx: &mut TestAppContext) {
     let (dir, workbench, cx) = search("search-seed", cx);
     workbench.update_in(cx, |workbench, window, cx| workbench.open_file(dir.join("a.txt"), true, window, cx));
     cx.run_until_parked();
-    cx.simulate_keystrokes("cmd-shift-f");
+    cx.simulate_keystrokes("secondary-shift-f");
     let query = workbench.read_with(cx, |workbench, _| workbench.search.value(SearchField::Query).to_string());
     assert_eq!(query, "", "search.seedWithNearestWord is off by default");
     workbench.update(cx, |workbench, _| workbench.settings.lock().unwrap().update_value_derived("search.seedWithNearestWord", Some(&json!(true))).unwrap());
-    cx.simulate_keystrokes("cmd-shift-f");
+    cx.simulate_keystrokes("secondary-shift-f");
     let query = workbench.read_with(cx, |workbench, _| workbench.search.value(SearchField::Query).to_string());
     assert_eq!(query, "", "nothing is seeded while the focus is in the Search view");
     workbench.update_in(cx, |workbench, window, cx| workbench.open_file(dir.join("a.txt"), true, window, cx));
     cx.run_until_parked();
-    cx.simulate_keystrokes("cmd-shift-f");
+    cx.simulate_keystrokes("secondary-shift-f");
     let query = workbench.read_with(cx, |workbench, _| workbench.search.value(SearchField::Query).to_string());
     assert_eq!(query, "alpha");
     std::fs::remove_dir_all(dir).unwrap();
@@ -382,7 +382,7 @@ fn new_search_editor_runs_its_query_with_context_lines(cx: &mut TestAppContext) 
 #[gpui::test]
 fn the_command_palette_opens_a_new_search_editor(cx: &mut TestAppContext) {
     let (_dir, workbench, cx) = search("search-palette-editor", cx);
-    cx.simulate_keystrokes("cmd-shift-p");
+    cx.simulate_keystrokes("secondary-shift-p");
     cx.simulate_input("New Search Editor");
     cx.run_until_parked();
     cx.simulate_keystrokes("enter");
@@ -404,14 +404,14 @@ fn search_editor_keys_select_matches_delete_file_results_and_focus_the_query(cx:
     let (_dir, workbench, cx) = search("search-editor-keys", cx);
     run(&workbench, "search.action.openNewEditor", vec![json!({ "query": "alpha", "contextLines": 0, "triggerSearch": true })], cx);
     workbench.update_in(cx, |workbench, window, cx| window.focus(&workbench.editor_focus, cx));
-    cx.simulate_keystrokes("cmd-shift-l");
+    cx.simulate_keystrokes("secondary-shift-l");
     let selections = workbench.read_with(cx, |workbench, _| workbench.editors.active().unwrap().selections.len());
     assert_eq!(selections, 4);
 
     let (_, _, text) = active_editor(&workbench, cx);
     let line = text.lines().position(|line| line == "sub/b.txt:").unwrap();
     workbench.update(cx, |workbench, _| workbench.editors.active_mut().unwrap().set_selections(vec![crate::editor::Selection::caret(crate::editor::Position::new(line + 1, 3))]));
-    cx.simulate_keystrokes("cmd-shift-backspace");
+    cx.simulate_keystrokes("secondary-shift-backspace");
     let (_, _, text) = active_editor(&workbench, cx);
     assert_eq!(text, "4 results - 2 files\n\na.txt:\n  1: alpha beta\n  2: Alpha\n\n");
 
