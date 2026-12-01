@@ -8,7 +8,12 @@ The state of the work, per upstream folder, is not here. It is in `port/ledger.m
 
 | File | Area |
 |---|---|
+| [workbench.md](workbench.md) | The `Workbench` entity, the grid of parts, part views, the path of a key and of a command, context keys. |
+| [editor.md](editor.md) | The text model, cursors and edits, tokenization, how the editor view draws, what runs per frame. |
+| [extension-host.md](extension-host.md) | The Node process, the protocol, the main-thread side in `exthost`, how state reaches the workbench. |
+| [testing.md](testing.md) | Where tests live, the GPUI harness, upstream's tests, the comparison tools against the reference app, CI. |
 | [memory-safety.md](memory-safety.md) | Where `unsafe` code is allowed, the inventory of every file that has it, how to add a block, and the checks that fail. |
+| [performance.md](performance.md) | The budgets, the rules for hot paths, how to measure, and the gates that fail on a regression. |
 
 ## What is missing
 
@@ -16,11 +21,6 @@ These areas have only their section in ARCHITECTURE.md and the `//!` headers of 
 
 | Area | Start reading at | Note |
 |---|---|---|
-| Performance | `port/results/benchmark.md` | The budgets, the rules for hot paths and the regression gate. |
-| Workbench layout, parts, keys and commands | `app/src/workbench.rs`, `app/src/workbench/layout.rs`, `app/src/workbench/keyboard.rs` | |
-| Editor and text model | `app/src/editor.rs`, `app/src/workbench/editor_view.rs` | |
-| Extension host bridge | `exthost/src/session.rs`, `app/src/host_sync.rs` | |
-| Testing | `.agents/skills/gpui-test` | Test layout, the GPUI test harness, the comparison tools. |
 | Terminal | `app/src/terminal.rs` | The backend moves to libghostty-vt on another branch. Write this file after that lands. |
 | Webviews | `app/src/webview.rs` | The three backends merge on another branch. Write this file after that lands. |
 | Files, search and watchers | `files/src/lib.rs`, `search/src/text_search.rs` | |
