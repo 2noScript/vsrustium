@@ -8,6 +8,9 @@ license.workspace = true
 name = "vsrustium"
 path = "src/main.rs"
 
+[lints]
+workspace = true
+
 [dependencies]
 alacritty_terminal = "0.25"
 libc = "0.2"

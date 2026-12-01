@@ -1,3 +1,5 @@
+#![forbid(unsafe_code)]
+
 pub mod file_search;
 pub mod query;
 pub mod ripgrep;

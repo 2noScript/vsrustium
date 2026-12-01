@@ -1,6 +1,8 @@
 //! TextMate tokenization, ported from vscode-textmate 9.3.2 on Oniguruma, the regex engine
 //! vscode-oniguruma runs.
 
+#![forbid(unsafe_code)]
+
 mod grammar;
 mod matcher;
 pub mod plist;

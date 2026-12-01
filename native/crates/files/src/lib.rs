@@ -2,6 +2,8 @@
 //! whatever the caller adds through `FileSystem` (extension providers). Errors keep the JavaScript error names of each
 //! layer; `handle_error` renames them as `MainThreadFileSystem._handleError` does before they reach the host.
 
+#![forbid(unsafe_code)]
+
 pub mod disk;
 pub mod encoding;
 pub mod glob;

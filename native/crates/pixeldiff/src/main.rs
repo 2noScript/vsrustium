@@ -1,5 +1,7 @@
 //! pixeldiff <expected.png> <actual.png> [diff.png]: prints the counts, exits 1 when non-anti-aliased pixels differ.
 
+#![forbid(unsafe_code)]
+
 fn main() -> anyhow::Result<()> {
     let args: Vec<String> = std::env::args().skip(1).collect();
     anyhow::ensure!(args.len() == 2 || args.len() == 3, "usage: pixeldiff <expected.png> <actual.png> [diff.png]");

@@ -2,6 +2,8 @@
 //! `state.vscdb` files of the global and workspace storage scopes. Writes go to disk on every change, where
 //! upstream batches them for 100 ms; the cache is the source of truth and rebuilds a database that broke at runtime.
 
+#![forbid(unsafe_code)]
+
 use std::collections::BTreeMap;
 use std::error::Error;
 use std::fs;

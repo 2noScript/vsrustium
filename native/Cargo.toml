@@ -8,6 +8,14 @@ exclude = ["vendor"]
 edition = "2024"
 license = "MIT"
 
+# The memory safety gates of docs/memory-safety.md. rustc checks the first on every build; the second is a clippy lint:
+# cargo clippy --workspace --all-targets --locked -- -A clippy::all
+[workspace.lints.rust]
+unsafe_op_in_unsafe_fn = "deny"
+
+[workspace.lints.clippy]
+undocumented_unsafe_blocks = "deny"
+
 [workspace.dependencies]
 anyhow = "1"
 serde = { version = "1", features = ["derive"] }

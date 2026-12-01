@@ -1,6 +1,8 @@
 //! The line diff of `editor/common/diff` (VS Code 1.147.0): `DefaultLinesDiffComputer` ("advanced") with its
 //! sequence algorithms, heuristics and moved-line detection. Columns count chars where upstream counts UTF-16 units.
 
+#![forbid(unsafe_code)]
+
 mod algorithms;
 mod computer;
 mod heuristics;

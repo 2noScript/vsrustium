@@ -1,5 +1,7 @@
 //! Screenshot comparison: a port of pixelmatch (ISC, mapbox/pixelmatch v5) that skips anti-aliased pixels.
 
+#![forbid(unsafe_code)]
+
 use image::RgbaImage;
 
 pub struct DiffResult {

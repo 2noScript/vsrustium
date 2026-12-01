@@ -2,6 +2,8 @@
 //! defaults, the user and workspace `settings.json` files parsed with the JSONC rules of base/common/json.ts,
 //! and the merged view extensions and the workbench read.
 
+#![forbid(unsafe_code)]
+
 pub mod configuration;
 pub mod debuggers;
 pub mod indentation;
