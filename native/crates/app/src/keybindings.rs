@@ -25,13 +25,17 @@ use crate::keyboard_mapper::{self, KeyboardMapper, ScanCodeChord};
 pub enum Os {
     Macintosh,
     Windows,
-    // Only the tests build it until M23 makes it Linux's `OS`.
-    #[allow(dead_code)]
     Linux,
 }
 
 /// This build's `OS`. Linux keeps the macOS table and labels until M23 ports its table (`default_table`).
 pub const OS: Os = if cfg!(target_os = "windows") { Os::Windows } else { Os::Macintosh };
+
+/// GPUI parses `secondary` as ctrl on Linux, where `OS` keeps the macOS table until M23 ports Linux's.
+#[cfg(test)]
+pub fn primary_keys(keys: &str) -> String {
+    keys.replace("secondary-", if OS == Os::Windows { "ctrl-" } else { "cmd-" })
+}
 
 /// One key press with its modifiers: a `KeyCodeChord` (`key` indexes `KEY_CODES`, 0 is `KeyCode.Unknown`), or a
 /// `ScanCodeChord` when `scan_code` (an index of `SCAN_CODE_INFO`) is set, where `key` is the US key code it stands
@@ -153,12 +157,7 @@ impl Chord {
             return label;
         }
         let key = if self.is_duplicate_modifier_case() { "" } else { KEY_CODES[self.key].0 };
-        let labels = match os {
-            Os::Macintosh => ["Control", "Shift", "Option", "Command"],
-            Os::Windows => ["Control", "Shift", "Alt", "Windows"],
-            Os::Linux => ["Control", "Shift", "Alt", "Super"],
-        };
-        self.with_modifiers(labels, "+", key)
+        self.with_modifiers(aria_modifier_labels(os), "+", key)
     }
 
     /// `keyAriaLabel` of a `ResolvedChord`.
@@ -180,12 +179,7 @@ impl Chord {
             return label;
         }
         let key = if self.is_duplicate_modifier_case() { String::new() } else { KEY_CODES[self.key].1.to_lowercase() };
-        let meta = match os {
-            Os::Macintosh => "cmd",
-            Os::Windows => "win",
-            Os::Linux => "meta",
-        };
-        self.with_modifiers(["ctrl", "shift", "alt", meta], "+", &key)
+        self.with_modifiers(user_settings_modifier_labels(os), "+", &key)
     }
 
     /// The source `gpui::KeyBinding` parses, `shift-cmd-s`; `None` where Electron has no accelerator either.
@@ -214,11 +208,28 @@ impl Chord {
 }
 
 /// `UILabelProvider`'s modifier labels (Ctrl, Shift, Alt, Meta) and separator on `os`.
-fn ui_modifier_labels(os: Os) -> ([&'static str; 4], &'static str) {
+pub fn ui_modifier_labels(os: Os) -> ([&'static str; 4], &'static str) {
     match os {
         Os::Macintosh => (["\u{2303}", "⇧", "⌥", "⌘"], ""),
         Os::Windows => (["Ctrl", "Shift", "Alt", "Windows"], "+"),
         Os::Linux => (["Ctrl", "Shift", "Alt", "Super"], "+"),
+    }
+}
+
+pub fn aria_modifier_labels(os: Os) -> [&'static str; 4] {
+    match os {
+        Os::Macintosh => ["Control", "Shift", "Option", "Command"],
+        Os::Windows => ["Control", "Shift", "Alt", "Windows"],
+        Os::Linux => ["Control", "Shift", "Alt", "Super"],
+    }
+}
+
+/// `UserSettingsLabelProvider`: the Meta key is `cmd`, `win` or `meta`.
+pub fn user_settings_modifier_labels(os: Os) -> [&'static str; 4] {
+    match os {
+        Os::Macintosh => ["ctrl", "shift", "alt", "cmd"],
+        Os::Windows => ["ctrl", "shift", "alt", "win"],
+        Os::Linux => ["ctrl", "shift", "alt", "meta"],
     }
 }
 

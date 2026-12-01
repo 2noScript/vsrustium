@@ -1,4 +1,4 @@
-//! macLinuxKeyboardMapper.test.ts, the macOS suites, over the upstream layout fixtures.
+//! macLinuxKeyboardMapper.test.ts, the macOS suites and Linux en_us cases, over the upstream layout fixtures.
 
 use std::path::Path;
 
@@ -37,7 +37,7 @@ pub(crate) fn raw_mapping(name: &str) -> Value {
 
 /// A mapper of the macOS fixtures, created with `OperatingSystem.Macintosh` as macLinuxKeyboardMapper.test.ts does.
 fn mapper(name: &str, is_us_standard: bool) -> KeyboardMapper {
-    KeyboardMapper { linux: false, ..KeyboardMapper::new(is_us_standard, &raw_mapping(name), false) }
+    KeyboardMapper { linux: false, os: Os::Macintosh, ..KeyboardMapper::new(is_us_standard, &raw_mapping(name), false) }
 }
 
 /// `IResolvedKeybinding`: label, aria label, electron accelerator, user settings label, WYSIWYG, dispatch parts,
@@ -156,9 +156,26 @@ fn mac_en_us_resolve() {
 
 #[test]
 fn mac_en_us_alt_gr_maps_to_ctrl_alt() {
-    let mapper = KeyboardMapper::new(true, &raw_mapping("mac_en_us"), true);
+    let mapper = KeyboardMapper { linux: false, os: Os::Macintosh, ..KeyboardMapper::new(true, &raw_mapping("mac_en_us"), true) };
     let chord = mapper.resolve_keyboard_event(KeyEvent { code: "KeyZ", ctrl: false, shift: false, alt: false, meta: false }, None, true);
     assert_eq!(resolved_of(&mapper, &[chord]), resolved("⌃⌥Z", "Control+Option+Z", Some("Ctrl+Alt+Z"), "ctrl+alt+z", true, &[Some("ctrl+alt+[KeyZ]")]));
+}
+
+/// 'keyboardMapper - LINUX en_us': Linux labels name the modifiers, join them with `+` and keep arrow names.
+#[test]
+fn linux_en_us_resolve() {
+    let mapper = KeyboardMapper { linux: true, os: Os::Linux, ..KeyboardMapper::new(true, &raw_mapping("linux_en_us"), false) };
+    let one = |keybinding| resolve_keybinding(&mapper, keybinding);
+    assert_eq!(one("ctrl+a"), [resolved("Ctrl+A", "Control+A", Some("Ctrl+A"), "ctrl+a", true, &[Some("ctrl+[KeyA]")])]);
+    assert_eq!(one("shift+]"), [resolved("Shift+]", "Shift+]", Some("Shift+]"), "shift+]", true, &[Some("shift+[BracketRight]")])]);
+    assert_eq!(one("ctrl+k ctrl+\\"), [resolved("Ctrl+K Ctrl+\\", "Control+K Control+\\", None, "ctrl+k ctrl+\\", true, &[Some("ctrl+[KeyK]"), Some("ctrl+[Backslash]")])]);
+    assert_eq!(one("ctrl+down"), [resolved("Ctrl+DownArrow", "Control+DownArrow", Some("Ctrl+Down"), "ctrl+down", true, &[Some("ctrl+[ArrowDown]")])]);
+    for code in ["MetaLeft", "MetaRight"] {
+        let expected = (Some("Super".into()), Some("Super".into()), None, Some("meta".into()), true, vec![None], vec![Some("meta")]);
+        assert_eq!(resolve_event(&mapper, true, code), expected, "{code}");
+    }
+    let chord = ScanCodeChord { ctrl: true, shift: true, alt: false, meta: false, scan_code: scan_code("KeyR") };
+    assert_eq!(mapper.key_caps(&chord), ["Ctrl", "Shift", "R"]);
 }
 
 /// 'issue #28237 resolveKeybinding Cmd+C'.
