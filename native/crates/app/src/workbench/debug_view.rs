@@ -403,7 +403,7 @@ impl Workbench {
             bar.into_any_element()
         });
         // The tree takes the focus in the capture phase, before a row's menu records it as the focus to return to.
-        let body = div().id(id).flex_1().min_h_0().overflow_y_scroll().when_some(list_focus.cloned(), |body, focus| {
+        let body = div().id(id).when_some(list_focus.cloned(), |body, focus| {
             body.track_focus(&focus).capture_any_mouse_down(move |_, window, cx| window.focus(&focus, cx))
         });
         let depths = rows.iter().map(|(_, depth, _)| *depth).collect();
@@ -412,7 +412,7 @@ impl Workbench {
         let guides = self.tree_guides_in_group(group.clone(), depths, &active);
         let inset = self.pane_row_inset();
         let rows = rows.into_iter().enumerate().map(|(index, (row, _, _))| div().relative().child(row).children(guides.row(index, inset)));
-        let body = body.group(group).children(rows).into_any_element();
+        let body = self.scrollable(id, None, body.group(group).children(rows), cx).flex_1().into_any_element();
         super::view_panes::ViewPane { id, title: title.into(), description: None, actions: bar, draws_more: false, show_actions: false, body }
     }
 

@@ -760,7 +760,8 @@ impl Workbench {
                 .child(div().flex_1().flex().child(div().w(relative(1. / 15.))).child(column(left).w(relative(6. / 15.))).child(div().w(relative(1. / 15.))).child(column(right).w(relative(6. / 15.))))
                 .child(div().ml(relative(1. / 15.)).w(relative(13. / 15.)).child(footer)),
         };
-        div().id("welcome-categories").size_full().overflow_y_scroll().px(px(24.)).py(px(12.)).child(grid)
+        // gettingStarted.ts `categoriesPageScrollbar`, a DomScrollableElement with the default options.
+        self.dom_scrollable("welcome-categories", None, div().id("welcome-categories").px(px(24.)).py(px(12.)).child(grid), cx).size_full()
     }
 
     /// gettingStartedList.ts `GettingStartedIndexList`: the title and the list.
@@ -1092,7 +1093,9 @@ impl Workbench {
                     .child(div().w(relative(8. / 15.)).flex().justify_center().child(self.welcome_media(media, step.expect("media of the selected step"), cx))),
             ),
         };
-        div().id("welcome-details").relative().size_full().overflow_y_scroll().child(div().h_full().max_w(relative(0.8)).mx_auto().px(px(32.)).child(content)).child(back)
+        // gettingStarted.ts `detailsPageScrollbar`, a DomScrollableElement with the default options.
+        let page = div().id("welcome-details").relative().child(div().h_full().max_w(relative(0.8)).mx_auto().px(px(32.)).child(content)).child(back);
+        self.dom_scrollable("welcome-details", None, page, cx).size_full()
     }
 
     /// `buildStepList` and the Mark Done / Next Section row.

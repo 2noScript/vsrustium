@@ -109,6 +109,19 @@ fn a_collapsed_view_fetches_nothing_until_its_pane_expands(cx: &mut TestAppConte
     assert!(workbench.read_with(cx, |workbench, _| workbench.tree_views.trees[VIEW].items["b"].strikethrough()));
 }
 
+/// treeView.ts puts the tree in a ScrollableElement: the pointer over it shows its scrollbar.
+#[gpui::test]
+fn the_tree_shows_its_scrollbar_under_the_pointer(cx: &mut TestAppContext) {
+    let mut roots = vec![json!(0)];
+    roots.extend((0..50).map(|index| item(&format!("i{index}"), None, 0)));
+    let children = [(Value::Null, json!([roots]))];
+    let (workbench, cx, _) = shown_tree("scrollbar", json!({}), &children, false, cx);
+    let list = crate::workbench::list_scroll::ListId::Scrollable(VIEW);
+    let bounds = workbench.read_with(cx, |workbench, _| workbench.list_scroller(list).bounds());
+    cx.simulate_mouse_move(bounds.center(), None, gpui::Modifiers::none());
+    assert_eq!(workbench.read_with(cx, |workbench, _| workbench.list_hover(list).map(|(over, _)| over)), Some(true));
+}
+
 #[gpui::test]
 fn reveal_opens_the_view_expands_the_parents_and_selects_the_item(cx: &mut TestAppContext) {
     let (workbench, cx, receiver) = workbench_with("reveal", cx);

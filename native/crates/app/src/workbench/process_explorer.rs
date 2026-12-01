@@ -730,39 +730,32 @@ impl ProcessExplorer {
 
 impl Render for ProcessExplorer {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
-        let Some(workbench) = self.workbench.upgrade() else { return div() };
-        let workbench = workbench.read(cx);
+        let Some(workbench_entity) = self.workbench.upgrade() else { return div() };
+        let workbench = workbench_entity.read(cx);
         let rows = self.rows();
         let tree_focused = self.focus.is_focused(window);
         let mut active = self.selection.clone();
         active.extend(self.focused);
         let active_guides = active_guide_nodes(&rows, &active);
         let elements: Vec<AnyElement> = rows.iter().enumerate().map(|(index, row)| self.render_row(index, row, workbench, tree_focused, &active_guides, cx)).collect();
-        div()
-            .size_full()
-            .relative()
-            .bg(workbench.color("editor.background"))
-            .text_color(workbench.color("foreground"))
-            .text_size(px(13.))
-            .child(
-                div()
-                    .id("process-explorer")
-                    .role(Role::Tree)
-                    .aria_label("Process Explorer")
-                    .track_focus(&self.focus)
-                    .on_key_down(cx.listener(|explorer, event: &KeyDownEvent, window, cx| explorer.tree_key_down(event, window, cx)))
-                    .on_hover(cx.listener(|explorer, hovered: &bool, _, cx| {
-                        explorer.tree_hovered = *hovered;
-                        cx.notify();
-                    }))
-                    .size_full()
-                    .overflow_y_scroll()
-                    .track_scroll(&self.scroll)
-                    .flex()
-                    .flex_col()
-                    .children(elements),
-            )
-            .children(self.render_menu(workbench, cx))
+        let (background, foreground) = (workbench.color("editor.background"), workbench.color("foreground"));
+        let menu = self.render_menu(workbench, cx);
+        let tree = div()
+            .id("process-explorer")
+            .role(Role::Tree)
+            .aria_label("Process Explorer")
+            .track_focus(&self.focus)
+            .on_key_down(cx.listener(|explorer, event: &KeyDownEvent, window, cx| explorer.tree_key_down(event, window, cx)))
+            .on_hover(cx.listener(|explorer, hovered: &bool, _, cx| {
+                explorer.tree_hovered = *hovered;
+                cx.notify();
+            }))
+            .flex()
+            .flex_col()
+            .children(elements);
+        // processExplorerControl.ts: a WorkbenchDataTree, which scrolls in a list's ScrollableElement.
+        let tree = workbench_entity.update(cx, |workbench, cx| workbench.scrollable("process-explorer", Some(&self.scroll), tree, cx));
+        div().size_full().relative().bg(background).text_color(foreground).text_size(px(13.)).child(tree.size_full()).children(menu)
     }
 }
 

@@ -225,7 +225,8 @@ impl Workbench {
         )
         .track_scroll(&pane.scroll)
         .size_full();
-        div().flex_1().min_h_0().child(list).into_any_element()
+        let handle = pane.scroll.0.borrow().base_handle.clone();
+        div().relative().flex_1().min_h_0().child(list).child(self.scrollable_layer(pane.descriptor.id, &handle, cx)).into_any_element()
     }
 
     /// extensionsList.ts `Renderer`: the row of one extension.

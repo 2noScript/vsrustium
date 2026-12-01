@@ -282,8 +282,8 @@ impl Workbench {
         let list_focused = focus.is_focused(window) || menu_return == Some(&focus);
         let mut rows = Vec::new();
         self.notebook_variable_rows(ROOT, 0, list_focused, &mut rows, cx);
-        let body = div().id(NOTEBOOK_VARIABLES_VIEW).flex_1().min_h_0().overflow_y_scroll().track_focus(&focus).capture_any_mouse_down(move |_, window, cx| window.focus(&focus, cx));
-        super::view_panes::ViewPane { id: NOTEBOOK_VARIABLES_VIEW, title: title.into(), description: None, actions: None, draws_more: false, show_actions: false, body: body.children(rows).into_any_element() }
+        let body = div().id(NOTEBOOK_VARIABLES_VIEW).track_focus(&focus).capture_any_mouse_down(move |_, window, cx| window.focus(&focus, cx));
+        super::view_panes::ViewPane { id: NOTEBOOK_VARIABLES_VIEW, title: title.into(), description: None, actions: None, draws_more: false, show_actions: false, body: self.scrollable(NOTEBOOK_VARIABLES_VIEW, None, body.children(rows), cx).flex_1().into_any_element() }
     }
 
     /// notebookVariablesTree.ts `NotebookVariableRenderer`: `name:` with the type as its title, then the value in the

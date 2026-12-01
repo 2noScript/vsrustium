@@ -900,8 +900,9 @@ impl Workbench {
         let folders = self.profile_row_container("Folders & Workspaces", div().flex().flex_col().child(div().line_height(px(18.)).opacity(0.9).child(description)).child(table).child(div().mt(px(8.)).flex().child(add_folder)));
         let name = (!profile.is_default).then(|| self.profile_row_container("Name", self.profile_name_input(window, cx)));
         let icon = (!profile.is_default).then(|| self.profile_row_container("Icon", self.profile_icon_row(profile.icon.as_deref(), IconTarget::Profile(profile.id.clone()), self.user_data_profiles.editor.icon_bounds.clone(), cx)));
-        let body = div().id("profile-body").flex_1().min_h_0().overflow_y_scroll().child(div().mt(px(15.)).ml(px(28.)).children(name).children(icon).children(use_for_current).child(use_for_new).child(contents).child(folders));
-        div().size_full().flex().flex_col().child(title).child(body)
+        let body = div().id("profile-body").child(div().mt(px(15.)).ml(px(28.)).children(name).children(icon).children(use_for_current).child(use_for_new).child(contents).child(folders));
+        // userDataProfilesEditor.ts: the `.profile-body` rows are a WorkbenchAsyncDataTree, which scrolls in a list's ScrollableElement.
+        div().size_full().flex().flex_col().child(title).child(self.scrollable("profile-body", None, body, cx).flex_1())
     }
 
     fn new_profile_contents(&self, profiles: &[Profile], window: &Window, cx: &mut Context<Self>) -> impl IntoElement + use<> {
@@ -962,9 +963,6 @@ impl Workbench {
         let icon = self.profile_icon_row(new_profile.icon.as_deref(), IconTarget::NewProfile, editor.icon_bounds.clone(), cx);
         let body = div()
             .id("new-profile-body")
-            .flex_1()
-            .min_h_0()
-            .overflow_y_scroll()
             .child(
                 div()
                     .mt(px(15.))
@@ -981,7 +979,7 @@ impl Workbench {
             .flex()
             .flex_col()
             .child(div().ml(px(27.)).h(px(40.)).flex_none().flex().items_center().text_size(px(26.)).font_weight(FontWeight::SEMIBOLD).child(editor.name.value.clone()))
-            .child(body)
+            .child(self.scrollable("new-profile-body", None, body, cx).flex_1())
             .child(buttons)
     }
 

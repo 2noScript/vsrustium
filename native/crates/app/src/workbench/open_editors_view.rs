@@ -95,10 +95,6 @@ impl Workbench {
         let mut body = div()
             .id("open-editors")
             .track_focus(&self.open_editors_focus)
-            .track_scroll(&self.open_editors_scroll)
-            .overflow_y_scroll()
-            .flex_1()
-            .min_h_0()
             .flex()
             .flex_col();
         for (position, row) in rows.into_iter().enumerate() {
@@ -115,7 +111,7 @@ impl Workbench {
             actions: Some(self.open_editors_title_actions(window, cx).into_any_element()),
             draws_more: false,
             show_actions: focused,
-            body: body.into_any_element(),
+            body: self.scrollable("open-editors", Some(&self.open_editors_scroll), body, cx).flex_1().into_any_element(),
         }
     }
 

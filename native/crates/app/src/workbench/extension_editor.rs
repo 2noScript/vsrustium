@@ -248,7 +248,7 @@ impl Workbench {
             tabs.push((Tab::Changelog, "Changelog"));
         }
         let content = match editor.tab {
-            Tab::Details => self.extension_details(editor, &extension),
+            Tab::Details => self.extension_details(editor, &extension, cx),
             Tab::Changelog => self.extension_markdown_area(editor.webview.as_ref().map(|(_, webview)| webview), &editor.changelog, "No Changelog available."),
             Tab::Features => self.extension_features(editor, &extension, manifest.as_ref(), cx),
         };
@@ -386,14 +386,14 @@ impl Workbench {
     }
 
     /// Details: the README (75% at most, centered) and the 25% side panel.
-    fn extension_details(&self, editor: &ExtensionEditor, extension: &Extension) -> Div {
+    fn extension_details(&self, editor: &ExtensionEditor, extension: &Extension, cx: &mut Context<Self>) -> Div {
         let webview = editor.webview.as_ref().filter(|(tab, _)| *tab == Tab::Details).map(|(_, webview)| webview);
         div()
             .flex_1()
             .min_w_0()
             .flex()
             .child(div().flex_1().min_w_0().max_w(gpui::relative(0.75)).mx_auto().h_full().flex().child(self.extension_markdown_area(webview, &editor.readme, "No README available.")))
-            .child(div().w(gpui::relative(0.25)).min_w(px(175.)).h_full().child(self.additional_details(extension)))
+            .child(div().w(gpui::relative(0.25)).min_w(px(175.)).h_full().child(self.additional_details(extension, cx)))
     }
 
     /// A markdown tab: the webview placed over an empty box, or the no-content text.
@@ -416,7 +416,7 @@ impl Workbench {
     }
 
     /// `AdditionalDetailsWidget`: Installation, Marketplace, Categories and Resources.
-    fn additional_details(&self, extension: &Extension) -> Div {
+    fn additional_details(&self, extension: &Extension, cx: &mut Context<Self>) -> Div {
         let mut sections: Vec<Div> = Vec::new();
         let rows = |title: &str, entries: Vec<(&str, String, bool)>| {
             let mut info = div().flex().flex_col();
@@ -498,11 +498,12 @@ impl Workbench {
             sections.push(div().child(div().text_size(px(15.6)).pb(px(12.)).child("Resources")).child(list));
         }
         let count = sections.len();
-        let mut content = div().id("additional-details").overflow_y_scroll().h_full().p(px(12.)).flex().flex_col();
+        let mut content = div().id("additional-details").p(px(12.)).flex().flex_col();
         for (index, section) in sections.into_iter().enumerate() {
             content = content.child(section.when(index > 0, |section| section.pt(px(16.))).pb(px(16.)).when(index + 1 < count, |section| section.border_b_1().border_color(gpui::rgba(0x80808038))));
         }
-        div().h_full().child(content)
+        // extensionEditor.ts `renderAdditionalDetails`: a DomScrollableElement with the default options.
+        div().h_full().flex().flex_col().child(self.dom_scrollable("additional-details", None, content, cx).flex_1())
     }
 
     /// Features (extensionFeaturesTab.ts): the contributed features on the left, the selected one's table or markdown on the right.
@@ -549,7 +550,9 @@ impl Workbench {
                 FeatureData::Markdown(markdown) => self.feature_markdown("feature-markdown", &markdown, cx),
             },
         };
-        let detail = div().id("feature-detail").flex_1().overflow_y_scroll().p(px(12.)).flex().flex_col().child(div().text_size(px(15.6)).pb(px(12.)).child(label.to_owned())).child(content);
+        let detail = div().id("feature-detail").p(px(12.)).flex().flex_col().child(div().text_size(px(15.6)).pb(px(12.)).child(label.to_owned())).child(content);
+        // extensionFeaturesTab.ts `ExtensionFeatureView`: the body in a DomScrollableElement with the default options.
+        let detail = self.dom_scrollable("feature-detail", None, detail, cx).flex_1();
         div().flex_1().min_w_0().flex().child(list).child(detail)
     }
 

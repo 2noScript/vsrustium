@@ -35,6 +35,8 @@ pub struct MultiDiffInput {
     pub scroll_top: f32,
     /// The list's height as last laid out.
     pub view_height: Rc<Cell<f32>>,
+    /// The list's bounds as last laid out, for its scrollbar.
+    pub view_bounds: Rc<Cell<gpui::Bounds<gpui::Pixels>>>,
     /// The editor's width, diffs and file list, as last laid out.
     pub body_width: Rc<Cell<f32>>,
     /// The source's context keys for every file's toolbar (`IResolvedMultiDiffSource.contextKeys`).
@@ -117,7 +119,7 @@ impl Row {
 
 impl MultiDiffInput {
     pub fn new(source: Option<Side>, label: Option<String>, files: Vec<FileDiff>) -> Self {
-        MultiDiffInput { source, label, files, scroll_top: 0., view_height: Rc::default(), body_width: Rc::default(), context_keys: Vec::new(), cursor: None, hovered_header: None, original_focused: false, file_list_focus: None, collapsed_folders: HashSet::new(), unchanged_drag: None }
+        MultiDiffInput { source, label, files, scroll_top: 0., view_height: Rc::default(), view_bounds: Rc::default(), body_width: Rc::default(), context_keys: Vec::new(), cursor: None, hovered_header: None, original_focused: false, file_list_focus: None, collapsed_folders: HashSet::new(), unchanged_drag: None }
     }
 
     /// `MultiDiffEditorInput` name: the label, else "Multi Diff Editor", with the file count.

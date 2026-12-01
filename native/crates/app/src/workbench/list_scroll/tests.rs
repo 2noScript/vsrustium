@@ -205,3 +205,22 @@ fn the_panels_draw_their_bodies_in_a_scrollable(cx: &mut TestAppContext) {
     }
     std::fs::remove_dir_all(dir).unwrap();
 }
+
+/// The side views and editor pages whose upstream bodies sit in a ScrollableElement or a DomScrollableElement draw
+/// them through `Workbench::scrollable` or `Workbench::dom_scrollable`.
+#[gpui::test]
+fn the_views_and_pages_draw_their_bodies_in_a_scrollable(cx: &mut TestAppContext) {
+    let (dir, workbench, cx) = explorer("views", cx);
+    let views = [
+        ("workbench.files.action.focusOpenEditorsView", "open-editors"),
+        ("workbench.view.extensions", "workbench.views.extensions.popular"),
+        ("workbench.trust.manage", "workspace-trust-editor-body"),
+        ("workbench.action.openProcessExplorer", "process-explorer"),
+    ];
+    for (command, id) in views {
+        run(&workbench, command, cx);
+        let drawn: Vec<_> = workbench.read_with(cx, |workbench, _| workbench.list_scrolls.handles.borrow().keys().copied().collect());
+        assert!(drawn.contains(&id), "{command} draws {id} in a scrollable: {drawn:?}");
+    }
+    std::fs::remove_dir_all(dir).unwrap();
+}

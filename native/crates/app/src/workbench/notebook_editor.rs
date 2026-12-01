@@ -999,7 +999,7 @@ impl Workbench {
         let view = self.notebook_views.views.get(&tab);
         let bounds = view.map(|view| view.bounds.get()).unwrap_or_default();
         let top = view.map_or(0., |view| view.scroll_top);
-        ListScroller::Notebook { bounds, top, max: self.notebook_scroll_height(tab) - f32::from(bounds.size.height) }
+        ListScroller::Placed { bounds, top, max: self.notebook_scroll_height(tab) - f32::from(bounds.size.height) }
     }
 
     pub(super) fn set_notebook_scroll_top(&mut self, tab: u32, top: f32) {

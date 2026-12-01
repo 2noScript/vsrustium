@@ -131,9 +131,19 @@ fn the_arrow_and_page_commands_scroll_the_page(cx: &mut TestAppContext) {
 fn a_wheel_line_scrolls_the_page_50px(cx: &mut TestAppContext) {
     let (workbench, cx, _) = workbench(cx);
     let center = workbench.read_with(cx, |workbench, _| workbench.playground.scroll.bounds().center());
-    cx.simulate_event(gpui::ScrollWheelEvent { position: center, delta: ScrollDelta::Lines(point(0., -2.)), ..Default::default() });
+    cx.simulate_event(gpui::ScrollWheelEvent { position: center, delta: gpui::ScrollDelta::Lines(gpui::point(0., -2.)), ..Default::default() });
     cx.run_until_parked();
     assert_eq!(workbench.read_with(cx, |workbench, _| workbench.playground_scroll_top()), 100.);
+}
+
+/// walkThroughPart.ts puts the page in a DomScrollableElement: the pointer over it shows its scrollbar.
+#[gpui::test]
+fn the_page_shows_its_scrollbar_under_the_pointer(cx: &mut TestAppContext) {
+    let (workbench, cx, _) = workbench(cx);
+    let page = crate::workbench::list_scroll::ListId::Page("walkthrough-playground");
+    let center = workbench.read_with(cx, |workbench, _| workbench.playground.scroll.bounds().center());
+    cx.simulate_mouse_move(center, None, gpui::Modifiers::none());
+    assert_eq!(workbench.read_with(cx, |workbench, _| workbench.list_hover(page).map(|(over, _)| over)), Some(true));
 }
 
 #[gpui::test]

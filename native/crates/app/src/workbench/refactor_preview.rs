@@ -238,7 +238,7 @@ impl Workbench {
                 .on_click(cx.listener(move |workbench, _: &ClickEvent, window, cx| drop(workbench.execute_command(command, Vec::new(), window, cx))))
         };
         let buttons = div().flex_none().h(px(50.)).pl(px(20.)).pt(px(10.)).flex().items_start().child(button("refactor-preview-apply", "Apply", true, "refactorPreview.apply")).child(button("refactor-preview-discard", "Discard", false, "refactorPreview.discard"));
-        div().flex_1().min_h_0().flex().flex_col().child(div().id("refactor-preview-tree").flex_1().min_h_0().overflow_y_scroll().flex().flex_col().children(elements)).child(buttons)
+        div().flex_1().min_h_0().flex().flex_col().child(self.scrollable("refactor-preview-tree", None, div().id("refactor-preview-tree").flex().flex_col().children(elements), cx).flex_1()).child(buttons)
     }
 
     fn refactor_preview_row(&self, index: usize, row: Row, depth: usize, cx: &mut Context<Self>) -> AnyElement {

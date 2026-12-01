@@ -54,10 +54,14 @@ pub enum ListId {
     ParameterHints,
     /// Any other list, tree or widget in a ScrollableElement, by its element id (`Workbench::scrollable`).
     Scrollable(&'static str),
+    /// A page in a DomScrollableElement, by its element id (`Workbench::dom_scrollable`).
+    Page(&'static str),
+    /// The files of the multi diff editor of this model id (compressedVirtualizedScrollView.ts `_scrollableElement`).
+    MultiDiff(u32),
 }
 
-/// The GPUI state a list scrolls with: a scrolled div or uniform list, a `list` of measured rows, or a notebook
-/// list's scroll top and its maximum as they are now.
+/// The GPUI state a list scrolls with: a scrolled div or uniform list, a `list` of measured rows, or the scroll top
+/// and its maximum, as they are now, of a list that places its rows itself (a notebook, a multi diff editor).
 #[derive(Clone)]
 pub enum ListScroller {
     Div(ScrollHandle),
@@ -65,7 +69,7 @@ pub enum ListScroller {
     /// A tab bar's scrolled tabs, after `sticky_width` of sticky tabs that stay in place: the bar scrolls as one
     /// element, as multiEditorTabsControl.ts's tabs container does with its sticky tabs inside.
     Tabs { handle: ScrollHandle, sticky_width: f32 },
-    Notebook { bounds: Bounds<Pixels>, top: f32, max: f32 },
+    Placed { bounds: Bounds<Pixels>, top: f32, max: f32 },
 }
 
 impl ListScroller {
@@ -77,7 +81,7 @@ impl ListScroller {
                 Bounds::new(bounds.origin - point(px(*sticky_width), px(0.)), size(bounds.size.width + px(*sticky_width), bounds.size.height))
             }
             ListScroller::List(state) => state.viewport_bounds(),
-            ListScroller::Notebook { bounds, .. } => *bounds,
+            ListScroller::Placed { bounds, .. } => *bounds,
         }
     }
 
@@ -86,7 +90,7 @@ impl ListScroller {
         let offset = match self {
             ListScroller::Div(handle) | ListScroller::Tabs { handle, .. } => handle.offset(),
             ListScroller::List(state) => state.scroll_px_offset_for_scrollbar(),
-            ListScroller::Notebook { top, .. } => return point(0., *top),
+            ListScroller::Placed { top, .. } => return point(0., *top),
         };
         point(-f32::from(offset.x), -f32::from(offset.y))
     }
@@ -95,7 +99,7 @@ impl ListScroller {
         let max = match self {
             ListScroller::Div(handle) | ListScroller::Tabs { handle, .. } => handle.max_offset(),
             ListScroller::List(state) => state.max_offset_for_scrollbar(),
-            ListScroller::Notebook { max, .. } => return point(0., max.max(0.)),
+            ListScroller::Placed { max, .. } => return point(0., max.max(0.)),
         };
         point(f32::from(max.x).max(0.), f32::from(max.y).max(0.))
     }
@@ -152,7 +156,8 @@ impl Workbench {
             ListId::CommentThread { controller, thread } => ListScroller::Div(self.floating_comments_scroll(controller, thread)),
             ListId::MarkerMessage => ListScroller::Div(self.marker_navigation.scroll.clone()),
             ListId::ParameterHints => ListScroller::Div(self.parameter_hints.body_scroll.clone()),
-            ListId::Scrollable(id) => ListScroller::Div(self.scrollable_handle(id)),
+            ListId::Scrollable(id) | ListId::Page(id) => ListScroller::Div(self.scrollable_handle(id)),
+            ListId::MultiDiff(model) => self.multi_diff_list_scroller(model),
         }
     }
 
@@ -160,6 +165,23 @@ impl Workbench {
     /// wheel, fading scrollbars and top shadow over it. The returned box takes `content`'s place in its parent; a view
     /// that reveals rows itself passes its own `handle`.
     pub(super) fn scrollable(&self, id: &'static str, handle: Option<&ScrollHandle>, content: gpui::Stateful<gpui::Div>, cx: &mut Context<Self>) -> gpui::Stateful<gpui::Div> {
+        self.scroll_box(id, ListId::Scrollable(id), handle, content, cx)
+    }
+
+    /// A page's `DomScrollableElement` around `content`: as `scrollable`, with the element's default wheel and only the
+    /// vertical scrollbar.
+    pub(super) fn dom_scrollable(&self, id: &'static str, handle: Option<&ScrollHandle>, content: gpui::Stateful<gpui::Div>, cx: &mut Context<Self>) -> gpui::Stateful<gpui::Div> {
+        self.scroll_box(id, ListId::Page(id), handle, content, cx)
+    }
+
+    /// The scroll layer of a list that scrolls itself in `handle`, as a uniform list does in its base handle; its
+    /// relative parent lays it over the list.
+    pub(super) fn scrollable_layer(&self, id: &'static str, handle: &ScrollHandle, cx: &mut Context<Self>) -> impl IntoElement + use<> {
+        self.list_scrolls.handles.borrow_mut().insert(id, handle.clone());
+        self.list_scroll_layer(ListId::Scrollable(id), cx)
+    }
+
+    fn scroll_box(&self, id: &'static str, list: ListId, handle: Option<&ScrollHandle>, content: gpui::Stateful<gpui::Div>, cx: &mut Context<Self>) -> gpui::Stateful<gpui::Div> {
         let handle = match handle {
             Some(handle) => {
                 self.list_scrolls.handles.borrow_mut().insert(id, handle.clone());
@@ -175,7 +197,7 @@ impl Workbench {
             .flex()
             .flex_col()
             .child(content.flex_1().min_h_0().min_w_0().overflow_y_scroll().track_scroll(&handle))
-            .child(self.list_scroll_layer(ListId::Scrollable(id), cx))
+            .child(self.list_scroll_layer(list, cx))
     }
 
     fn scrollable_handle(&self, id: &'static str) -> ScrollHandle {
@@ -193,8 +215,9 @@ impl Workbench {
         match (scroller, list) {
             (ListScroller::Div(handle) | ListScroller::Tabs { handle, .. }, _) => handle.set_offset(point(px(-position.x), px(-position.y))),
             (ListScroller::List(state), _) => state.set_offset_from_scrollbar(point(px(0.), px(-position.y))),
-            (ListScroller::Notebook { .. }, ListId::Notebook(tab)) => self.set_notebook_scroll_top(tab, position.y),
-            (ListScroller::Notebook { .. }, _) => unreachable!("only notebook lists scroll a notebook"),
+            (ListScroller::Placed { .. }, ListId::Notebook(tab)) => self.set_notebook_scroll_top(tab, position.y),
+            (ListScroller::Placed { .. }, ListId::MultiDiff(model)) => self.editors.multi_diffs.get_mut(&model).expect("scrolled while open").scroll_top = position.y,
+            (ListScroller::Placed { .. }, _) => unreachable!("only notebooks and multi diff editors place their rows"),
         }
         true
     }
@@ -223,7 +246,10 @@ impl Workbench {
     pub(super) fn horizontal_scrolling(&self, list: ListId) -> bool {
         // keybindingsEditor.ts creates its table with `horizontalScrolling: false`.
         match list {
-            ListId::KeybindingsTable | ListId::SettingsTree | ListId::CommentThread { .. } | ListId::ParameterHints => false,
+            // The pages and the multi diff list lay their content out to their width and scroll it only down.
+            ListId::KeybindingsTable | ListId::SettingsTree | ListId::CommentThread { .. } | ListId::ParameterHints | ListId::Page(_) | ListId::MultiDiff(_) => false,
+            // multiDiffEditorFileList.ts creates its tree with `horizontalScrolling: false`.
+            ListId::Scrollable("multi-diff-file-list") => false,
             ListId::EditorTabs { .. } | ListId::MarkerMessage => true,
             _ => self.setting("workbench.list.horizontalScrolling") == json!(true),
         }
@@ -235,8 +261,8 @@ impl Workbench {
             // multiEditorTabsControl.ts `createTabsScrollbar`: `vertical: Hidden`, `getTabsScrollbarSizing` 3 or 10.
             ListId::EditorTabs { .. } => (0., if self.setting("workbench.editor.titleScrollbarSizing") == json!("large") { 10. } else { 3. }),
             ListId::MarkerMessage => (6., 6.),
-            // The DomScrollableElement's default, modernUI.contribution.ts `MODERN_UI_SCROLLBAR_SIZE`.
-            ListId::ParameterHints => (8., 0.),
+            // scrollableElement.ts global default, set by modernUI.contribution.ts `MODERN_UI_SCROLLBAR_SIZE`.
+            ListId::ParameterHints | ListId::Page(_) | ListId::MultiDiff(_) => (8., 0.),
             _ => (SCROLLBAR_SIZE, if self.horizontal_scrolling(list) { SCROLLBAR_SIZE } else { 0. }),
         }
     }
@@ -299,9 +325,10 @@ impl Workbench {
             return;
         }
         let tabs = matches!(list, ListId::EditorTabs { .. });
-        let editor_widget = matches!(list, ListId::MarkerMessage | ListId::ParameterHints);
+        let editor_widget = matches!(list, ListId::MarkerMessage | ListId::ParameterHints | ListId::Page(_) | ListId::MultiDiff(_));
         let number = |key: &str, default: f64| self.setting(key).as_f64().unwrap_or(default) as f32;
-        // The tabs' and editor widgets' ScrollableElements keep their default sensitivities and scroll without animation.
+        // The ScrollableElements of the tabs, editor widgets, pages and multi diff list keep their default sensitivities
+        // and scroll without animation.
         let (sensitivity, fast) = match tabs || editor_widget {
             true => (1., 5.),
             false => (number("workbench.list.mouseWheelScrollSensitivity", 1.), number("workbench.list.fastScrollSensitivity", 5.)),
@@ -423,8 +450,8 @@ impl Workbench {
         let horizontal_bar = horizontal.then(|| Scrollbar::new(vertical_size, width, width + max.x, position.x));
         let tabs = matches!(list, ListId::EditorTabs { .. });
         let scroll_by_page = !tabs && self.setting("workbench.list.scrollByPage") == json!(true);
-        // gotoErrorWidget.ts creates its ScrollableElement with `useShadows: false`.
-        let shadow = (position.y > 0. && list != ListId::MarkerMessage).then(|| self.scroll_shadow());
+        // gotoErrorWidget.ts and compressedVirtualizedScrollView.ts create theirs with `useShadows: false`.
+        let shadow = (position.y > 0. && !matches!(list, ListId::MarkerMessage | ListId::MultiDiff(_))).then(|| self.scroll_shadow());
         let now = Instant::now();
         let (mut opacity, mut shown, animating, drag) = match self.list_scrolls.lists.get(&list) {
             Some(scroll) => (scroll.bars.opacity(now), scroll.bars.shown, scroll.bars.in_transition(now), scroll.drag),
@@ -494,9 +521,10 @@ impl Workbench {
                 window.on_mouse_event(move |event: &ScrollWheelEvent, phase, window, cx| {
                     // Not `is_hovered`: it is false after a key press until the pointer moves, and a wheel does not move it.
                     if phase == DispatchPhase::Capture && wheel_hitbox.should_handle_scroll(window) {
-                        // ScrollableElement without `consumeMouseWheelIfScrollbarIsNeeded`: a wheel the comments or the
-                        // marker message cannot take goes on to the widget, which scrolls the editor.
-                        if matches!(list, ListId::CommentThread { .. } | ListId::MarkerMessage) && !workbench_wheel.read(cx).list_takes_wheel(list, event) {
+                        // ScrollableElement without `consumeMouseWheelIfScrollbarIsNeeded`: a wheel these cannot take goes
+                        // on to what is under the pointer: the widget of the comments or the marker message, which
+                        // scrolls the editor, or a code editor in a page or in the multi diff list (a sideways wheel).
+                        if matches!(list, ListId::CommentThread { .. } | ListId::MarkerMessage | ListId::Page(_) | ListId::MultiDiff(_)) && !workbench_wheel.read(cx).list_takes_wheel(list, event) {
                             return;
                         }
                         cx.stop_propagation();

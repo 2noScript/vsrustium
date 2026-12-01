@@ -553,16 +553,14 @@ impl Workbench {
             .group(group)
             .track_focus(&focus)
             .relative()
-            .size_full()
             .flex()
             .flex_col()
-            .overflow_y_scroll()
             .children(message)
             .children(rows)
             .when(outlined, |body| body.child(self.focus_outline().debug_selector(move || format!("tree-view-outline-{id}"))))
             .can_drop(move |dragged, _, _| dragged.downcast_ref::<DraggedTreeItems>().is_some_and(|dragged| accepts_drop(id, controller.as_ref(), dragged)))
-            .on_drop(cx.listener(move |workbench, dragged: &DraggedTreeItems, _, cx| workbench.drop_tree_items(id, None, dragged, cx)))
-            .into_any_element();
+            .on_drop(cx.listener(move |workbench, dragged: &DraggedTreeItems, _, cx| workbench.drop_tree_items(id, None, dragged, cx)));
+        let body = self.scrollable(id, None, body, cx).size_full().into_any_element();
         super::view_panes::ViewPane { id, title, description: tree.description.clone(), actions: Some(actions), draws_more: false, show_actions: focused, body }
     }
 

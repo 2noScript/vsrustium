@@ -110,16 +110,11 @@ impl Workbench {
             .flex()
             .flex_col()
             .child(self.trust_section(HEADER, self.trust_header(trusted, cx), window))
-            .child(
-                div()
-                    .id("workspace-trust-editor-body")
-                    .flex_1()
-                    .min_h_0()
-                    .overflow_y_scroll()
-                    .track_scroll(&self.trust_editor.scroll)
-                    .child(self.trust_features(trusted, window, cx))
-                    .child(self.trust_section(CONFIGURATION, self.trusted_folders(window, cx), window)),
-            )
+            .child({
+                let body = div().id("workspace-trust-editor-body").child(self.trust_features(trusted, window, cx)).child(self.trust_section(CONFIGURATION, self.trusted_folders(window, cx), window));
+                // workspaceTrustEditor.ts `bodyScrollBar`: a DomScrollableElement, `horizontal: Hidden`, `vertical: Auto`.
+                self.dom_scrollable("workspace-trust-editor-body", Some(&self.trust_editor.scroll), body, cx).flex_1()
+            })
     }
 
     /// The root's keydown: Up and Down focus the previous or next section (`navOrder`, wrapping), Escape the editor,

@@ -9,7 +9,7 @@
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
 
-use gpui::{AnyElement, Context, Div, FontWeight, ScrollWheelEvent, Stateful, StyledText, Window, canvas, div, prelude::*, px};
+use gpui::{AnyElement, Context, Div, FontWeight, Stateful, StyledText, Window, canvas, div, prelude::*, px};
 use serde_json::{Value, json};
 
 use super::diff_editor_view::{char_ranges, diagonal_fill};
@@ -26,6 +26,7 @@ use crate::workbench::comment_thread_floating_layout::Span;
 use crate::menus::{Entry, MenuId};
 use crate::multi_diff_editor::{CONTENT_BOTTOM_PADDING, EMPTY_MODEL, FileDiff, FileListRow, HEADER_HEIGHT, MULTI_DIFF_EDITOR_SCHEME, MultiDiffInput, Row, sticky_header_top};
 use crate::workbench::hover::{HoverContent, HoverOptions};
+use crate::workbench::list_scroll::{ListId, ListScroller};
 use crate::workbench::host_requests::uri_parts;
 use crate::workbench::scm_tree::{TreeRow, tree_rows};
 use crate::workbench::scm_view::{INDENT, TWISTIE};
@@ -680,6 +681,17 @@ impl Workbench {
         self.active_multi_diff_mut().expect("found above").scroll_top = target.clamp(0., max);
     }
 
+    /// compressedVirtualizedScrollView.ts `_scrollableElement` of the multi diff editor of model `model`: the files'
+    /// heights are its scroll height.
+    pub(in crate::workbench) fn multi_diff_list_scroller(&self, model: u32) -> ListScroller {
+        let input = &self.editors.multi_diffs[&model];
+        let side_by_side = self.diff_side_by_side();
+        let line_height = self.multi_diff_line_height();
+        let height: f32 = input.files.iter().map(|file| self.multi_diff_file_height(file, side_by_side, line_height)).sum();
+        let bounds = input.view_bounds.get();
+        ListScroller::Placed { bounds, top: input.scroll_top, max: height - f32::from(bounds.size.height) }
+    }
+
     /// actions.ts `GoToFileAction`: opens the file's `goToFileUri`, else the resource the header passed.
     fn go_to_multi_diff_file(&mut self, args: Vec<Value>, window: &mut Window, cx: &mut Context<Self>) -> Outcome {
         let Some(uri) = args.into_iter().next() else { return Outcome::done() };
@@ -1040,19 +1052,16 @@ impl Workbench {
                     }
                 }))
         });
-        div()
+        let list = div()
             .id("multi-diff-file-list")
             .debug_selector(|| "multi-diff-file-list".into())
             .track_focus(&self.multi_diff_file_list_focus)
-            .w(px(width))
-            .flex_none()
-            .h_full()
-            .overflow_y_scroll()
             .font_family(".SystemUIFont")
             .text_size(px(13.))
             .text_color(foreground)
             .bg(self.color("multiDiffEditor.background"))
-            .children(rows)
+            .children(rows);
+        self.scrollable("multi-diff-file-list", None, list, cx).w(px(width)).flex_none().h_full()
     }
 
     /// The file list's rows and the index of the focused one: the row the keys moved to, else the active file's.
@@ -1140,11 +1149,12 @@ impl Workbench {
     fn multi_diff_list(&self, window: &mut Window, cx: &mut Context<Self>) -> gpui::Stateful<Div> {
         let id = self.editors.active_tab().expect("drawn for the active tab").model_id;
         let input = &self.editors.multi_diffs[&id];
-        let (part_width, view_height) = (self.editors.diff_part_width.clone(), input.view_height.clone());
+        let (part_width, view_height, view_bounds) = (self.editors.diff_part_width.clone(), input.view_height.clone(), input.view_bounds.clone());
         let measure = canvas(
             move |bounds, _, _| {
                 part_width.set(f32::from(bounds.size.width));
                 view_height.set(f32::from(bounds.size.height));
+                view_bounds.set(bounds);
             },
             |_, _, _, _| {},
         )
@@ -1204,7 +1214,6 @@ impl Workbench {
             }
             file_top += file_height;
         }
-        let total_height = file_top;
         let floating: Vec<Div> = self.multi_diff_floating_hosts(window).into_iter().filter(|side| visible(side.top, side.top + side.host.viewport.height)).map(|side| {
             let widgets = self.floating_comment_widgets(&side.host, side.content_left, window, cx);
             div().absolute().top(px(side.top - scroll_top)).left(px(side.left)).w(px(side.content_left + side.host.viewport.width)).h(px(side.host.viewport.height)).children(widgets)
@@ -1225,21 +1234,13 @@ impl Workbench {
             .font_family(EDITOR_FONT)
             .child(measure)
             .children(editors)
-            .on_scroll_wheel(cx.listener(move |workbench, event: &ScrollWheelEvent, _, cx| {
-                let line_height = workbench.multi_diff_line_height();
-                let Some(input) = workbench.editors.multi_diffs.get_mut(&id) else { return };
-                let delta = f32::from(event.delta.pixel_delta(px(line_height)).y);
-                let max = (total_height - input.view_height.get()).max(0.);
-                input.scroll_top = (input.scroll_top - delta).clamp(0., max);
-                cx.stop_propagation();
-                cx.notify();
-            }))
             .children(rows)
             .children(placeholders)
             .children(gutters)
             .children(floating)
             .children(headers)
             .children(lines)
+            .child(self.list_scroll_layer(ListId::MultiDiff(id), cx))
             .children(content_menu)
     }
 
