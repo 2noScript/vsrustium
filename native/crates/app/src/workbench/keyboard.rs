@@ -689,9 +689,11 @@ impl Workbench {
                 Some(key) => key.to_string(),
                 None => return Outcome::error("setContext needs a key"),
             };
-            workbench.context_keys.insert(key, stringify_uris(args.next().unwrap_or(Value::Null)));
-            // contextKeyService.ts fires `onDidChangeContext`: menus with `when` clauses update.
-            cx.notify();
+            let value = stringify_uris(args.next().unwrap_or(Value::Null));
+            // contextKeyService.ts `setValue` fires `onDidChangeContext` only for a value not `equals` the old one: menus and views with `when` clauses update.
+            if workbench.context_keys.insert(key, value.clone()).as_ref() != Some(&value) {
+                cx.notify();
+            }
             Outcome::done()
         });
         // contextKeyService.ts `getContextKeyInfo`: the reference's RawContextKey.all() (port/tools/ref-commands).
