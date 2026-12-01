@@ -50,7 +50,7 @@ impl StackFrame {
     /// The file the frame is in, when it is on disk.
     pub fn path(&self) -> Option<&str> {
         let reference = self.source["sourceReference"].as_i64().unwrap_or(0);
-        self.source["path"].as_str().filter(|path| reference <= 0 && std::path::Path::new(path).is_absolute())
+        self.source["path"].as_str().filter(|path| reference <= 0 && std::path::Path::new(path).has_root())
     }
 
     /// `Source.name`, else the path's last segment.
@@ -494,7 +494,8 @@ fn path_to_uri(source: &mut Value) {
         let rest = rest.strip_prefix("//").unwrap_or(rest);
         let (authority, path) = rest.split_at(rest.find('/').unwrap_or(rest.len()));
         json!({ "$mid": 1, "scheme": scheme, "authority": authority, "path": percent_decode(path), "query": "", "fragment": "" })
-    } else if std::path::Path::new(path).is_absolute() {
+    } else if std::path::Path::new(path).has_root() {
+        // path.isAbsolute: node's win32.isAbsolute counts a rooted `/a/b.js`, Path::is_absolute does not.
         crate::uri::Uri::file(path).to_json()
     } else {
         return;
