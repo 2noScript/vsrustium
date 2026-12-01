@@ -1016,6 +1016,8 @@ impl Workbench {
         let (relative, root): (PathBuf, Option<String>) = match (folder, &home) {
             (Some(folder), _) => (path.iter().skip(folder.path.iter().count()).collect(), None),
             (None, Some(home)) => (path.iter().skip(home.iter().count()).collect(), Some("~".into())),
+            // On Windows the walk ends at `/c:/`, an item of its own: the drive, without the root separator.
+            (None, None) if cfg!(windows) => (path.components().filter(|component| !matches!(component, std::path::Component::RootDir)).collect(), None),
             (None, None) => (path.iter().skip(1).collect(), None),
         };
         let is_relative = root.is_some() || folder.is_some();
