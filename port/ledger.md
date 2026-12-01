@@ -164,6 +164,7 @@ Status: `open`, `in progress`, `waiting on Artur`, `later` (postponed), `done`, 
 | Later | Wu memory | later | Measured 99 MiB once and 154 to 156 MiB later, cause not investigated. |  |
 | Later | Bun native-watchdog | later | Bun runs without `@vscode/native-watchdog` (oven-sh/bun#18546): a host with a stuck event loop is not killed; recheck on each Bun upgrade. |  |
 | Later | composite bar insert line | later | activity_bar_menu.rs `with_composite_drop`: a drag past the last item shows no `dragged-over-tail` line; the line's side flips at the item's midpoint where compositeBarActions.ts `updateFromDragging` keeps it until 40% or 60%; in the vertical activity bar the 2px line spans the item, not `--activity-bar-width`, not paired with the reference. | ui-pair of a container dragged past the last item of each bar |
+| Later | problems toggle opens debug console | later | Cmd+Shift+M (`workbench.actions.view.problems`) leaves the panel on the Debug Console tab where 1.148.0 shows Problems (markersView.ts toggle: open the panel and focus the markers view); seen in the ui-pair runs of the view drag work, not traced in the port yet. | ui-pair: Cmd+Shift+M with the panel closed, the Problems tab active on both sides |
 | Later | files pass leftovers | later | No TypeScript suggest list after typing `x` in the ui-pair run (unchecked); Explorer not paired in the light and high contrast themes. |  |
 
 ## Units
