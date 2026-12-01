@@ -1,6 +1,8 @@
 //! libghostty-vt, through the libghostty-vt crate's safe bindings, as the terminal screen the integrated terminal
 //! draws, in the shape the port used from alacritty_terminal (lines relative to the active area's top, negative into
-//! the scrollback). The crate has no `unsafe`.
+//! the scrollback).
+
+#![forbid(unsafe_code)]
 
 mod selection;
 
