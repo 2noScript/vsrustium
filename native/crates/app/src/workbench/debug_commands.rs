@@ -22,6 +22,7 @@ pub const VIEWLET_ID: &str = "workbench.view.debug";
 impl Workbench {
     pub(super) fn register_debug_commands(&mut self) {
         self.register_variable_menu_commands();
+        self.register_debug_memory_commands();
         let start = |no_debug: bool| {
             move |workbench: &mut Workbench, _: Vec<Value>, window: &mut Window, cx: &mut Context<Workbench>| {
                 if let Some((folder, name, debug_type)) = workbench.selected_dynamic() {

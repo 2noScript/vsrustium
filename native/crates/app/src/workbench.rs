@@ -27,6 +27,7 @@ mod call_stack_menu;
 mod variable_menu;
 mod debug_commands;
 mod debug_console;
+mod debug_memory;
 mod problems_quick_fix;
 mod problems_table;
 pub(crate) mod modal_editor_group;

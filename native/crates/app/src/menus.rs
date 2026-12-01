@@ -556,7 +556,9 @@ const WORKBENCH_MENUS: &[Row] = &[
     (MenuId::ExtensionContext, None, "workbench.extensions.action.removeExtensionFromWorkspaceRecommendations", "Remove from Workspace Recommendations", "3_recommendations", 2., Some("workbenchState != 'empty' && !isBuiltinExtension && isExtensionWorkspaceRecommended"), None),
     (MenuId::ViewContainerTitle, None, "workbench.action.debug.selectandstart", "Start Additional Session", "", 10., Some("viewContainer == 'workbench.view.debug' && debugState != 'inactive' && (config.debug.toolBarLocation == 'docked' || config.debug.hideLauncherWhileDebugging)"), None),
     // debug.contribution.ts `registerDebugViewMenuItem(MenuId.DebugVariablesContext/DebugHoverContext/DebugWatchContext, ...)`.
-    // shortcut: the `inline` View Binary Data items wait for the rows' action bars (ledger debug row).
+    (MenuId::DebugVariablesContext, None, "workbench.debug.viewlet.action.viewMemory", "View Binary Data", "inline", 15., Some("canViewMemory"), Some("inDebugMode")),
+    (MenuId::DebugHoverContext, None, "workbench.debug.viewlet.action.viewMemory", "View Binary Data", "inline", 15., Some("canViewMemory"), Some("inDebugMode")),
+    (MenuId::DebugWatchContext, None, "workbench.debug.viewlet.action.viewMemory", "View Binary Data", "inline", 10., Some("canViewMemory"), None),
     (MenuId::DebugVariablesContext, None, "debug.setVariable", "Set Value", "3_modification", 10., Some("debugSetVariableSupported || variableEvaluateNamePresent && debugSetExpressionSupported"), Some("!variableIsReadonly")),
     (MenuId::DebugVariablesContext, None, "workbench.debug.viewlet.action.copyValue", "Copy Value", "5_cutcopypaste", 10., None, None),
     (MenuId::NotebookVariablesContext, None, "workbench.debug.viewlet.action.copyWorkspaceVariableValue", "Copy Value", "navigation", 20., Some("variableValue"), None),
@@ -1122,6 +1124,8 @@ pub fn command_icons(extensions: &[ScannedExtension]) -> std::collections::HashM
     let mut icons = crate::workbench::scm_actions::command_icons();
     // toggleWordWrap.ts: the editor title items' `Codicon.wordWrap`.
     icons.insert("editor.action.toggleWordWrap".to_string(), CommandIcon::Codicon("word-wrap".into()));
+    // debugIcons.ts `debugInspectMemory`.
+    icons.insert("workbench.debug.viewlet.action.viewMemory".to_string(), CommandIcon::Codicon("debug-inspect-memory".into()));
     // localHistory.ts `LOCAL_HISTORY_ICON_RESTORE`.
     icons.insert("workbench.action.localHistory.restoreViaEditor".to_string(), CommandIcon::Codicon("check".into()));
     icons.insert("workbench.files.action.acceptLocalChanges".to_string(), CommandIcon::Codicon("check".into()));

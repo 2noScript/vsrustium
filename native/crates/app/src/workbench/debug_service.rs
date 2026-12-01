@@ -86,6 +86,8 @@ pub struct DebugService {
     pub inline_breakpoints: super::inline_breakpoints::InlineBreakpoints,
     /// Watch expression results by expression id.
     pub watch_values: HashMap<String, Variable>,
+    /// The `vscode-debug-memory` resources opened, which `debug_memory_session_changed` reports to the extension host.
+    pub memory_resources: Vec<Value>,
     pub repl: Vec<ReplElement>,
     /// Sessions the extension host caches (`$sessionCached`): their DTO is the id alone.
     known_sessions: HashSet<String>,
@@ -586,7 +588,8 @@ impl Workbench {
                 cx.notify();
             }
             "invalidated" => self.refresh_focus(window, cx),
-            "exited" | "progressStart" | "progressUpdate" | "progressEnd" | "memory" | "process" | "module" => {}
+            "memory" => self.debug_memory_session_changed(session_id, body["memoryReference"].as_str()),
+            "exited" | "progressStart" | "progressUpdate" | "progressEnd" | "process" | "module" => {}
             _ => {
                 let Some(session) = self.debug.session(session_id) else { return };
                 let dto = self.debug.session_dto(session);
@@ -943,6 +946,7 @@ impl Workbench {
     fn threads_continued(&mut self, session_id: &str, thread_id: Option<i64>, cx: &mut Context<Self>) {
         let Some(session) = self.debug.session_mut(session_id) else { return };
         session.continue_threads(thread_id);
+        self.debug_memory_session_changed(session_id, None);
         if self.debug.focus.session.as_deref() == Some(session_id) && thread_id.is_none_or(|id| Some(id) == self.debug.focus.thread) {
             self.debug.focus.frame = None;
             self.close_exception_widget(cx);
@@ -1379,6 +1383,7 @@ impl Workbench {
         }
         let shown_repl = self.shown_repl_session();
         let mut session = self.debug.sessions.remove(index);
+        self.debug_memory_session_changed(session_id, None);
         if self.debug.sessions.is_empty() {
             self.debug.multi_session_view = false;
         }

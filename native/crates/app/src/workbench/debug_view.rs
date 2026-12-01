@@ -54,6 +54,8 @@ pub struct DebugView {
     pub selected: Option<String>,
     /// The list focus (listWidget.ts `setFocus`): the row last clicked or right-clicked.
     pub focused_row: Option<String>,
+    /// The row under the mouse, whose action bar shows.
+    pub hovered_row: Option<String>,
     /// The DOM focus of each view's tree, which turns its selection active and shows its focused row's outline.
     pub list_focus: std::collections::HashMap<&'static str, gpui::FocusHandle>,
     /// The glyph margin line under the pointer, which shows the breakpoint hint.
@@ -97,6 +99,7 @@ impl DebugView {
             run_to_cursor: None,
             selected: None,
             focused_row: None,
+            hovered_row: None,
             list_focus: [VARIABLES_VIEW, WATCH_VIEW, CALL_STACK_VIEW, BREAKPOINTS_VIEW, LOADED_SCRIPTS_VIEW, NOTEBOOK_VARIABLES_VIEW].into_iter().map(|id| (id, cx.focus_handle())).collect(),
             hint: None,
             widget_view: Default::default(),
@@ -460,7 +463,7 @@ impl Workbench {
     /// selection to a clicked one.
     pub(super) fn debug_row(&self, key: String, depth: usize, twistie_expanded: Option<bool>, selected: bool, list_focused: bool, cx: &Context<Self>) -> gpui::Stateful<Div> {
         let is_focus = self.debug_view.focused_row.as_deref() == Some(key.as_str());
-        let (clicked, right_clicked) = (key.clone(), key.clone());
+        let (clicked, right_clicked, hovered) = (key.clone(), key.clone(), key.clone());
         let row = div()
             .id(gpui::SharedString::from(key.clone()))
             .debug_selector(move || key)
@@ -479,6 +482,10 @@ impl Workbench {
             }))
             .on_mouse_down(MouseButton::Right, cx.listener(move |workbench, _: &MouseDownEvent, _, cx| {
                 workbench.debug_view.focused_row = Some(right_clicked.clone());
+                cx.notify();
+            }))
+            .on_hover(cx.listener(move |workbench, entered: &bool, _, cx| {
+                set_hovered(&mut workbench.debug_view.hovered_row, &hovered, *entered);
                 cx.notify();
             }));
         let row = self.list_row_selection(row, selected, is_focus, list_focused);
@@ -591,8 +598,12 @@ impl Workbench {
             }
             let lazy_button = variable.is_lazy().then(|| self.lazy_button(session, reference, variable, &key, cx));
             let group = gpui::SharedString::from(key.clone());
-            let actions = self.visualizer_actions(&visualizer_row, &group, self.debug_view.focused_row.as_deref() == Some(key.as_str()), cx);
-            let mut row = self.debug_row(key.clone(), depth, expandable.then_some(expanded), self.row_selected(&key), list_focused, cx).group(group).child(self.expression_label(variable, &[], lazy_button).font_family(EXPRESSION_FONT).text_size(px(EXPRESSION_FONT_SIZE))).children(actions);
+            let menu_row = match in_watch {
+                true => VariableMenuRow::WatchVariable { session: session.to_owned(), parent_reference: reference, variable: variable.clone() },
+                false => VariableMenuRow::Variable { menu: MenuId::DebugVariablesContext, session: session.to_owned(), parent_reference: reference, variable: variable.clone() },
+            };
+            let actions = self.row_action_bar(self.row_shows_actions(&key)).child(self.variable_inline_actions(&menu_row, window, cx)).children(self.visualizer_actions(&visualizer_row, cx));
+            let mut row = self.debug_row(key.clone(), depth, expandable.then_some(expanded), self.row_selected(&key), list_focused, cx).group(group).child(self.expression_label(variable, &[], lazy_button).font_family(EXPRESSION_FONT).text_size(px(EXPRESSION_FONT_SIZE))).child(actions);
             // variablesView.ts `onMouseDblClick`: a variable that `canSetExpressionValue` opens its value's input.
             let editable = !in_watch && self.can_set_variable_value(variable);
             row = row.on_click(cx.listener(move |workbench, event: &ClickEvent, window, cx| {
@@ -604,20 +615,19 @@ impl Workbench {
                     workbench.toggle_debug_row(&row_key, expanded, &session_id, child_reference, window, cx);
                 }
             }));
-            let (menu_session, menu_variable) = (session.to_owned(), variable.clone());
             row = row.on_mouse_down(MouseButton::Right, cx.listener(move |workbench, event: &MouseDownEvent, window, cx| {
-                let row = if in_watch {
-                    VariableMenuRow::WatchVariable { session: menu_session.clone(), parent_reference: reference, variable: menu_variable.clone() }
-                } else {
-                    VariableMenuRow::Variable { menu: MenuId::DebugVariablesContext, session: menu_session.clone(), parent_reference: reference, variable: menu_variable.clone() }
-                };
-                workbench.show_variable_menu(row, gpui::Bounds::new(event.position, Default::default()), window, cx);
+                workbench.show_variable_menu(menu_row.clone(), gpui::Bounds::new(event.position, Default::default()), window, cx);
             }));
             rows.push((row.into_any_element(), depth, self.row_selected(&key)));
             if expanded {
                 self.variable_children(session, variable.variables_reference, &key, depth + 1, in_watch, list_focused, rows, window, cx);
             }
         }
+    }
+
+    /// debugViewlet.css `.monaco-list-row:hover .monaco-action-bar, .monaco-list-row.focused .monaco-action-bar`.
+    pub(super) fn row_shows_actions(&self, key: &str) -> bool {
+        self.debug_view.focused_row.as_deref() == Some(key) || self.debug_view.hovered_row.as_deref() == Some(key)
     }
 
     pub(super) fn row_selected(&self, key: &str) -> bool {
@@ -657,7 +667,9 @@ impl Workbench {
             let expandable = value.has_children();
             let expanded = expandable && self.row_expanded(&key, false);
             let (row_key, session_id, reference, id) = (key.clone(), session.clone(), value.variables_reference, expression.id.clone());
-            let mut row = self.debug_row(key.clone(), 0, expandable.then_some(expanded), self.row_selected(&key), list_focused, cx).child(self.expression_label(&Variable { name: expression.name.clone(), ..value.clone() }, &[], None).debug_selector(|| format!("{key}/label")).font_family(EXPRESSION_FONT).text_size(px(EXPRESSION_FONT_SIZE)));
+            let menu_row = VariableMenuRow::WatchExpression { id: expression.id.clone(), name: expression.name.clone() };
+            let actions = self.row_action_bar(self.row_shows_actions(&key)).child(self.variable_inline_actions(&menu_row, window, cx));
+            let mut row = self.debug_row(key.clone(), 0, expandable.then_some(expanded), self.row_selected(&key), list_focused, cx).child(self.expression_label(&Variable { name: expression.name.clone(), ..value.clone() }, &[], None).debug_selector(|| format!("{key}/label")).font_family(EXPRESSION_FONT).text_size(px(EXPRESSION_FONT_SIZE))).child(actions);
             row = row.on_click(cx.listener(move |workbench, event: &ClickEvent, window, cx| {
                 if event.click_count() == 2 {
                     workbench.start_debug_view_edit(Editing::Watch(id.clone()), window, cx);
@@ -667,10 +679,8 @@ impl Workbench {
                     workbench.toggle_debug_row(&row_key, expanded, &session_id, reference, window, cx);
                 }
             }));
-            let (menu_id, menu_name) = (expression.id.clone(), expression.name.clone());
             row = row.on_mouse_down(MouseButton::Right, cx.listener(move |workbench, event: &MouseDownEvent, window, cx| {
-                let row = VariableMenuRow::WatchExpression { id: menu_id.clone(), name: menu_name.clone() };
-                workbench.show_variable_menu(row, gpui::Bounds::new(event.position, Default::default()), window, cx);
+                workbench.show_variable_menu(menu_row.clone(), gpui::Bounds::new(event.position, Default::default()), window, cx);
             }));
             rows.push((row.into_any_element(), 0, self.row_selected(&key)));
             if expanded {
@@ -1118,6 +1128,15 @@ fn markdown_links(line: &str) -> Vec<(String, Option<String>)> {
         parts.push((rest.to_owned(), None));
     }
     parts
+}
+
+/// A row's `on_hover`: entering it marks it hovered, leaving it clears the mark it still holds.
+pub(super) fn set_hovered(hovered: &mut Option<String>, key: &str, entered: bool) {
+    if entered {
+        *hovered = Some(key.to_owned());
+    } else if hovered.as_deref() == Some(key) {
+        *hovered = None;
+    }
 }
 
 #[cfg(test)]

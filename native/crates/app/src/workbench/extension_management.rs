@@ -170,7 +170,7 @@ impl Workbench {
 
     /// `extensionsWorkbenchService.installExtension` with `justification`: asks "Would you like to install ..." with the
     /// gallery extension's names before installing; Cancel ends in a `CancellationError`, which no one shows.
-    fn install_with_justification(&mut self, id: String, version: Option<String>, pre_release: bool, justification: Value, window: &mut Window, cx: &mut Context<Self>) -> Outcome {
+    pub(super) fn install_with_justification(&mut self, id: String, version: Option<String>, pre_release: bool, justification: Value, window: &mut Window, cx: &mut Context<Self>) -> Outcome {
         let lookup = {
             let (id, version) = (id.clone(), version.clone());
             cx.background_executor().spawn(async move { Gallery::open_vsx(&crate::VERSION).installable_extension(&id, version.as_deref(), pre_release) })

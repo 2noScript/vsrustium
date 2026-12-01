@@ -65,6 +65,8 @@ pub(super) struct DebugHover {
     /// The tree's focused and selected rows by their path.
     focused: Option<String>,
     selected: Option<String>,
+    /// The row under the mouse, whose action bar shows.
+    hovered: Option<String>,
     tree_scroll: ScrollHandle,
     focus_on_show: bool,
     /// Restarts the fade-in of each new value.
@@ -123,6 +125,7 @@ impl DebugHover {
             expanded: HashSet::new(),
             focused: None,
             selected: None,
+            hovered: None,
             tree_scroll: ScrollHandle::new(),
             focus_on_show: false,
             shows: 0,
@@ -530,7 +533,7 @@ impl Workbench {
         let padding = if find_open { FIND_PADDING } else { 0. };
         let height = tree_height(editor_height, editor_top, tree_rows.len(), padding, hovered_line_top);
         let tree_focused = self.debug_hover_focus.is_focused(window);
-        let rows = tree_rows.into_iter().map(|row| self.debug_hover_row(row, &shown.session_id, tree_focused, cx));
+        let rows = tree_rows.into_iter().map(|row| self.debug_hover_row(row, &shown.session_id, tree_focused, window, cx));
         let rows = div()
             .id("debug-hover-tree")
             .debug_selector(|| "debug-hover-tree".into())
@@ -737,7 +740,7 @@ impl Workbench {
     }
 
     /// A `VariablesRenderer` row; a click toggles an expandable one without focusing the tree (`mouseSupport: false`).
-    fn debug_hover_row(&self, row: TreeRow<'_>, session: &str, tree_focused: bool, cx: &mut Context<Self>) -> AnyElement {
+    fn debug_hover_row(&self, row: TreeRow<'_>, session: &str, tree_focused: bool, window: &Window, cx: &mut Context<Self>) -> AnyElement {
         let expandable = !matches!(row.children, HoverChildren::None);
         let foreground = self.foreground_or("icon.foreground");
         // tree.css `.monaco-tl-twistie`: 16px wide, `padding-right: 6px`, the chevron moved 3px right.
@@ -756,15 +759,23 @@ impl Workbench {
         // abstractTree.ts `TreeRenderer.DefaultIndent` (8px) plus `workbench.tree.indent` per level.
         let indent = 8. + INDENT * row.depth as f32;
         let lazy_button = row.variable.is_lazy().then(|| self.lazy_button(session, row.parent_reference, &row.variable, &row.key, cx));
-        let focused = self.debug_hover.focused.as_ref() == Some(&row.key);
-        let group = gpui::SharedString::from(row.key.clone());
-        let actions = match &row.source {
-            RowSource::Variable => self.visualizer_actions(&(session.to_owned(), row.parent_reference, row.variable.name.clone()), &group, focused, cx),
-            RowSource::Visualized { original: Some(original) } => Some(self.remove_visualizer_action(&row.key, original.clone(), &group, focused, cx)),
-            RowSource::Visualized { original: None } => None,
+        let shows_actions = [&self.debug_hover.focused, &self.debug_hover.hovered].contains(&&Some(row.key.clone()));
+        let menu_row = matches!(row.source, RowSource::Variable).then(|| VariableMenuRow::Variable { menu: MenuId::DebugHoverContext, session: session.to_owned(), parent_reference: row.parent_reference, variable: row.variable.clone().into_owned() });
+        let actions = match (&row.source, &menu_row) {
+            (RowSource::Variable, Some(menu_row)) => {
+                let visualizers = self.visualizer_actions(&(session.to_owned(), row.parent_reference, row.variable.name.clone()), cx);
+                Some(self.row_action_bar(shows_actions).child(self.variable_inline_actions(menu_row, window, cx)).children(visualizers).into_any_element())
+            }
+            (RowSource::Visualized { original: Some(original) }, _) => Some(self.remove_visualizer_action(&row.key, original.clone(), shows_actions, cx)),
+            _ => None,
         };
         let label = self.expression_label(&row.variable, &row.highlights, lazy_button).font_family(super::debug_view::EXPRESSION_FONT).text_size(px(super::debug_view::EXPRESSION_FONT_SIZE));
-        let mut element = div().id(group.clone()).group(group).h(px(ROW_HEIGHT)).flex().items_center().pl(px(indent)).child(twistie).child(label).children(actions);
+        let hovered = row.key.clone();
+        let mut element = div().id(gpui::SharedString::from(row.key.clone())).h(px(ROW_HEIGHT)).flex().items_center().pl(px(indent)).child(twistie).child(label).children(actions);
+        element = element.on_hover(cx.listener(move |workbench, entered: &bool, _, cx| {
+            super::debug_view::set_hovered(&mut workbench.debug_hover.hovered, &hovered, *entered);
+            cx.notify();
+        }));
         element = element.on_click(cx.listener(move |workbench, event: &ClickEvent, window, cx| {
             if expandable {
                 workbench.toggle_debug_hover_row(&key, &session_id, &children, !expanded, event.modifiers().alt, window, cx);
@@ -773,13 +784,12 @@ impl Workbench {
             workbench.debug_hover.selected = Some(key.clone());
             cx.notify();
         }));
-        if let RowSource::Variable = row.source {
-            let (menu_session, parent_reference, variable) = (session.to_owned(), row.parent_reference, row.variable.clone().into_owned());
+        if let Some(menu_row) = menu_row {
             element = element.on_mouse_down(MouseButton::Right, cx.listener(move |workbench, event: &MouseDownEvent, window, cx| {
-                let row = VariableMenuRow::Variable { menu: MenuId::DebugHoverContext, session: menu_session.clone(), parent_reference, variable: variable.clone() };
-                workbench.show_variable_menu(row, Bounds::new(event.position, Default::default()), window, cx);
+                workbench.show_variable_menu(menu_row.clone(), Bounds::new(event.position, Default::default()), window, cx);
             }));
         }
+        let focused = self.debug_hover.focused.as_ref() == Some(&row.key);
         let selected = self.debug_hover.selected.as_ref() == Some(&row.key);
         // debugHover.css takes the hover background off the rows.
         if focused || selected {

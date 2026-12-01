@@ -16,6 +16,7 @@ use crate::debug::session::Variable;
 use crate::menus::{MenuId, menu_group_actions};
 
 /// A row a variable menu opens on.
+#[derive(Clone)]
 pub(super) enum VariableMenuRow {
     /// A Variables view or hover row: its session, the parent's `variablesReference` and the variable.
     Variable { menu: MenuId, session: String, parent_reference: i64, variable: Variable },
@@ -128,6 +129,15 @@ impl Workbench {
                 (MenuId::DebugWatchContext, vec![protocol_variable(variable)])
             }
         }
+    }
+
+    /// variablesView.ts and watchExpressionsView.ts `renderActionBar`: the menu's `inline` items for the row. The hover's
+    /// `VariablesRenderer` takes them from DebugVariablesContext too.
+    pub(super) fn variable_inline_actions(&self, row: &VariableMenuRow, window: &Window, cx: &mut Context<Self>) -> gpui::Div {
+        let mut context = self.key_context(window);
+        let (menu, args) = self.variable_menu_context(row, &mut context);
+        let menu = if menu == MenuId::DebugHoverContext { MenuId::DebugVariablesContext } else { menu };
+        self.inline_actions(menu, None, &context, args, self.foreground_or("icon.foreground"), cx)
     }
 
     /// variablesView.ts `getVariablesContext` `container`: the parent scope's or variable's `toDebugProtocolObject`, or

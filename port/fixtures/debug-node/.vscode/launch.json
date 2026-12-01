@@ -29,6 +29,12 @@
 			"request": "launch",
 			"name": "Launch lazy.js",
 			"program": "${workspaceFolder}/lazy.js"
+		},
+		{
+			"type": "node",
+			"request": "launch",
+			"name": "Launch memory.js",
+			"program": "${workspaceFolder}/memory.js"
 		}
 	]
 }

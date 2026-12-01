@@ -256,8 +256,8 @@ impl Workbench {
     }
 
     /// The visualizer actions at the end of a variable row: one visualizer's own icon, several behind
-    /// Visualize Variable...; shown on the hovered or focused row (debugViewlet.css).
-    pub(super) fn visualizer_actions(&self, row: &RowKey, group: &gpui::SharedString, focused: bool, cx: &mut Context<Self>) -> Option<gpui::AnyElement> {
+    /// Visualize Variable..., for the row's action bar.
+    pub(super) fn visualizer_actions(&self, row: &RowKey, cx: &mut Context<Self>) -> Option<gpui::AnyElement> {
         let visualizers = self.debug.visualizers.applicable.get(row)?.clone();
         let foreground = self.foreground_or("icon.foreground");
         let id = format!("{}/{}/{}/viz", row.0, row.1, row.2);
@@ -282,17 +282,17 @@ impl Workbench {
                     }))
             }
         };
-        Some(self.row_action_bar(group, focused).child(button).into_any_element())
+        Some(button.into_any_element())
     }
 
     /// `VisualizedVariableRenderer.renderActionBar` on a visualized variable.
-    pub(super) fn remove_visualizer_action(&self, key: &str, original: RowKey, group: &gpui::SharedString, focused: bool, cx: &mut Context<Self>) -> gpui::AnyElement {
+    pub(super) fn remove_visualizer_action(&self, key: &str, original: RowKey, shows: bool, cx: &mut Context<Self>) -> gpui::AnyElement {
         let foreground = self.foreground_or("icon.foreground");
         let button = self.visualizer_button(&format!("{key}/remove-viz"), Some("eye".into()), "Remove Visualizer".into(), foreground).on_click(cx.listener(move |workbench, _: &ClickEvent, _, cx| {
             cx.stop_propagation();
             workbench.remove_visualizer(&original, cx);
         }));
-        self.row_action_bar(group, focused).child(button).into_any_element()
+        self.row_action_bar(shows).child(button).into_any_element()
     }
 
     fn visualizer_button(&self, id: &str, icon: Option<String>, title: String, foreground: Rgba) -> gpui::Stateful<gpui::Div> {
@@ -309,8 +309,10 @@ impl Workbench {
             .child(self.hover_target(gpui::SharedString::from(format!("{id}/hover")), HoverContent::Text(title), HoverOptions::action_item()))
     }
 
-    fn row_action_bar(&self, group: &gpui::SharedString, focused: bool) -> gpui::Div {
-        div().flex_none().ml_auto().flex().items_center().invisible().when(focused, |bar| bar.visible()).group_hover(group.clone(), |bar| bar.visible())
+    /// debugViewlet.css: a row's `.monaco-action-bar` is `display: none` but on the hovered or focused row. A
+    /// `group_hover` display change would skip the bar's prepaint and panic in its paint.
+    pub(super) fn row_action_bar(&self, shown: bool) -> gpui::Div {
+        div().flex_none().ml_auto().items_center().hidden().when(shown, |bar| bar.flex())
     }
 
     /// `VisualizedVariableRenderer`: a visualized row, then its expanded children. `original` is the variable row it
@@ -334,7 +336,6 @@ impl Workbench {
         };
         let value_color = self.value_color(&Variable { value: description.to_owned(), ..Variable::default() });
         let group = gpui::SharedString::from(key.clone());
-        let focused = self.debug_view.focused_row.as_deref() == Some(key.as_str());
         let mut row = self
             .debug_row(key.clone(), depth, expandable.then_some(expanded), self.debug_view.selected.as_deref() == Some(key.as_str()), list_focused, cx)
             .group(group.clone())
@@ -350,7 +351,7 @@ impl Workbench {
                     .child(div().ml(px(6.)).text_color(value_color).overflow_hidden().text_ellipsis().child(description.to_owned())),
             );
         if let Some(original) = original.cloned() {
-            row = row.child(self.remove_visualizer_action(&key, original, &group, focused, cx));
+            row = row.child(self.remove_visualizer_action(&key, original, self.row_shows_actions(&key), cx));
         }
         let can_edit = item["canEdit"] == true;
         let (row_key, tree) = (key.clone(), tree_id.to_owned());
