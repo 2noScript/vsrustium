@@ -37,7 +37,14 @@ jobs:
           toolchain: stable
       - run: bun port/tools/ledger-check.ts
       - run: bun test port/tools
+      - run: bun port/tools/docs-check.ts
       - run: port/tools/check-licenses
+      # native/deny.toml has the ignored advisories, each with its reason.
+      - uses: EmbarkStudios/cargo-deny-action@bb137d7af7e4fb67e5f82a49c4fce4fad40782fe # v2.0.20
+        with:
+          manifest-path: native/Cargo.toml
+          arguments: --locked
+          command: check advisories
 
   test:
     name: test (${{ matrix.os }} ${{ matrix.arch }})
@@ -77,6 +84,11 @@ jobs:
         run: git config --global core.autocrlf false && git config --global core.longpaths true
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
       - uses: ./.github/actions/setup
+      # clippy::undocumented_unsafe_blocks (native/Cargo.toml); every other clippy lint is off. The crates without
+      # unsafe code forbid it, which the build itself checks (docs/memory-safety.md).
+      - name: unsafe blocks have a SAFETY comment
+        working-directory: native
+        run: cargo clippy -p app -p exthost --all-targets --locked -- -A clippy::all
       - name: cargo test
         working-directory: native
         # The dialog, keyboard and system-wide keybinding tests open X11 windows; GPUI's headless renderer uses Mesa's Vulkan.
