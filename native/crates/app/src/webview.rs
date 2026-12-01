@@ -16,6 +16,10 @@ mod macos;
 pub use linux::{ClipView, Retained, Webview, gpui_x_window, pump_gtk, place, supported};
 #[cfg(target_os = "macos")]
 pub use macos::{ClipView, Retained, Webview, place, supported};
+#[cfg(target_os = "windows")]
+mod windows;
+#[cfg(target_os = "windows")]
+pub use windows::{ClipView, Retained, Webview, place, supported};
 
 /// common/webview.ts `webviewRootResourceAuthority`.
 const RESOURCE_AUTHORITY: &str = "vscode-resource.vscode-cdn.net";

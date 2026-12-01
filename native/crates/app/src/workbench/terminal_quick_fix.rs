@@ -187,13 +187,21 @@ impl Workbench {
         let Some(command_line) = self.terminal_view.quick_fixes.shown.get(&id).and_then(|shown| self.terminal_view.instance(id)?.commands.get(shown.command)).map(|command| command.command.clone()) else { return };
         let port = port.to_owned();
         let killed = cx.background_executor().spawn(async move {
+            #[cfg(unix)]
             let listing = std::process::Command::new("lsof").args(["-nP", "-iTCP", "-sTCP:LISTEN"]).output().ok()?;
+            #[cfg(windows)]
+            let listing = std::process::Command::new("netstat").arg("-ano").output().ok()?;
             let listing = String::from_utf8_lossy(&listing.stdout).into_owned();
             let line = listing.lines().find(|line| line.contains(&port) && !line.trim().is_empty())?;
             // ptyService.ts `capturePid`: the first number with blanks around it.
             let pid: i32 = line.split_whitespace().find_map(|field| field.parse().ok())?;
             // SAFETY: kill(2) with a pid and SIGTERM has no memory effects.
-            unsafe { libc::kill(pid, libc::SIGTERM) };
+            #[cfg(unix)]
+            unsafe {
+                libc::kill(pid, libc::SIGTERM)
+            };
+            #[cfg(windows)]
+            let _ = crate::ps::kill(pid as u32);
             Some(())
         });
         cx.spawn_in(window, async move |workbench, cx| {

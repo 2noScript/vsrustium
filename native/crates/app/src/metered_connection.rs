@@ -72,6 +72,10 @@ pub fn watch(updates: UnboundedSender<bool>) {
     });
 }
 
+// shortcut: never metered on Windows yet; port/ledger.md M24 row app/src/metered_connection.rs:57 (INetworkCostManager).
+#[cfg(target_os = "windows")]
+pub fn watch(_updates: UnboundedSender<bool>) {}
+
 /// `AbstractMeteredConnectionService`: `on` always, `off` never, `auto` (or any other value) the OS state.
 pub fn is_metered(setting: Option<&str>, os_metered: bool) -> bool {
     setting == Some("on") || (setting != Some("off") && os_metered)

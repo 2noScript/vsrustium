@@ -1,17 +1,30 @@
 //! node-pty's unix `spawn` (pty.cc `PtyFork`): the shell runs in a new session whose controlling terminal is a fresh
 //! PTY; its output is read on a thread and its exit is waited for on another.
 
+#[cfg(unix)]
 use std::collections::HashMap;
 #[cfg(target_os = "macos")]
 use std::ffi::CStr;
+#[cfg(unix)]
 use std::fs::File;
+#[cfg(unix)]
 use std::io::{self, Read, Write};
+#[cfg(unix)]
 use std::os::fd::{AsRawFd, FromRawFd, OwnedFd};
+#[cfg(unix)]
 use std::os::unix::process::CommandExt;
+#[cfg(unix)]
 use std::path::Path;
+#[cfg(unix)]
 use std::process::{Command, Stdio};
 
+#[cfg(unix)]
 use futures::channel::mpsc::UnboundedSender;
+
+#[cfg(windows)]
+mod conpty;
+#[cfg(windows)]
+pub use conpty::Pty;
 
 pub enum PtyEvent {
     Data(Vec<u8>),
@@ -19,11 +32,13 @@ pub enum PtyEvent {
     Exit(Option<i32>),
 }
 
+#[cfg(unix)]
 pub struct Pty {
     master: File,
     pub pid: i32,
 }
 
+#[cfg(unix)]
 impl Pty {
     pub fn spawn(executable: &Path, args: &[String], cwd: &Path, env: &HashMap<String, String>, cols: u16, rows: u16, events: UnboundedSender<PtyEvent>) -> io::Result<Pty> {
         let (master, slave) = open_pty(cols, rows)?;
@@ -154,12 +169,14 @@ impl Pty {
     }
 }
 
+#[cfg(unix)]
 impl Drop for Pty {
     fn drop(&mut self) {
         self.kill(libc::SIGHUP);
     }
 }
 
+#[cfg(unix)]
 fn open_pty(cols: u16, rows: u16) -> io::Result<(OwnedFd, OwnedFd)> {
     let (mut master, mut slave) = (0, 0);
     let mut size = libc::winsize { ws_row: rows, ws_col: cols, ws_xpixel: 0, ws_ypixel: 0 };
@@ -177,4 +194,73 @@ fn open_pty(cols: u16, rows: u16) -> io::Result<(OwnedFd, OwnedFd)> {
         unsafe { libc::fcntl(fd, libc::F_SETFD, libc::FD_CLOEXEC) };
     }
     Ok((master, slave))
+}
+
+/// node-pty windowsPtyAgent.ts `argsToCommandLine`: the file and its arguments quoted as the MSVC runtime parses
+/// a command line.
+#[cfg(any(windows, test))]
+fn args_to_command_line(file: &str, args: &[String]) -> String {
+    let mut result = String::new();
+    for (index, arg) in std::iter::once(file).chain(args.iter().map(String::as_str)).enumerate() {
+        if index > 0 {
+            result.push(' ');
+        }
+        let (starts, ends) = (arg.starts_with('"'), arg.ends_with('"'));
+        let lopsided = starts != ends;
+        let unquoted = !starts && !ends;
+        let quote = arg.is_empty() || (arg.contains(' ') || arg.contains('\t')) && arg.chars().count() > 1 && (lopsided || unquoted);
+        if quote {
+            result.push('"');
+        }
+        let mut backslashes = 0;
+        for char in arg.chars() {
+            match char {
+                '\\' => backslashes += 1,
+                '"' => {
+                    result.push_str(&"\\".repeat(backslashes * 2 + 1));
+                    result.push('"');
+                    backslashes = 0;
+                }
+                char => {
+                    result.push_str(&"\\".repeat(backslashes));
+                    backslashes = 0;
+                    result.push(char);
+                }
+            }
+        }
+        if quote {
+            result.push_str(&"\\".repeat(backslashes * 2));
+            result.push('"');
+        } else {
+            result.push_str(&"\\".repeat(backslashes));
+        }
+    }
+    result
+}
+
+#[cfg(test)]
+mod tests {
+    use super::args_to_command_line;
+
+    fn line(file: &str, args: &[&str]) -> String {
+        args_to_command_line(file, &args.iter().map(|arg| arg.to_string()).collect::<Vec<_>>())
+    }
+
+    /// Each expected line is what node-pty 1.x lib/windowsPtyAgent.js `argsToCommandLine` returns for the same input.
+    #[test]
+    fn args_to_command_line_quotes_as_node_pty() {
+        assert_eq!(line("file", &[]), "file");
+        assert_eq!(line("file", &["foo"]), "file foo");
+        assert_eq!(line("file", &["foo", "bar"]), "file foo bar");
+        assert_eq!(line("file", &[""]), r#"file """#);
+        assert_eq!(line("file", &["foo bar"]), r#"file "foo bar""#);
+        assert_eq!(line("file", &["foo\tbar"]), "file \"foo\tbar\"");
+        assert_eq!(line("file", &[r#""foo bar""#]), r#"file \"foo bar\""#);
+        assert_eq!(line("file", &[r#"foo"bar"#]), r#"file foo\"bar"#);
+        assert_eq!(line("file", &[r#""foo bar"#]), r#"file "\"foo bar""#);
+        assert_eq!(line("file", &[r#"foo\bar"#]), r#"file foo\bar"#);
+        assert_eq!(line("file", &[r#"foo\ bar\"#]), r#"file "foo\ bar\\""#);
+        assert_eq!(line("file", &[r#"foo\"bar"#]), r#"file foo\\\"bar"#);
+        assert_eq!(line("C:\\Program Files\\pwsh.exe", &["-NoLogo"]), r#""C:\Program Files\pwsh.exe" -NoLogo"#);
+    }
 }

@@ -141,6 +141,12 @@ fn os_locale() -> String {
     }
 }
 
+// shortcut: en-US until the Windows UI language is read; port/ledger.md M24 row app/src/nls.rs:146 (GetUserPreferredUILanguages).
+#[cfg(target_os = "windows")]
+fn os_locale() -> String {
+    "en-US".to_owned()
+}
+
 pub fn process_zh_locale(locale: &str) -> String {
     if !locale.starts_with("zh") {
         return locale.to_owned();

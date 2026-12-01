@@ -142,6 +142,9 @@ impl Workbench {
             _ => objc2_app_kit::NSWorkspace::sharedWorkspace().accessibilityDisplayShouldReduceMotion(),
             #[cfg(target_os = "linux")]
             _ => crate::power::animations_disabled(),
+            // shortcut: motion never reduced by the OS yet; port/ledger.md M24 row app/src/workbench/accessibility.rs:531.
+            #[cfg(target_os = "windows")]
+            _ => false,
         }
     }
 
@@ -549,6 +552,15 @@ pub(crate) fn screen_reader_running() -> bool {
 pub(crate) fn screen_reader_running() -> bool {
     SCREEN_READER_ENABLED.load(std::sync::atomic::Ordering::Relaxed)
 }
+
+// shortcut: no screen reader detection on Windows yet; port/ledger.md M24 row app/src/workbench/accessibility.rs:531.
+#[cfg(target_os = "windows")]
+pub(crate) fn screen_reader_running() -> bool {
+    false
+}
+
+#[cfg(target_os = "windows")]
+pub(crate) fn watch_assistive_apps(_cx: &mut gpui::App) {}
 
 #[cfg(target_os = "linux")]
 static SCREEN_READER_ENABLED: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);

@@ -238,7 +238,19 @@ fn active_guide_nodes(rows: &[Row], active: &[RowId]) -> HashSet<RowId> {
     nodes
 }
 
+/// Node's `os.constants.signals.SIGKILL`, the same number on every platform.
+const SIGKILL: i32 = 9;
+
 /// nativeHostMainService.ts `killProcess`: `process.kill(pid, signal)`.
+#[cfg(windows)]
+fn kill(pid: u32, _signal: i32) {
+    if let Err(error) = crate::ps::kill(pid) {
+        eprintln!("[processExplorer] kill {pid}: {error}");
+    }
+}
+
+/// nativeHostMainService.ts `killProcess`: `process.kill(pid, signal)`.
+#[cfg(unix)]
 fn kill(pid: u32, signal: i32) {
     if unsafe { libc::kill(pid as i32, signal) } != 0 {
         eprintln!("[processExplorer] kill {pid}: {}", std::io::Error::last_os_error());
@@ -294,6 +306,9 @@ impl ProcessExplorer {
         let total_memory = NSProcessInfo::processInfo().physicalMemory() as f64;
         #[cfg(target_os = "linux")]
         let total_memory = unsafe { libc::sysconf(libc::_SC_PHYS_PAGES) as f64 * libc::sysconf(libc::_SC_PAGESIZE) as f64 };
+        // ps::list_processes on Windows reads no memory yet.
+        #[cfg(target_os = "windows")]
+        let total_memory = 0.;
         // `update`: `ps` runs off the main thread, the next run 1 s after the last one ended.
         let refresh = cx.spawn(async move |explorer, cx| {
             loop {
@@ -483,7 +498,7 @@ impl ProcessExplorer {
         self.hide_menu(window, cx);
         match command {
             MenuCommand::Kill => kill(pid, libc::SIGTERM),
-            MenuCommand::ForceKill => kill(pid, libc::SIGKILL),
+            MenuCommand::ForceKill => kill(pid, SIGKILL),
             MenuCommand::Copy => {
                 let mut pids = self.selected_pids();
                 // A right-clicked row outside the selection is copied alone.

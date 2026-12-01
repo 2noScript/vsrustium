@@ -27,6 +27,9 @@ pub fn sources(home: &Path) -> Vec<Source> {
     // shortcut: ignores XDG_CONFIG_HOME, read it when a user moves ~/.config.
     #[cfg(target_os = "linux")]
     let support = home.join(".config");
+    // shortcut: the default %APPDATA%, not FOLDERID_RoamingAppData; read it when a user moves AppData.
+    #[cfg(target_os = "windows")]
+    let support = home.join("AppData").join("Roaming");
     let source = |name, folder: &str, extensions: &str| Source { name, user_dir: support.join(folder).join("User"), extensions_dir: home.join(extensions).join("extensions") };
     let all = [source("VS Code", "Code", ".vscode"), source("Cursor", "Cursor", ".cursor"), source("VSCodium", "VSCodium", ".vscode-oss")];
     all.into_iter().filter(|source| source.user_dir.is_dir() || source.extensions_dir.is_dir()).collect()

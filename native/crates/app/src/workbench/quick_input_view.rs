@@ -1226,6 +1226,9 @@ fn system_reduces_transparency() -> bool {
     // shortcut: the Linux desktop's reduced transparency is not read; read it when a Linux user needs it.
     #[cfg(target_os = "linux")]
     return false;
+    // shortcut: Windows' transparency effects setting is not read; port/ledger.md M24 row app/src/workbench/accessibility.rs:531.
+    #[cfg(target_os = "windows")]
+    return false;
 }
 
 #[cfg(test)]

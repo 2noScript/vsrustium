@@ -104,6 +104,7 @@ mod ghost_text;
 mod language_detection;
 mod encoding_guess;
 mod settings_editor;
+#[cfg(unix)]
 mod shell_env;
 mod settings_import;
 mod smart_snippet_inserter;
@@ -127,6 +128,8 @@ mod variables;
 mod webview;
 mod uri;
 mod user_data_profile;
+#[cfg(target_os = "windows")]
+mod win32;
 mod windows_state;
 mod workbench;
 mod workspace_trust;
@@ -183,7 +186,7 @@ fn main() -> anyhow::Result<()> {
     // checkout they are the VS Code tree (VSCODE_SRC, native/vscode_src.rs).
     #[cfg(target_os = "macos")]
     let bundled = std::env::current_exe()?.parent().and_then(|macos| macos.parent()).map(|contents| contents.join("Resources/app"));
-    #[cfg(target_os = "linux")]
+    #[cfg(any(target_os = "linux", target_os = "windows"))]
     let bundled = std::env::current_exe()?.parent().map(|root| root.join("resources/app"));
     let bundled = bundled.filter(|app| app.join("product.json").is_file());
     // process.ts `cwd()`: cli.rs passes its folder in `VSCODE_CWD`, `open` starts the app in `/`.
@@ -975,6 +978,7 @@ fn open_shared_storage(shared_data: Option<PathBuf>) -> anyhow::Result<storage::
 
 /// main.ts `resolveShellEnv` merged into `process.env`: a Dock launch gets the login shell's PATH for the host,
 /// terminals and tasks. Runs before any thread starts, so changing the environment is sound.
+#[cfg(unix)]
 fn apply_shell_env(force_disable: bool, user_data: &Path) -> Option<String> {
     let env: std::collections::HashMap<String, String> = std::env::vars_os().filter_map(|(key, value)| Some((key.into_string().ok()?, value.into_string().ok()?))).collect();
     let user_settings = Settings::load(Registry::with_extensions(&[]), user_data.join("User"), None);
@@ -993,6 +997,12 @@ fn apply_shell_env(force_disable: bool, user_data: &Path) -> Option<String> {
         }
         None => None,
     }
+}
+
+/// shellEnv.ts `getResolvedShellEnv` skips Windows: the process environment stays as it is.
+#[cfg(windows)]
+fn apply_shell_env(_force_disable: bool, _user_data: &Path) -> Option<String> {
+    None
 }
 
 /// The built-in extensions: `VSCODE_GPUI_EXTENSIONS` (a checkout's set) or `<app root>/extensions`, then the dev

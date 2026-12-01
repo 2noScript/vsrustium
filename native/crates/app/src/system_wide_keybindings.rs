@@ -18,6 +18,10 @@ mod macos;
 pub use linux::HotKeys;
 #[cfg(target_os = "macos")]
 pub use macos::HotKeys;
+#[cfg(target_os = "windows")]
+mod windows;
+#[cfg(target_os = "windows")]
+pub use windows::HotKeys;
 
 #[derive(Clone, Debug, PartialEq)]
 pub struct Candidate {

@@ -8,10 +8,10 @@ use std::sync::{LazyLock, OnceLock};
 use serde_json::Value;
 
 /// Where a packaged app keeps its files: VSRustium.app/Contents/Resources/app (package-app), or
-/// resources/app beside the binary in the Linux folder (package-linux), as VS Code's builds.
+/// resources/app beside the binary in the Linux and Windows folders (package-linux, package-windows), as VS Code's builds.
 #[cfg(target_os = "macos")]
 pub const BUNDLED_APP: &str = "Contents/Resources/app";
-#[cfg(target_os = "linux")]
+#[cfg(any(target_os = "linux", target_os = "windows"))]
 pub const BUNDLED_APP: &str = "resources/app";
 
 /// Whether `app_root` is a packaged app's, not the VS Code tree a checkout run reads.

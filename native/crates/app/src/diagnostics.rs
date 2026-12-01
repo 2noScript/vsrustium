@@ -344,6 +344,25 @@ pub fn machine() -> Machine {
     }
 }
 
+/// The running machine, as Node's `os` reports it on Windows.
+// shortcut: only the type, arch and CPU count; port/ledger.md M24 row app/src/diagnostics.rs:308 (GetSystemInfo,
+// GlobalMemoryStatusEx, RtlGetVersion and the processor name from the registry, as libuv win/util.c).
+#[cfg(target_os = "windows")]
+pub fn machine() -> Machine {
+    Machine {
+        os_type: "Windows_NT".into(),
+        arch: node_arch(),
+        release: String::new(),
+        cpu_model: String::new(),
+        cpu_count: std::thread::available_parallelism().map_or(0, usize::from),
+        cpu_speed: 0,
+        total_memory: 0.,
+        free_memory: 0.,
+        load_average: load_average(),
+        vm_hint: virtual_machine_hint(),
+    }
+}
+
 /// The value of the first `key: value` line of a `/proc` file.
 #[cfg(any(target_os = "linux", test))]
 fn proc_field<'a>(text: &'a str, key: &str) -> Option<&'a str> {
@@ -360,6 +379,13 @@ fn node_arch() -> String {
     std::env::consts::ARCH.replace("aarch64", "arm64").replace("x86_64", "x64")
 }
 
+/// Node's `os.loadavg()` is `[0, 0, 0]` on Windows.
+#[cfg(target_os = "windows")]
+fn load_average() -> [f64; 3] {
+    [0.; 3]
+}
+
+#[cfg(unix)]
 fn load_average() -> [f64; 3] {
     let mut load_average = [0f64; 3];
     // SAFETY: getloadavg writes at most the 3 elements it is given.
@@ -381,6 +407,13 @@ fn virtual_machine_hint() -> f64 {
 
 /// Node's `os.networkInterfaces()` flattened: one entry per IPv4 or IPv6 address with its interface's MAC and
 /// whether it is a loopback (`internal`).
+// shortcut: none on Windows yet, so the hint is 0; port/ledger.md M24 row app/src/diagnostics.rs:308 (GetAdaptersAddresses).
+#[cfg(target_os = "windows")]
+fn network_interfaces() -> Vec<(String, bool)> {
+    Vec::new()
+}
+
+#[cfg(unix)]
 fn network_interfaces() -> Vec<(String, bool)> {
     let mut macs: HashMap<String, String> = HashMap::new();
     let mut addresses: Vec<(String, bool)> = Vec::new();

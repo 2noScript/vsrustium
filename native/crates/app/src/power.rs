@@ -18,6 +18,12 @@ pub use linux::{animations_disabled, on_battery_power, system_idle_time, thermal
 use macos::{Assertion, create_assertion, release_assertion, screen_locked};
 #[cfg(target_os = "macos")]
 pub use macos::{on_battery_power, system_idle_time, thermal_state, watch, watch_accessibility_display};
+#[cfg(target_os = "windows")]
+mod windows;
+#[cfg(target_os = "windows")]
+use windows::{Assertion, create_assertion, release_assertion, screen_locked};
+#[cfg(target_os = "windows")]
+pub use windows::{on_battery_power, system_idle_time, thermal_state, watch, watch_accessibility_display};
 
 /// powerMonitor.getSystemIdleState (Chromium `CalculateIdleState`): locked first, then idle past the threshold.
 pub fn system_idle_state(threshold: u64) -> &'static str {

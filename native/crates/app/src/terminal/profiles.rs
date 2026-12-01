@@ -129,12 +129,19 @@ pub fn system_shell(env: &HashMap<String, String>) -> String {
     if shell == "/bin/false" { "/bin/bash".into() } else { shell }
 }
 
+#[cfg(unix)]
 fn login_shell() -> Option<String> {
     let entry = unsafe { libc::getpwuid(libc::getuid()) };
     if entry.is_null() || unsafe { (*entry).pw_shell.is_null() } {
         return None;
     }
     Some(unsafe { std::ffi::CStr::from_ptr((*entry).pw_shell) }.to_string_lossy().into_owned())
+}
+
+// shortcut: no PowerShell detection yet (shell.ts `getSystemShellWindows`), so $SHELL or sh; port/ledger.md M24 row app/src/terminal/profiles.rs:133.
+#[cfg(windows)]
+fn login_shell() -> Option<String> {
+    None
 }
 
 #[cfg(test)]

@@ -411,6 +411,11 @@ fn set_always_on_top(window: &Window, on_top: bool) {
     crate::dialog::ns_window(window).setLevel(if on_top { NSFloatingWindowLevel } else { NSNormalWindowLevel });
 }
 
+#[cfg(target_os = "windows")]
+pub(super) use crate::win32::is_always_on_top;
+#[cfg(target_os = "windows")]
+use crate::win32::set_always_on_top;
+
 #[cfg(target_os = "linux")]
 thread_local! {
     /// The windows set always on top: Chromium's X11 and Wayland windows keep the z-order level they were given and

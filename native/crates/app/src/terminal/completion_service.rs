@@ -347,7 +347,6 @@ struct Child {
 /// The children of `folder` in readdir order, as the disk provider lists them. A dangling link is neither a file nor a
 /// folder and is left out.
 fn read_children(folder: &str) -> Option<Vec<Child>> {
-    use std::os::unix::fs::PermissionsExt;
     let mut children = Vec::new();
     for entry in fs::read_dir(folder).ok()?.flatten() {
         let name = entry.file_name().to_string_lossy().into_owned();
@@ -357,9 +356,20 @@ fn read_children(folder: &str) -> Option<Vec<Child>> {
             continue;
         }
         let is_symbolic_link = fs::symlink_metadata(&path).is_ok_and(|link| link.file_type().is_symlink());
-        children.push(Child { name, path, is_directory: metadata.is_dir(), is_symbolic_link, executable: metadata.permissions().mode() & 0o111 != 0 });
+        children.push(Child { name, path, is_directory: metadata.is_dir(), is_symbolic_link, executable: executable(&metadata) });
     }
     Some(children)
+}
+
+#[cfg(unix)]
+fn executable(metadata: &fs::Metadata) -> bool {
+    std::os::unix::fs::PermissionsExt::mode(&metadata.permissions()) & 0o111 != 0
+}
+
+/// terminalCompletionService.ts filters the command position by the executable bit only with Unix-style paths.
+#[cfg(windows)]
+fn executable(_metadata: &fs::Metadata) -> bool {
+    true
 }
 
 /// `getFriendlyPath`: `getUriLabel(uri, { noPrefix: true })`, which on macOS and Linux is the normalized path

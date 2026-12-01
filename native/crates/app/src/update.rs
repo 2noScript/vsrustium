@@ -364,7 +364,7 @@ impl UpdateService {
     /// The connection turned metered during an automatic check: `deferAutomaticDownload`, as the darwin flow's
     /// check without download (`checkForUpdateNoDownload`).
     fn found_update(&mut self, update: Update, explicit: bool, cx: &mut Context<Self>) {
-        if cfg!(target_os = "linux") {
+        if cfg!(any(target_os = "linux", target_os = "windows")) {
             self.set_state(State::AvailableForDownload { update }, cx);
             return;
         }
@@ -386,7 +386,8 @@ impl UpdateService {
             self.deferred = true;
             return;
         }
-        if cfg!(target_os = "linux") {
+        // Windows as Linux until the user setup updates in place (port/ledger.md decision "Windows updates").
+        if cfg!(any(target_os = "linux", target_os = "windows")) {
             // updateService.linux.ts: the package type is unknown, so product.json `downloadUrl` beats the archive.
             let download_url = crate::product::get("downloadUrl").as_str().filter(|url| !url.is_empty()).unwrap_or(&update.url).to_owned();
             cx.open_url(&download_url);
@@ -474,9 +475,8 @@ impl UpdateService {
 
 /// Squirrel's read-only check (macOS), then the feed.
 fn find_update(config: &Config, channel: &str) -> anyhow::Result<Option<Update>> {
-    if cfg!(target_os = "macos") {
-        install::check_writable(&config.bundle)?;
-    }
+    #[cfg(target_os = "macos")]
+    install::check_writable(&config.bundle)?;
     let url = feed_url(&config.update_url, exthost::gallery::CURRENT_TARGET_PLATFORM, channel);
     let (status, body) = fetch_feed(&url)?;
     if status != 200 {

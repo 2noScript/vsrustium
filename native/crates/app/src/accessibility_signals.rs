@@ -2,6 +2,7 @@
 //! `checkEnabledState`, the volume, and playback of the upstream mp3 files through NSSound, on Linux through
 //! PipeWire's or PulseAudio's player.
 
+#[cfg(unix)]
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
 
@@ -101,6 +102,7 @@ pub fn volume_percent(setting: &Value) -> f64 {
 /// `AccessibilitySignalService.playSound`: one NSSound per file, kept and replayed from the start as the service
 /// keeps its `HTMLAudioElement`s.
 pub struct SoundPlayer {
+    #[cfg_attr(target_os = "windows", expect(dead_code, reason = "no player on Windows yet"))]
     media: PathBuf,
     #[cfg(target_os = "macos")]
     sounds: HashMap<&'static str, Retained<NSSound>>,
@@ -138,6 +140,10 @@ impl SoundPlayer {
             Err(error) => eprintln!("Error while playing sound: {error} ({})", path.display()),
         }
     }
+
+    // shortcut: no sound on Windows yet; port/ledger.md M24 row app/src/accessibility_signals.rs:107.
+    #[cfg(target_os = "windows")]
+    pub fn play(&mut self, _file_name: &'static str, _volume_percent: f64) {}
 
     #[cfg(target_os = "macos")]
     pub fn play(&mut self, file_name: &'static str, volume_percent: f64) {

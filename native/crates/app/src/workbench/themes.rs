@@ -49,6 +49,14 @@ pub fn host_color_scheme(cx: &gpui::App) -> HostColorScheme {
     HostColorScheme { dark, high_contrast: false }
 }
 
+/// Electron on Windows: dark from the system's app theme, which GPUI reads and watches.
+// shortcut: never high contrast yet; port/ledger.md M24 row app/src/workbench/accessibility.rs:531 (SPI_GETHIGHCONTRAST).
+#[cfg(target_os = "windows")]
+pub fn host_color_scheme(cx: &gpui::App) -> HostColorScheme {
+    let dark = matches!(cx.window_appearance(), gpui::WindowAppearance::Dark | gpui::WindowAppearance::VibrantDark);
+    HostColorScheme { dark, high_contrast: false }
+}
+
 /// themeConfiguration.ts `getColorThemeSettingId`: the setting that names the color theme for this host scheme.
 pub fn color_theme_setting_id(settings: &Settings, host: HostColorScheme) -> &'static str {
     let enabled = |key| settings.get_value(Some(key), &Default::default()) == Some(json!(true));

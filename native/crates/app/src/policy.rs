@@ -14,6 +14,10 @@ mod macos;
 pub use linux::{WATCHED_PATH, watch_policy_changes};
 #[cfg(target_os = "macos")]
 pub use macos::{WATCHED_PATH, watch_policy_changes};
+#[cfg(target_os = "windows")]
+mod windows;
+#[cfg(target_os = "windows")]
+pub use windows::{WATCHED_PATH, watch_policy_changes};
 
 /// product.json `darwinBundleIdentifier`.
 pub const BUNDLE_IDENTIFIER: &str = "com.rokartur.vsrustium";
@@ -21,7 +25,7 @@ pub const BUNDLE_IDENTIFIER: &str = "com.rokartur.vsrustium";
 /// `createWatcher(productName, policyDefinitions)`'s first update: the value of every policy the registry
 /// defines, read as the type `PolicyConfiguration.toPolicyDefinitionType` gives its setting.
 /// filePolicyService.ts on Linux reads any JSON value under a defined policy name: no bundle id, no type check.
-#[cfg_attr(target_os = "linux", allow(unused_variables))]
+#[cfg_attr(any(target_os = "linux", target_os = "windows"), allow(unused_variables))]
 pub fn read_native_policies(registry: &Registry, application: &str) -> PolicyValues {
     #[cfg(target_os = "linux")]
     let file = linux::read_policy_file(std::path::Path::new(WATCHED_PATH));
@@ -34,6 +38,8 @@ pub fn read_native_policies(registry: &Registry, application: &str) -> PolicyVal
         let value = file.get(&name).cloned();
         #[cfg(target_os = "macos")]
         let value = macos::read_preference(application, &name, kind);
+        #[cfg(target_os = "windows")]
+        let value: Option<Value> = None;
         if let Some(value) = value {
             values.insert(name, value);
         }

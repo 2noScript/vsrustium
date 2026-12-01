@@ -870,21 +870,33 @@ impl Workbench {
 /// diskFileSystemProvider.ts `toFileSystemProviderWriteError`: no permission on a file without the owner's write
 /// bit is `FILE_WRITE_LOCKED`.
 fn write_error(path: &Path, error: std::io::Error, tried_unlock: bool) -> SaveError {
-    use std::os::unix::fs::PermissionsExt;
     if error.kind() != std::io::ErrorKind::PermissionDenied {
         return SaveError::Other(error.to_string());
     }
     match std::fs::metadata(path) {
-        Ok(metadata) if metadata.permissions().mode() & 0o200 == 0 => SaveError::WriteLocked { tried_unlock },
+        Ok(metadata) if files::disk::write_locked(&metadata) => SaveError::WriteLocked { tried_unlock },
         _ => SaveError::PermissionDenied,
     }
 }
 
+#[cfg(unix)]
 fn unlock(path: &Path) -> std::io::Result<()> {
     use std::os::unix::fs::PermissionsExt;
     let mut permissions = std::fs::metadata(path)?.permissions();
     if permissions.mode() & 0o200 == 0 {
         permissions.set_mode(permissions.mode() | 0o200);
+        std::fs::set_permissions(path, permissions)?;
+    }
+    Ok(())
+}
+
+/// pfs.ts `unlock` on Windows: libuv's chmod clears the read-only attribute.
+#[cfg(windows)]
+fn unlock(path: &Path) -> std::io::Result<()> {
+    let mut permissions = std::fs::metadata(path)?.permissions();
+    if permissions.readonly() {
+        #[expect(clippy::permissions_set_readonly_false, reason = "only the read-only attribute, as libuv's chmod")]
+        permissions.set_readonly(false);
         std::fs::set_permissions(path, permissions)?;
     }
     Ok(())

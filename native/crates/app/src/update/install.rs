@@ -17,8 +17,8 @@ pub fn running_bundle() -> Option<PathBuf> {
     (bundle.extension()? == "app" && executable.parent()?.ends_with("Contents/MacOS")).then(|| bundle.to_path_buf())
 }
 
-/// The Linux archive's folder (port/tools/package-linux): the executable beside `resources/app`.
-#[cfg(target_os = "linux")]
+/// The Linux and Windows archive's folder (port/tools/package-linux): the executable beside `resources/app`.
+#[cfg(any(target_os = "linux", target_os = "windows"))]
 pub fn running_bundle() -> Option<PathBuf> {
     let folder = std::env::current_exe().ok()?.parent()?.to_path_buf();
     folder.join("resources/app").is_dir().then_some(folder)
@@ -33,6 +33,7 @@ pub fn shipit_dir() -> PathBuf {
 /// SQRLUpdater's check before it looks for updates: a bundle that cannot be replaced (a mounted disk image, App
 /// Translocation's read-only mount, a folder without write access) is never updated. Its message, as Electron
 /// joins the error's description and recovery suggestion.
+#[cfg(unix)]
 pub fn check_writable(bundle: &Path) -> anyhow::Result<()> {
     let writable = |path: &Path| {
         let path = std::ffi::CString::new(path.as_os_str().as_encoded_bytes()).expect("a path without NUL");
@@ -117,6 +118,7 @@ pub const APPLY_UPDATE: &str = "--apply-update";
 
 /// Starts the helper (ShipIt) from this executable, in its own process group so it outlives the app, logging to
 /// `ShipIt_stderr.log`. With `relaunch` it starts the app again with this process's arguments.
+#[cfg(unix)]
 pub fn spawn_helper(staged: &Path, installed: &Path, relaunch: bool) -> anyhow::Result<()> {
     use std::os::unix::process::CommandExt;
     let log = std::fs::OpenOptions::new().create(true).append(true).open(shipit_dir().join("ShipIt_stderr.log"))?;
@@ -154,6 +156,18 @@ pub fn apply_update(args: &[String]) -> anyhow::Result<()> {
     swapped
 }
 
+/// Windows updates are a download link (port/ledger.md decision "Windows updates"): no update is ever staged.
+#[cfg(windows)]
+pub fn spawn_helper(_staged: &Path, _installed: &Path, _relaunch: bool) -> anyhow::Result<()> {
+    bail!("updates are not installed in place on Windows")
+}
+
+#[cfg(windows)]
+fn wait_for_exit(_pid: u32) -> anyhow::Result<()> {
+    bail!("updates are not installed in place on Windows")
+}
+
+#[cfg(unix)]
 fn wait_for_exit(pid: libc::pid_t) -> anyhow::Result<()> {
     for _ in 0..3000 {
         if unsafe { libc::kill(pid, 0) } != 0 && std::io::Error::last_os_error().raw_os_error() == Some(libc::ESRCH) {

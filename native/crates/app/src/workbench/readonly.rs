@@ -3,7 +3,6 @@
 //! editor shows why it is read-only.
 
 use std::collections::HashMap;
-use std::os::unix::fs::PermissionsExt;
 use std::path::{Path, PathBuf};
 
 use gpui::Context;
@@ -125,7 +124,7 @@ impl Workbench {
         if self.resource_glob_matcher(&expression("files.readonlyInclude"))(path, None) {
             return (!self.resource_glob_matcher(&expression("files.readonlyExclude"))(path, None)).then_some(Readonly::Configured);
         }
-        let locked = || std::fs::metadata(path).is_ok_and(|stat| stat.permissions().mode() & 0o200 == 0);
+        let locked = || std::fs::metadata(path).is_ok_and(|stat| files::disk::write_locked(&stat));
         (scheme == "file" && self.setting("files.readonlyFromPermissions") == Value::Bool(true) && locked()).then_some(Readonly::Locked)
     }
 

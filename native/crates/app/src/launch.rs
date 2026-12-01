@@ -1,13 +1,18 @@
 //! launchMainService.ts and main.ts `claimInstance`: the first instance listens on `<user data>/<version>-main.sock`; a
 //! later start with the same user data hands its arguments and working directory to it and exits.
 
+#[cfg(unix)]
 use std::io::{BufRead, BufReader, Write};
+#[cfg(unix)]
 use std::os::unix::net::{UnixListener, UnixStream};
 use std::path::{Path, PathBuf};
 
 use futures::StreamExt;
-use futures::channel::mpsc::{UnboundedReceiver, unbounded};
+use futures::channel::mpsc::UnboundedReceiver;
+#[cfg(unix)]
+use futures::channel::mpsc::unbounded;
 use gpui::App;
+#[cfg(unix)]
 use serde_json::{Value, json};
 
 /// What a second instance sends: its command line, working directory and whether a terminal's `code` started it
@@ -24,6 +29,7 @@ pub fn socket_path(user_data: &Path) -> PathBuf {
 
 /// A second instance: true once the running one took the arguments. False when no instance listens (a stale socket is
 /// removed then, as main.ts does on `ECONNREFUSED`).
+#[cfg(unix)]
 pub fn send_to_running_instance(socket: &Path, args: &[String], cwd: &Path) -> bool {
     let Ok(mut stream) = UnixStream::connect(socket) else {
         let _ = std::fs::remove_file(socket);
@@ -39,6 +45,7 @@ pub fn send_to_running_instance(socket: &Path, args: &[String], cwd: &Path) -> b
 }
 
 /// `diagnosticsMainService.getMainDiagnostics` of the instance listening on `socket`; None when none listens.
+#[cfg(unix)]
 pub fn request_main_diagnostics(socket: &Path) -> Option<crate::diagnostics::MainDiagnostics> {
     let mut stream = UnixStream::connect(socket).ok()?;
     writeln!(stream, "{}", json!({ "status": true })).ok()?;
@@ -48,6 +55,7 @@ pub fn request_main_diagnostics(socket: &Path) -> Option<crate::diagnostics::Mai
 }
 
 /// The first instance: each second instance's launch, answered once it is read.
+#[cfg(unix)]
 pub fn listen(socket: &Path) -> Option<UnboundedReceiver<Launch>> {
     let listener = UnixListener::bind(socket).inspect_err(|error| eprintln!("[launch] listening on {}: {error}", socket.display())).ok()?;
     let (sender, receiver) = unbounded();
@@ -82,6 +90,22 @@ pub fn listen(socket: &Path) -> Option<UnboundedReceiver<Launch>> {
         })
         .expect("spawn the launch thread");
     Some(receiver)
+}
+
+// shortcut: every start is a first instance on Windows until main.ts `mainIPCHandle`'s named pipe is ported; port/ledger.md M24 row app/src/launch.rs:5.
+#[cfg(windows)]
+pub fn send_to_running_instance(_socket: &Path, _args: &[String], _cwd: &Path) -> bool {
+    false
+}
+
+#[cfg(windows)]
+pub fn request_main_diagnostics(_socket: &Path) -> Option<crate::diagnostics::MainDiagnostics> {
+    None
+}
+
+#[cfg(windows)]
+pub fn listen(_socket: &Path) -> Option<UnboundedReceiver<Launch>> {
+    None
 }
 
 /// Opens each launch until the app quits.
