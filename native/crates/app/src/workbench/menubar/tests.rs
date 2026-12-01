@@ -111,7 +111,7 @@ fn the_selection_menu_names_the_multi_cursor_modifier_it_switches_to(cx: &mut Te
 fn native_menus_show_keybindings_as_key_equivalents_or_in_the_label(cx: &mut TestAppContext) {
     let (workbench, cx) = workbench(None, cx);
     let menubar = cx.update(|window, cx| workbench.read(cx).menubar(window));
-    let (menus, key_equivalents) = native_menus(&menubar);
+    let (menus, key_equivalents) = cx.update(|_, cx| native_menus(&menubar, cx));
     let names: Vec<&str> = menus.iter().map(|menu| menu.name.as_ref()).collect();
     assert_eq!(names, ["VSRustium", "File", "Edit", "Selection", "View", "Go", "Window", "Help"]);
     let MenuItem::Action { name, .. } = &menus[0].items[0] else { panic!("About first") };
@@ -133,7 +133,7 @@ fn native_menus_show_keybindings_as_key_equivalents_or_in_the_label(cx: &mut Tes
     assert_eq!(name.as_ref(), "Color Theme [⌘K ⌘T]");
     let MenuItem::Action { name, .. } = &menus[4].items[0] else { panic!("Command Palette") };
     assert_eq!(name.as_ref(), "Command Palette…");
-    let keystrokes: Vec<String> = key_equivalents.iter().map(|binding| binding.keystrokes().iter().map(|keystroke| keystroke.unparse()).collect()).collect();
+    let keystrokes: Vec<String> = key_equivalents.iter().map(|binding| binding.keystrokes().iter().map(|keystroke| keystroke.unparse(crate::host_os())).collect()).collect();
     for keystroke in ["cmd-q", "cmd-s", "alt-cmd-s", "cmd-z", "cmd-shift-z", "cmd-a", "cmd-shift-p", "cmd-p"] {
         assert!(keystrokes.iter().any(|found| found == keystroke), "{keystroke} in {keystrokes:?}");
     }
@@ -146,7 +146,7 @@ fn the_app_menu_shows_the_update_state_after_about(cx: &mut TestAppContext) {
     let item = |state: crate::update::State, cx: &mut gpui::VisualTestContext| {
         workbench.update(cx, |workbench, _| workbench.update_state = state);
         let menubar = cx.update(|window, cx| workbench.read(cx).menubar(window));
-        let (menus, _) = native_menus(&menubar);
+        let (menus, _) = cx.update(|_, cx| native_menus(&menubar, cx));
         match &menus[0].items[1] {
             MenuItem::Action { name, .. } => name.to_string(),
             _ => "-".into(),
@@ -204,7 +204,7 @@ fn the_window_menu_has_always_on_top_and_switch_window(cx: &mut TestAppContext) 
     let (workbench, cx) = workbench(None, cx);
     let mut menubar = cx.update(|window, cx| workbench.read(cx).menubar(window));
     menubar.always_on_top = true;
-    let (menus, _) = native_menus(&menubar);
+    let (menus, _) = cx.update(|_, cx| native_menus(&menubar, cx));
     let window_menu = menus.iter().find(|menu| menu.name.as_ref() == "Window").unwrap();
     let items: Vec<(String, bool)> = window_menu
         .items
@@ -236,7 +236,7 @@ fn open_recent_lists_folders_then_files_before_more(cx: &mut TestAppContext) {
     let (folder, file) = (crate::uri::Uri::file("/tmp/a&b").fs_path(), crate::uri::Uri::file("/tmp/one.txt").fs_path());
     assert_eq!(menubar.recent.iter().map(|(label, _)| label.as_str()).collect::<Vec<_>>(), [folder.as_str(), file.as_str()]);
     assert_eq!(menubar.recent_workspaces, 1);
-    let (menus, _) = native_menus(&menubar);
+    let (menus, _) = cx.update(|_, cx| native_menus(&menubar, cx));
     let MenuItem::Submenu(recent) = menus[1].items.iter().find(|item| matches!(item, MenuItem::Submenu(menu) if menu.name.as_ref() == "Open Recent")).unwrap() else { unreachable!() };
     let names: Vec<String> = recent.items.iter().map(|item| match item {
         MenuItem::Action { name, .. } => name.to_string(),

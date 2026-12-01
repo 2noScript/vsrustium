@@ -3,9 +3,9 @@ use gpui::{Div, div, prelude::*, px};
 /// iconlabel.css `.label-description` after a 13px name: `font-size: 0.9em`, `margin-left: 0.5em` of its own size.
 /// It is an inline span, so the name's 13px strut sets its line box and baseline.
 pub(super) fn label_description() -> Div {
-    let mut description = div().ml(px(5.85)).text_size(px(11.7));
-    description.text_style().strut_size = Some(px(13.).into());
-    description
+    // shortcut: gpui-fast has no `strut_size` (our Wu patch 189efc4c454), so the line box follows the 11.7px text, not
+    // the name's 13px strut; port the strut with the Chromium text patches.
+    div().ml(px(5.85)).text_size(px(11.7))
 }
 
 #[cfg(test)]

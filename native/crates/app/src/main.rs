@@ -228,7 +228,7 @@ fn main() -> anyhow::Result<()> {
     let screenshot = flag_value("--screenshot").map(PathBuf::from);
     let screenshot_input = flag_value("--screenshot-input").unwrap_or_default();
     // Typed before the capture, as port/tools/ref-screenshot types KEYS into the reference.
-    let screenshot_keys: Vec<Keystroke> = flag_value("--screenshot-keys").unwrap_or_default().split_whitespace().map(Keystroke::parse).collect::<Result<_, _>>()?;
+    let screenshot_keys: Vec<Keystroke> = flag_value("--screenshot-keys").unwrap_or_default().split_whitespace().map(parse_keystroke).collect::<Result<_, _>>()?;
     // argvHelper.ts `parseMainProcessArgv`: an invalid `--goto` ends the start.
     let parsed = match argv::parse_and_validate(&args[1..]) {
         Ok((parsed, _)) => parsed,
@@ -854,6 +854,20 @@ const ACTIVATED_PREFIX: &str = "eager extensions activated: ";
 const HANDSHAKE_PREFIX: &str = "handshake done, pid ";
 const EXITED_LINE: &str = "extension host exited";
 
+/// The OS whose key conventions gpui-fast's keystroke parsing and printing take, before an `App` exists.
+fn host_os() -> gpui::OperatingSystem {
+    match () {
+        _ if cfg!(target_os = "macos") => gpui::OperatingSystem::Mac,
+        _ if cfg!(target_os = "windows") => gpui::OperatingSystem::Windows,
+        _ => gpui::OperatingSystem::Linux,
+    }
+}
+
+/// Wu's `Keystroke::parse`, which took `secondary-` as cmd on macOS and ctrl elsewhere.
+fn parse_keystroke(source: &str) -> Result<Keystroke, gpui::InvalidKeystrokeError> {
+    Keystroke::parse_with_os(source, host_os())
+}
+
 /// A step of `--screenshot-input`: `right X Y` (a right click), `move X Y` or `key KEYSTROKE`, in window points.
 fn screenshot_step(step: &str) -> anyhow::Result<gpui::PlatformInput> {
     let parts: Vec<&str> = step.split_whitespace().collect();
@@ -862,7 +876,7 @@ fn screenshot_step(step: &str) -> anyhow::Result<gpui::PlatformInput> {
     Ok(match parts[0] {
         "right" => gpui::PlatformInput::MouseDown(gpui::MouseDownEvent { button: gpui::MouseButton::Right, position: position()?, modifiers, click_count: 1, first_mouse: false }),
         "move" => gpui::PlatformInput::MouseMove(gpui::MouseMoveEvent { position: position()?, pressed_button: None, modifiers }),
-        "key" => gpui::PlatformInput::KeyDown(gpui::KeyDownEvent { keystroke: gpui::Keystroke::parse(parts.get(1).context("no key")?)?, is_held: false, prefer_character_input: false }),
+        "key" => gpui::PlatformInput::KeyDown(gpui::KeyDownEvent { keystroke: parse_keystroke(parts.get(1).context("no key")?)?, is_held: false, prefer_character_input: false }),
         other => anyhow::bail!("unknown step {other}"),
     })
 }

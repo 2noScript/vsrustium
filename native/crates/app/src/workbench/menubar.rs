@@ -10,7 +10,7 @@ use std::cell::Cell;
 use std::rc::Rc;
 
 use gpui::{
-    Action, AnyWindowHandle, App, Bounds, Context, Div, InteractiveElement, KeyBinding, Menu, MenuItem, MouseButton, OsAction, ParentElement, Pixels, Rgba, SharedString, Styled, SystemMenuType, Window, WindowControlArea, actions, div, px,
+    Action, AnyWindowHandle, App, Bounds, Context, Div, InteractiveElement, KeyBinding, KeyBindingContextPredicate, Menu, MenuItem, MouseButton, OsAction, ParentElement, Pixels, Rgba, SharedString, Styled, SystemMenuType, Window, WindowControlArea, actions, div, px,
 };
 #[cfg(target_os = "macos")]
 use objc2::{MainThreadMarker, sel};
@@ -190,7 +190,7 @@ impl Workbench {
         if self.installed_menubar.as_ref() == Some(&menubar) {
             return;
         }
-        let (menus, key_equivalents) = native_menus(&menubar);
+        let (menus, key_equivalents) = native_menus(&menubar, cx);
         cx.clear_key_bindings();
         cx.bind_keys(key_equivalents);
         cx.set_menus(menus);
@@ -317,19 +317,19 @@ fn collect_command_ids(actions: &[MenuAction], ids: &mut Vec<String>) {
 }
 
 /// `Menubar.install`: the app menu, the workbench's menus, then the Window menu before Help.
-fn native_menus(menubar: &Menubar) -> (Vec<Menu>, Vec<KeyBinding>) {
+fn native_menus(menubar: &Menubar, cx: &App) -> (Vec<Menu>, Vec<KeyBinding>) {
     let mut key_equivalents = vec![
         KeyBinding::new("cmd-h", Hide, Some(MENU_KEY_EQUIVALENT)),
         KeyBinding::new("alt-cmd-h", HideOthers, Some(MENU_KEY_EQUIVALENT)),
     ];
     let name = crate::product::name_long();
-    let mut app_items = vec![native_command("workbench.action.showAboutDialog", &main_label("mAbout", "About {0}").replace("{0}", name), true, false, menubar, &mut key_equivalents)];
+    let mut app_items = vec![native_command("workbench.action.showAboutDialog", &main_label("mAbout", "About {0}").replace("{0}", name), true, false, menubar, &mut key_equivalents, cx)];
     if let Some((title, id, enabled)) = &menubar.update_item {
-        app_items.push(native_command(id, title, *enabled, false, menubar, &mut key_equivalents));
+        app_items.push(native_command(id, title, *enabled, false, menubar, &mut key_equivalents, cx));
     }
     if let Some((_, preferences)) = menubar.menus.iter().find(|(title, _)| title == "Preferences") {
         app_items.push(MenuItem::separator());
-        app_items.push(MenuItem::submenu(Menu::new(native_label(&main_label("miPreferences", "&&Preferences"))).items(native_items(preferences, menubar, &mut key_equivalents))));
+        app_items.push(MenuItem::submenu(Menu::new(native_label(&main_label("miPreferences", "&&Preferences"))).items(native_items(preferences, menubar, &mut key_equivalents, cx))));
         app_items.push(MenuItem::separator());
     }
     app_items.extend([
@@ -339,15 +339,17 @@ fn native_menus(menubar: &Menubar) -> (Vec<Menu>, Vec<KeyBinding>) {
         MenuItem::action(main_label("mHideOthers", "Hide Others"), HideOthers),
         MenuItem::action(main_label("mShowAll", "Show All"), ShowAll),
         MenuItem::separator(),
-        native_command("workbench.action.quit", &main_label("miQuit", "Quit {0}").replace("{0}", name), true, false, menubar, &mut key_equivalents),
+        native_command("workbench.action.quit", &main_label("miQuit", "Quit {0}").replace("{0}", name), true, false, menubar, &mut key_equivalents, cx),
     ]);
     let mut menus = vec![Menu::new(name).items(app_items)];
     // menubar.ts `setMacWindowMenu`: fix_up_app_kit_menus adds the AppKit role items around these.
+    // shortcut: gpui-fast's gpui_macos makes the menu titled "Window" the windows menu (Wu took `Menu::window_menu`), so a
+    // translated title loses the open-window list; flag it in gpui_macos when a language pack is verified.
     let window_menu = |key_equivalents: &mut Vec<KeyBinding>| {
-        Menu::new(main_label("mWindow", "Window")).window_menu(true).items([
-            native_command("workbench.action.toggleWindowAlwaysOnTop", &main_label("mAlwaysOnTop", "Always on Top"), true, menubar.always_on_top, menubar, key_equivalents),
+        Menu::new(main_label("mWindow", "Window")).items([
+            native_command("workbench.action.toggleWindowAlwaysOnTop", &main_label("mAlwaysOnTop", "Always on Top"), true, menubar.always_on_top, menubar, key_equivalents, cx),
             MenuItem::separator(),
-            native_command("workbench.action.switchWindow", &main_label("miSwitchWindow", "Switch &&Window..."), true, false, menubar, key_equivalents),
+            native_command("workbench.action.switchWindow", &main_label("miSwitchWindow", "Switch &&Window..."), true, false, menubar, key_equivalents, cx),
         ])
     };
     for (title, actions) in &menubar.menus {
@@ -356,7 +358,7 @@ fn native_menus(menubar: &Menubar) -> (Vec<Menu>, Vec<KeyBinding>) {
             "Help" => menus.push(window_menu(&mut key_equivalents)),
             _ => {}
         }
-        menus.push(Menu::new(top_level_label(title)).items(native_items(actions, menubar, &mut key_equivalents)));
+        menus.push(Menu::new(top_level_label(title)).items(native_items(actions, menubar, &mut key_equivalents, cx)));
     }
     if !menubar.menus.iter().any(|(title, _)| title == "Help") {
         menus.push(window_menu(&mut key_equivalents));
@@ -364,7 +366,7 @@ fn native_menus(menubar: &Menubar) -> (Vec<Menu>, Vec<KeyBinding>) {
     (menus, key_equivalents)
 }
 
-fn native_items(actions: &[MenuAction], menubar: &Menubar, key_equivalents: &mut Vec<KeyBinding>) -> Vec<MenuItem> {
+fn native_items(actions: &[MenuAction], menubar: &Menubar, key_equivalents: &mut Vec<KeyBinding>, cx: &App) -> Vec<MenuItem> {
     let mut items = Vec::new();
     for action in actions {
         // menubarControl.ts `insertActionsBefore`: the recent entries come before Open Recent's "More...".
@@ -380,8 +382,8 @@ fn native_items(actions: &[MenuAction], menubar: &Menubar, key_equivalents: &mut
             }
         }
         items.push(match action {
-            MenuAction::Command { id, title, enabled, checked, .. } => native_command(id, title, *enabled, *checked, menubar, key_equivalents),
-            MenuAction::Submenu { title, actions, .. } => MenuItem::submenu(Menu::new(native_label(title)).items(native_items(actions, menubar, key_equivalents))),
+            MenuAction::Command { id, title, enabled, checked, .. } => native_command(id, title, *enabled, *checked, menubar, key_equivalents, cx),
+            MenuAction::Submenu { title, actions, .. } => MenuItem::submenu(Menu::new(native_label(title)).items(native_items(actions, menubar, key_equivalents, cx))),
             MenuAction::Separator => MenuItem::separator(),
         });
     }
@@ -390,7 +392,7 @@ fn native_items(actions: &[MenuAction], menubar: &Menubar, key_equivalents: &mut
 
 /// menubar.ts `createMenuItem` with `withKeybinding`: a keybinding of one chord is the item's key equivalent; one
 /// AppKit cannot show, such as a chord sequence, is appended to the label in brackets.
-fn native_command(id: &str, title: &str, enabled: bool, checked: bool, menubar: &Menubar, key_equivalents: &mut Vec<KeyBinding>) -> MenuItem {
+fn native_command(id: &str, title: &str, enabled: bool, checked: bool, menubar: &Menubar, key_equivalents: &mut Vec<KeyBinding>, cx: &App) -> MenuItem {
     let mut label = native_label(title);
     let chords = menubar.keybindings.get(id);
     let key_equivalent = match chords.map(Vec::as_slice) {
@@ -409,8 +411,8 @@ fn native_command(id: &str, title: &str, enabled: bool, checked: bool, menubar: 
         _ => None,
     };
     let item = match enabled {
-        true => action_item(label, RunMenuCommand { id: id.to_string() }, os_action, key_equivalent, key_equivalents),
-        false => action_item(label, DisabledMenuCommand { id: id.to_string() }, os_action, key_equivalent, key_equivalents),
+        true => action_item(label, RunMenuCommand { id: id.to_string() }, os_action, key_equivalent, key_equivalents, cx),
+        false => action_item(label, DisabledMenuCommand { id: id.to_string() }, os_action, key_equivalent, key_equivalents, cx),
     };
     item.checked(checked)
 }
@@ -452,9 +454,10 @@ fn main_label(key: &str, english: &str) -> String {
     crate::nls::localize_key(Some(&format!("vs/platform/menubar/electron-main/menubar#{key}")), english).into_owned()
 }
 
-fn action_item<A: Action + Clone>(label: String, action: A, os_action: Option<OsAction>, key_equivalent: Option<String>, key_equivalents: &mut Vec<KeyBinding>) -> MenuItem {
+fn action_item<A: Action + Clone>(label: String, action: A, os_action: Option<OsAction>, key_equivalent: Option<String>, key_equivalents: &mut Vec<KeyBinding>, cx: &App) -> MenuItem {
     if let Some(keystroke) = key_equivalent {
-        key_equivalents.push(KeyBinding::new(&keystroke, action.clone(), Some(MENU_KEY_EQUIVALENT)));
+        let context = KeyBindingContextPredicate::parse(MENU_KEY_EQUIVALENT).unwrap();
+        key_equivalents.push(KeyBinding::load(&keystroke, Box::new(action.clone()), Some(context.into()), false, None, cx).unwrap());
     }
     match os_action {
         Some(os_action) => MenuItem::os_action(label, action, os_action),

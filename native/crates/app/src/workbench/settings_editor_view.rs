@@ -149,7 +149,9 @@ impl SettingsEditor {
             toc_focus: cx.focus_handle(),
             modal_focus: cx.focus_handle(),
             // settingsTree.ts rows have dynamic heights: listView.ts `probeDynamicHeight` reads their `offsetHeight`.
-            tree: ListState::new(0, ListAlignment::Top, px(400.)).with_whole_pixel_item_heights(),
+            // shortcut: gpui-fast has no `with_whole_pixel_item_heights` (our Wu patch 40f47558cba), so rows advance by
+            // fractional heights; port the patch to round them again.
+            tree: ListState::new(0, ListAlignment::Top, px(400.)),
             toc_list: ListState::new(0, ListAlignment::Top, px(200.)),
             split: None,
             sash_hovered: false,

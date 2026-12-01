@@ -162,7 +162,7 @@ mod tests {
     use super::*;
 
     fn key(text: &str) -> KeyResult {
-        let mut keystroke = Keystroke::parse(text).unwrap();
+        let mut keystroke = crate::parse_keystroke(text).unwrap();
         if keystroke.key_char.is_none() && keystroke.key.chars().count() == 1 && !keystroke.modifiers.control && !keystroke.modifiers.platform {
             let character = if keystroke.modifiers.shift { keystroke.key.to_uppercase() } else { keystroke.key.clone() };
             keystroke.key_char = Some(character);

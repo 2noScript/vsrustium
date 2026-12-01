@@ -1,8 +1,7 @@
 use super::{GLYPH_SIZE, ICONS, IconSelectBox, IconTarget, KeyAction, profile_icon_file};
-use gpui::Keystroke;
 
 fn key(picker: &IconSelectBox, key: &str) -> Option<KeyAction> {
-    picker.key_action(&Keystroke::parse(key).unwrap())
+    picker.key_action(&crate::parse_keystroke(key).unwrap())
 }
 
 #[test]

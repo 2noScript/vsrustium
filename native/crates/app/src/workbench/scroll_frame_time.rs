@@ -76,7 +76,7 @@ impl Fixture {
             .update_window(self.window.into(), |_, window, cx| {
                 let start = Instant::now();
                 if let Some(position) = scroll {
-                    let event = ScrollWheelEvent { position, delta: ScrollDelta::Pixels(point(px(0.), px(-30.))), modifiers: Modifiers::none(), touch_phase: TouchPhase::Moved };
+                    let event = ScrollWheelEvent { position, delta: ScrollDelta::Pixels(point(px(0.), px(-30.))), modifiers: Modifiers::none(), touch_phase: TouchPhase::Moved, source: gpui::ScrollSource::Pointer };
                     window.dispatch_event(event.to_platform_input(), cx);
                 }
                 window.draw(cx).clear(cx);

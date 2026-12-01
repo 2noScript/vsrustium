@@ -6,7 +6,7 @@ use std::cell::RefCell;
 use std::path::Path;
 use std::rc::Rc;
 
-use gpui::{Entity, Keystroke, TestAppContext, VisualTestContext};
+use gpui::{Entity, TestAppContext, VisualTestContext};
 use serde_json::Value;
 
 use crate::commands::Outcome;
@@ -47,7 +47,7 @@ fn workbench_with(items: Vec<Item>, cx: &mut TestAppContext) -> (Entity<Workbenc
 
 /// Presses `key` and returns the commands it ran, the chord status and the status bar message after it.
 fn press(workbench: &Entity<Workbench>, key: &str, cx: &mut VisualTestContext, calls: &Calls) -> (Vec<String>, Option<String>, Option<String>) {
-    workbench.update_in(cx, |workbench, window, cx| workbench.dispatch_key(&Keystroke::parse(key).unwrap(), window, cx));
+    workbench.update_in(cx, |workbench, window, cx| workbench.dispatch_key(&crate::parse_keystroke(key).unwrap(), window, cx));
     cx.run_until_parked();
     let ran = calls.borrow_mut().drain(..).map(|(id, _)| id).collect();
     workbench.read_with(cx, |workbench, _| (ran, workbench.chord_status(), workbench.status_message.as_ref().map(|(message, _)| message.clone())))
