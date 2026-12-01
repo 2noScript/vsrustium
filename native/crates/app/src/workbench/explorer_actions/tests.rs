@@ -364,6 +364,7 @@ fn readonly_keys_follow_the_focused_item_and_its_parent(cx: &mut TestAppContext)
 }
 
 /// fileActions.ts `onErrorWithRetry`: a failed create is an error notification with Retry, not a dialog.
+#[cfg(unix)]
 #[gpui::test]
 fn a_failed_create_offers_retry_in_a_notification(cx: &mut TestAppContext) {
     use std::os::unix::fs::PermissionsExt;

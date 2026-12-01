@@ -34,10 +34,15 @@ impl Fixture {
     }
 
     fn file(&self, path: &str, executable: bool) -> &Self {
-        use std::os::unix::fs::PermissionsExt;
         let path = self.path(path);
         fs::write(&path, "").expect("create a fixture file");
-        fs::set_permissions(&path, fs::Permissions::from_mode(if executable { 0o755 } else { 0o644 })).expect("set the fixture file mode");
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            fs::set_permissions(&path, fs::Permissions::from_mode(if executable { 0o755 } else { 0o644 })).expect("set the fixture file mode");
+        }
+        #[cfg(windows)]
+        let _ = executable;
         self
     }
 
@@ -378,6 +383,7 @@ fn cdpath_needs_the_setting_and_cd() {
 }
 
 // The gitbash path conversion suite is skipped: it is Windows only.
+#[cfg(unix)]
 #[test]
 fn symlinks_show_their_target() {
     use std::os::unix::fs::symlink;

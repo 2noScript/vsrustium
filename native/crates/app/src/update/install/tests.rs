@@ -73,6 +73,7 @@ fn the_sha256_matches_shasum() {
     assert_eq!(sha256_file(&dir.join("file")).unwrap(), "ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad");
 }
 
+#[cfg(unix)]
 #[test]
 fn a_read_only_or_translocated_bundle_cannot_update() {
     let dir = scratch("writable");

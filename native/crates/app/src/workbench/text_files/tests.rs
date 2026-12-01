@@ -245,6 +245,7 @@ fn files_associations_change_the_language_of_models_without_a_picked_one(cx: &mu
     std::fs::remove_dir_all(dir).unwrap();
 }
 
+#[cfg(unix)]
 #[gpui::test]
 fn a_write_locked_file_saves_after_overwrite(cx: &mut TestAppContext) {
     use std::os::unix::fs::PermissionsExt;

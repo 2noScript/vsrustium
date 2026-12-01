@@ -1,3 +1,4 @@
+#[cfg(unix)]
 use std::os::unix::fs::PermissionsExt;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicUsize, Ordering};
@@ -67,6 +68,7 @@ fn the_session_commands_set_toggle_and_reset_the_override(cx: &mut TestAppContex
     std::fs::remove_dir_all(dir).unwrap();
 }
 
+#[cfg(unix)]
 #[gpui::test]
 fn include_minus_exclude_then_permissions_decide_and_the_session_wins(cx: &mut TestAppContext) {
     let settings = r#"{"files.readonlyInclude": {"**/*.txt": true}, "files.readonlyExclude": {"keep.txt": true}, "files.readonlyFromPermissions": true}"#;

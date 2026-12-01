@@ -312,7 +312,7 @@ mod tests {
     #[test]
     fn signals_and_font_sizes() {
         assert_eq!(signal_number("SIGTERM"), Some(libc::SIGTERM));
-        assert_eq!(signal_number("kill"), Some(libc::SIGKILL));
+        assert_eq!(signal_number("kill"), Some(9));
         assert_eq!(signal_number("9"), Some(9));
         assert_eq!(signal_number("SIGNOPE"), None);
         assert_eq!(clamp_font_size(120.), 100.);
