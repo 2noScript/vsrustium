@@ -390,6 +390,8 @@ impl Session {
             if let Some(result) = self.take_result(req) {
                 break Some(result);
             }
+            // The answer can wait on the workbench's own host calls (a debug memory read sends `readMemory` to the adapter).
+            self.flush_main_thread();
             if !matches!(self.pump(Duration::from_millis(20)), Ok(true)) {
                 break None;
             }
