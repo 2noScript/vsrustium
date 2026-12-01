@@ -292,6 +292,7 @@ fn negate() {
 
 #[test]
 fn false_true() {
+    let on = |key| if constant(key) == Some(true) { "true" } else { "false" };
     let cases = [
         ("true", "true"),
         ("!true", "false"),
@@ -301,9 +302,9 @@ fn false_true() {
         ("a && false", "false"),
         ("a || true", "true"),
         ("a || false", "a"),
-        ("isMac", "true"),
-        ("isLinux", "false"),
-        ("isWindows", "false"),
+        ("isMac", on("isMac")),
+        ("isLinux", on("isLinux")),
+        ("isWindows", on("isWindows")),
         ("isChromeOS", "false"),
     ];
     for (expr, expected) in cases {

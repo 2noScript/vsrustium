@@ -199,7 +199,7 @@ pub(crate) fn storage_file(user_data: &Path) -> PathBuf {
 }
 
 fn parse(window: &Value) -> WindowState {
-    let path = |uri: &Value| uri.as_str().and_then(|uri| Uri::parse(uri).ok()).filter(|uri| uri.scheme == "file").map(|uri| PathBuf::from(uri.path));
+    let path = |uri: &Value| uri.as_str().and_then(|uri| Uri::parse(uri).ok()).filter(|uri| uri.scheme == "file").map(|uri| PathBuf::from(uri.fs_path()));
     let ui = &window["uiState"];
     let number = |key: &str| ui[key].as_f64();
     let ui = match (number("x"), number("y"), number("width"), number("height")) {
@@ -210,7 +210,7 @@ fn parse(window: &Value) -> WindowState {
 }
 
 fn serialize(window: &WindowState) -> Value {
-    let uri = |path: &PathBuf| Uri::new("file", "", &path.to_string_lossy(), "", "").map_or(Value::Null, |uri| json!(uri.to_string(false)));
+    let uri = |path: &PathBuf| json!(Uri::file(&path.to_string_lossy()).to_string(false));
     let mut state = json!({});
     if let Some(workspace) = &window.workspace {
         let id = window.backup_path.as_ref().and_then(|path| path.file_name()).map(|id| id.to_string_lossy().into_owned());
@@ -240,7 +240,8 @@ mod tests {
         let _ = std::fs::remove_dir_all(&dir);
         std::fs::create_dir_all(dir.join("folder")).unwrap();
         std::fs::create_dir_all(dir.join("User/globalStorage")).unwrap();
-        dir
+        // The `fsPath` of the stored URI: Windows reads the drive letter back in lower case.
+        PathBuf::from(Uri::file(&dir.to_string_lossy()).fs_path())
     }
 
     #[test]

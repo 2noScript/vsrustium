@@ -42,7 +42,7 @@ fn locate_extension_finds_a_built_in() {
     let fixture = Fixture::new("locate");
     let git = fixture.built_in("git");
     let located = fixture.run(&["--locate-extension", "vscode.git"], &[git]).unwrap();
-    assert_eq!(located, format!("{}\n", fixture.root.join("builtin/git").display()));
+    assert_eq!(located, format!("{}\n", fixture.root.join("builtin").join("git").display()));
 }
 
 #[test]

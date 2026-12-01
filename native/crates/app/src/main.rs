@@ -946,6 +946,8 @@ fn last_session_windows(user_data: &Path, cli_paths: bool, opens_documents: bool
 #[test]
 fn a_finder_launch_restores_the_last_session_only_with_preserve() {
     let user_data = std::env::temp_dir().join(format!("vsrustium-finder-launch-{}", std::process::id()));
+    // The `fsPath` the stored folder URI reads back as: a lower-case drive letter on Windows.
+    let user_data = PathBuf::from(uri::Uri::file(&user_data.to_string_lossy()).fs_path());
     let _ = std::fs::remove_dir_all(&user_data);
     std::fs::create_dir_all(user_data.join("User/globalStorage")).unwrap();
     std::fs::create_dir_all(user_data.join("folder")).unwrap();

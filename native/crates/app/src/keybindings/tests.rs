@@ -6,7 +6,7 @@ use std::collections::HashMap;
 
 use serde_json::{Value, json};
 
-use super::{Item, Os, Resolution, Resolver, aria_label, label, parse_keybinding, user_settings_label};
+use super::{Item, Os, Resolution, Resolver, label, parse_keybinding, user_settings_label};
 use crate::contextkey::Expr;
 
 fn context(values: &[(&str, Value)]) -> HashMap<String, Value> {
@@ -235,7 +235,7 @@ fn resolve_command_resolver() -> Resolver {
 }
 
 fn assert_lookup(resolver: &Resolver, command: &str, expected: &[&str]) {
-    let found: Vec<String> = resolver.lookup_keybindings(command).iter().map(|item| user_settings_label(&item.keybinding)).collect();
+    let found: Vec<String> = resolver.lookup_keybindings(command).iter().map(|item| mac_settings_label(&item.keybinding)).collect();
     assert_eq!(found, expected, "lookup of {command}");
 }
 
@@ -308,21 +308,34 @@ fn mac_us_label() {
         ("right", "→"),
         ("down", "↓"),
     ] {
-        assert_eq!(label(&parse_keybinding(keybinding)), expected, "{keybinding}");
+        assert_eq!(mac_label(&parse_keybinding(keybinding)), expected, "{keybinding}");
     }
+}
+
+/// The macOS labels on every OS, as keybindingLabels.test.ts passes `OperatingSystem.Macintosh`.
+fn mac_label(chords: &[super::Chord]) -> String {
+    chords.iter().map(|chord| chord.label_in(Os::Macintosh)).collect::<Vec<_>>().join(" ")
+}
+
+fn mac_aria_label(chords: &[super::Chord]) -> String {
+    chords.iter().map(|chord| chord.aria_label_in(Os::Macintosh)).collect::<Vec<_>>().join(" ")
+}
+
+fn mac_settings_label(chords: &[super::Chord]) -> String {
+    chords.iter().map(|chord| chord.user_settings_label_in(Os::Macintosh)).collect::<Vec<_>>().join(" ")
 }
 
 #[test]
 fn mac_aria_and_user_settings_labels() {
     let all = parse_keybinding("cmd+shift+alt+ctrl+a");
-    assert_eq!(aria_label(&all), "Control+Shift+Option+Command+A");
-    assert_eq!(user_settings_label(&all), "ctrl+shift+alt+cmd+a");
-    assert_eq!(user_settings_label(&parse_keybinding("cmd+a cmd+b")), "cmd+a cmd+b");
+    assert_eq!(mac_aria_label(&all), "Control+Shift+Option+Command+A");
+    assert_eq!(mac_settings_label(&all), "ctrl+shift+alt+cmd+a");
+    assert_eq!(mac_settings_label(&parse_keybinding("cmd+a cmd+b")), "cmd+a cmd+b");
 }
 
 #[test]
 fn issue_91235_do_not_end_with_a_plus() {
-    assert_eq!(aria_label(&parse_keybinding("cmd+alt+alt")), "Option+Command");
+    assert_eq!(mac_aria_label(&parse_keybinding("cmd+alt+alt")), "Option+Command");
 }
 
 #[test]
@@ -330,6 +343,8 @@ fn issue_173325_equal_scan_code_is_not_v() {
     assert_ne!(parse_keybinding("ctrl+v"), parse_keybinding("ctrl+[Equal]"));
 }
 
+/// The macOS table; Windows has `windows_default_table_binds_ctrl_keys`.
+#[cfg(not(target_os = "windows"))]
 #[test]
 fn default_table_binds_the_editor_and_palette_keys() {
     let resolver = Resolver::new(super::default_keybindings(&[]), vec![]);
@@ -373,7 +388,7 @@ fn read_user_keybinding_item() {
 // keybindingLabels.test.ts 'Electron Accelerator label', macOS cases.
 #[test]
 fn electron_accelerator_label() {
-    let accelerator = |key: &str| super::electron_accelerator(&parse_keybinding(key));
+    let accelerator = |key: &str| super::electron_accelerator_in(Os::Macintosh, &parse_keybinding(key));
     assert_eq!(accelerator("cmd+shift+alt+ctrl+a"), Some("Ctrl+Shift+Alt+Cmd+A".into()));
     assert_eq!(accelerator("cmd+a cmd+b"), None);
     assert_eq!(accelerator("numpad1"), None);
@@ -388,14 +403,15 @@ fn electron_accelerator_label() {
 fn append_keybinding() {
     let resolver = Resolver::new(vec![kb_item("cmd+k", "myCommand", None, None, true)], Vec::new());
     let none = context(&[]);
-    assert_eq!(resolver.append_keybinding("My Label", "myCommand", &none), "My Label (⌘K)");
+    let cmd_k = label(&parse_keybinding("cmd+k"));
+    assert_eq!(resolver.append_keybinding("My Label", "myCommand", &none), format!("My Label ({cmd_k})"));
     assert_eq!(Resolver::new(Vec::new(), Vec::new()).append_keybinding("My Label", "myCommand", &none), "My Label");
     assert_eq!(resolver.append_keybinding("My Label", "", &none), "My Label");
-    assert_eq!(resolver.append_keybinding("", "myCommand", &none), " (⌘K)");
+    assert_eq!(resolver.append_keybinding("", "myCommand", &none), format!(" ({cmd_k})"));
 
     let with_context = Resolver::new(vec![kb_item("cmd+k", "myCommand", None, Some(Expr::has("key1")), true)], Vec::new());
-    assert_eq!(with_context.append_keybinding("My Label", "myCommand", &context(&[("key1", json!(true))])), "My Label (⌘K)");
-    assert_eq!(with_context.append_keybinding("My Label", "myCommand", &none), "My Label (⌘K)");
+    assert_eq!(with_context.append_keybinding("My Label", "myCommand", &context(&[("key1", json!(true))])), format!("My Label ({cmd_k})"));
+    assert_eq!(with_context.append_keybinding("My Label", "myCommand", &none), format!("My Label ({cmd_k})"));
 }
 
 /// keybindingService.ts `_handleKeybinding`: a rejected rule is an error message of the extension, not a keybinding.
