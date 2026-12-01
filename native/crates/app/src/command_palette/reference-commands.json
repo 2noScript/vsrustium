@@ -821,6 +821,11 @@
 		"workbench.mcp.openWorkspaceFolderMcpJson": "MCP: Open Workspace Folder MCP Configuration",
 		"workbench.mcp.showInstalledServers": "MCP: Show Installed Servers",
 		"workbench.mcp.browseResources": "MCP: Browse Resources...",
+		"workbench.action.chat.changeAgentSessionsBackground": "Chat: Set Background...",
+		"workbench.action.chat.changeAgentSessionsBackgroundLayout": "Chat: Change Background Layout...",
+		"workbench.action.chat.toggleAgentSessionsBackgroundTint": "Chat: Tint Window to Match Background",
+		"sessions.chat.manageAgentSessionWorktrees": "Chat: Open Worktree Cleanup",
+		"sessions.chat.disableSessionStorageCleanupSuggestions": "Chat: Disable Session Storage Cleanup Suggestions",
 		"interactive.input.focus": "Interactive Window: Focus Input Editor",
 		"interactive.history.focus": "Interactive Window: Focus History",
 		"workbench.debug.panel.action.clearReplAction": "Clear Console",
@@ -1029,6 +1034,7 @@
 		"workbench.action.terminal.accessibleBufferGoToPreviousCommand": "Terminal: Accessible Buffer Go to Previous Command",
 		"workbench.action.terminal.scrollToBottomAccessibleView": "Terminal: Scroll to Accessible View Bottom",
 		"workbench.action.terminal.scrollToTopAccessibleView": "Terminal: Scroll to Accessible View Top",
+		"workbench.action.manageSandboxProfiles": "Sandbox: Manage Sandbox Profiles",
 		"workbench.action.terminal.chat.addTerminalSelection": "Terminal: Add Terminal Selection to Chat",
 		"workbench.action.terminal.showTextureAtlas": "Developer: Show Terminal Texture Atlas",
 		"workbench.action.terminal.writeDataToTerminal": "Developer: Write Data to Terminal",
@@ -1252,6 +1258,7 @@
 		"workbench.action.chat.profileAgentHost": "Developer: Profile Local Agent Host Process",
 		"workbench.action.chat.stopAgentHostProfile": "Developer: Stop Local Agent Host Profile",
 		"workbench.action.chat.agentHostNetworkDiagnostics": "Developer: Network Diagnostics",
+		"workbench.action.chat.openModelRoutersFolder": "Chat: Open Model Routers Folder",
 		"workbench.action.chat.exportAsZip": "Chat: Export Chat as Zip...",
 		"workbench.action.chat.agentHost.otel.exportAgentTracesDB": "Chat: Export Agent Host Traces Database...",
 		"workbench.action.chat.installDictationModel": "Chat: Install Dictation Model from Local Package...",
@@ -1341,6 +1348,7 @@
 		"notifications.focusToasts": "Notifications: Focus Notification Toast",
 		"workbench.files.action.focusOpenEditorsView": "Explorer: Focus on Open Editors View",
 		"workbench.explorer.fileView.focus": "Explorer: Focus on No Folder Opened View",
+		"workbench.action.terminal.newWithProfile": "Create New Terminal (With Profile)",
 		"workbench.action.showTelemetry": "Developer: Show Telemetry",
 		"aiCustomization.generateDebugReport": "Developer: Generate Customization Debug Report",
 		"workbench.action.chat.manage": "Chat: Manage Language Models",
@@ -1413,6 +1421,14 @@
 		"workbench.views.mcp.installed.focus": "Extensions: Focus on MCP Servers - Installed View",
 		"workbench.views.mcp.marketplace.focus": "Extensions: Focus on MCP Servers View",
 		"workbench.action.showWindowLog": "Developer: Show Window Log",
+		"workbench.view.extension.references-view": "View: Show References",
+		"jsBrowserBreakpoints.focus": "Run and Debug: Focus on Browser Options View",
+		"jsExcludedCallers.focus": "Run and Debug: Focus on Excluded Callers View",
+		"jsDebugNetworkTree.focus": "Run and Debug: Focus on Network View",
+		"npm.focus": "Explorer: Focus on NPM Scripts View",
+		"references-view.tree.focus": "References: Focus on Reference Search Results View",
+		"workbench.action.openRemoteSettings": "Preferences: Open Remote Settings (vscode-remote)",
+		"workbench.action.openRemoteSettingsFile": "Preferences: Open Remote Settings (JSON) (vscode-remote)",
 		"workbench.action.output.addCompoundLog": "Output: Add Compound Log...",
 		"workbench.action.output.remove": "Output: Remove Output...",
 		"workbench.action.showOutputChannels": "Output: Show Output Channels...",
@@ -1421,27 +1437,18 @@
 		"workbench.action.openLogFile": "Developer: Open Log...",
 		"workbench.action.exportLogs": "Developer: Export Logs...",
 		"workbench.action.importLog": "Developer: Import Log...",
+		"~remote.forwardedPortsContainer": "View: Toggle Ports",
+		"~remote.forwardedPorts.focus": "Ports: Focus on Ports View",
 		"workbench.action.manageAccounts": "Accounts: Manage Accounts",
 		"_manageTrustedExtensionsForAccount": "Accounts: Manage Trusted Extensions For Account",
 		"_manageAccountPreferencesForExtension": "Accounts: Manage Extension Account Preferences...",
 		"_manageTrustedMCPServersForAccount": "Accounts: Manage Trusted MCP Servers For Account",
 		"workbench.action.removeDynamicAuthenticationProviders": "Authentication: Remove Dynamic Authentication Providers",
+		"workbench.editSessions.actions.resetAuth": "Cloud Changes: Turn off Cloud Changes...",
 		"workbench.extensions.action.openExtensionsFolder": "Developer: Open Extensions Folder",
 		"_workbench.extensions.action.cleanUpExtensionsFolder": "Developer: Cleanup Extensions Folder",
 		"workbench.action.openIssueReporter": "Help: Report Issue...",
 		"workbench.action.reportPerformanceIssueUsingReporter": "Help: Report Performance Issue...",
-		"workbench.editSessions.actions.resetAuth": "Cloud Changes: Turn off Cloud Changes...",
-		"workbench.view.extension.references-view": "View: Show References",
-		"jsBrowserBreakpoints.focus": "Run and Debug: Focus on Browser Options View",
-		"jsExcludedCallers.focus": "Run and Debug: Focus on Excluded Callers View",
-		"jsDebugNetworkTree.focus": "Run and Debug: Focus on Network View",
-		"npm.focus": "Explorer: Focus on NPM Scripts View",
-		"references-view.tree.focus": "References: Focus on Reference Search Results View",
-		"~remote.forwardedPortsContainer": "View: Toggle Ports",
-		"workbench.action.openRemoteSettings": "Preferences: Open Remote Settings (vscode-remote)",
-		"workbench.action.openRemoteSettingsFile": "Preferences: Open Remote Settings (JSON) (vscode-remote)",
-		"~remote.forwardedPorts.focus": "Ports: Focus on Ports View",
-		"workbench.action.terminal.newWithProfile": "Create New Terminal (With Profile)",
 		"workbench.extensions.installMissingDependencies": "Extensions: Install Missing Dependencies",
 		"workbench.action.toggleLockedScrolling": "View: Toggle Locked Scrolling Across Editors",
 		"workbench.action.configureLocale": "Configure Display Language",
@@ -1786,8 +1793,8 @@
 			"titleKey": "vs/workbench/browser/parts/auxiliarybar/auxiliaryBarActions#maximizeAuxiliaryBar",
 			"category": "View",
 			"categoryKey": "vs/platform/action/common/actionCommonCategories#view",
-			"when": "!auxiliaryBarMaximized",
-			"precondition": "!auxiliaryBarMaximized"
+			"when": "!auxiliaryBarMaximizeHidden && !auxiliaryBarMaximized && !chatPartVisible",
+			"precondition": "!auxiliaryBarMaximizeHidden && !auxiliaryBarMaximized && !chatPartVisible"
 		},
 		{
 			"id": "workbench.action.restoreAuxiliaryBar",
@@ -1803,7 +1810,9 @@
 			"title": "Toggle Maximized Secondary Side Bar",
 			"titleKey": "vs/workbench/browser/parts/auxiliarybar/auxiliaryBarActions#toggleMaximizedAuxiliaryBar",
 			"category": "View",
-			"categoryKey": "vs/platform/action/common/actionCommonCategories#view"
+			"categoryKey": "vs/platform/action/common/actionCommonCategories#view",
+			"when": "auxiliaryBarMaximized || !auxiliaryBarMaximizeHidden && !chatPartVisible",
+			"precondition": "auxiliaryBarMaximized || !auxiliaryBarMaximizeHidden && !chatPartVisible"
 		},
 		{
 			"id": "workbench.action.togglePanel",
@@ -1947,8 +1956,8 @@
 			"titleKey": "vs/workbench/browser/actions/layoutActions#toggleEditor",
 			"category": "View",
 			"categoryKey": "vs/platform/action/common/actionCommonCategories#view",
-			"when": "!isAuxiliaryWindowFocusedContext && panelAlignment == 'center' || !isAuxiliaryWindowFocusedContext && panelPosition != 'bottom'",
-			"precondition": "!isAuxiliaryWindowFocusedContext && panelAlignment == 'center' || !isAuxiliaryWindowFocusedContext && panelPosition != 'bottom'"
+			"when": "chatPartVisible && !isAuxiliaryWindowFocusedContext || editorAreaHiddenByChat && !isAuxiliaryWindowFocusedContext || !isAuxiliaryWindowFocusedContext && panelAlignment == 'center' || !isAuxiliaryWindowFocusedContext && panelPosition != 'bottom'",
+			"precondition": "chatPartVisible && !isAuxiliaryWindowFocusedContext || editorAreaHiddenByChat && !isAuxiliaryWindowFocusedContext || !isAuxiliaryWindowFocusedContext && panelAlignment == 'center' || !isAuxiliaryWindowFocusedContext && panelPosition != 'bottom'"
 		},
 		{
 			"id": "workbench.action.toggleSidebarVisibility",
@@ -5163,8 +5172,8 @@
 			"titleKey": "vs/workbench/contrib/chat/browser/aiCustomization/aiCustomizationManagement.contribution#openAICustomizations",
 			"category": "Chat",
 			"categoryKey": "vs/workbench/contrib/chat/browser/actions/chatActions#chat.category",
-			"when": "chatIsEnabled",
-			"precondition": "chatIsEnabled"
+			"when": "chatIsEnabled && !sessionsIsPhoneLayout",
+			"precondition": "chatIsEnabled && !sessionsIsPhoneLayout"
 		},
 		{
 			"id": "chat.pet.developer.unlockAllAchievements",
@@ -6506,6 +6515,51 @@
 			"precondition": "!chatSetupDisabledInWorkspace && !chatSetupHidden && mcp.serverCount > 0"
 		},
 		{
+			"id": "workbench.action.chat.changeAgentSessionsBackground",
+			"title": "Set Background...",
+			"titleKey": "vs/workbench/contrib/sessions/browser/chatBackgroundActions#chat.agentSessions.setBackground",
+			"category": "Chat",
+			"categoryKey": "vs/workbench/contrib/chat/browser/actions/chatActions#chat.category",
+			"when": "agentsChatPartVisible && sessionsChatBackgroundAvailable || isSessionsWindow && sessionsChatBackgroundAvailable",
+			"precondition": "agentsChatPartVisible && sessionsChatBackgroundAvailable || isSessionsWindow && sessionsChatBackgroundAvailable"
+		},
+		{
+			"id": "workbench.action.chat.changeAgentSessionsBackgroundLayout",
+			"title": "Change Background Layout...",
+			"titleKey": "vs/workbench/contrib/sessions/browser/chatBackgroundActions#chat.agentSessions.changeBackgroundLayout",
+			"category": "Chat",
+			"categoryKey": "vs/workbench/contrib/chat/browser/actions/chatActions#chat.category",
+			"when": "agentsChatPartVisible && sessionsChatBackgroundAvailable && sessionsChatBackgroundImageConfigured || isSessionsWindow && sessionsChatBackgroundAvailable && sessionsChatBackgroundImageConfigured",
+			"precondition": "agentsChatPartVisible && sessionsChatBackgroundAvailable && sessionsChatBackgroundImageConfigured || isSessionsWindow && sessionsChatBackgroundAvailable && sessionsChatBackgroundImageConfigured"
+		},
+		{
+			"id": "workbench.action.chat.toggleAgentSessionsBackgroundTint",
+			"title": "Tint Window to Match Background",
+			"titleKey": "vs/workbench/contrib/sessions/browser/chatBackgroundTint#chat.agentSessions.toggleBackgroundTint",
+			"category": "Chat",
+			"categoryKey": "vs/workbench/contrib/chat/browser/actions/chatActions#chat.category",
+			"when": "chatIsEnabled && isSessionsWindow && sessionsChatBackgroundAvailable && sessionsChatBackgroundImageConfigured",
+			"precondition": "chatIsEnabled && isSessionsWindow && sessionsChatBackgroundAvailable && sessionsChatBackgroundImageConfigured"
+		},
+		{
+			"id": "sessions.chat.manageAgentSessionWorktrees",
+			"title": "Open Worktree Cleanup",
+			"titleKey": "vs/workbench/contrib/sessions/browser/sessionInputBanners/sessionWorktreeCleanup.contribution#manageAgentSessionStorage",
+			"category": "Chat",
+			"categoryKey": "vs/workbench/contrib/chat/browser/actions/chatActions#chat.category",
+			"when": "chatIsEnabled",
+			"precondition": "chatIsEnabled"
+		},
+		{
+			"id": "sessions.chat.disableSessionStorageCleanupSuggestions",
+			"title": "Disable Session Storage Cleanup Suggestions",
+			"titleKey": "vs/workbench/contrib/sessions/browser/sessionInputBanners/sessionWorktreeCleanup.contribution#disableSessionStorageCleanupSuggestions",
+			"category": "Chat",
+			"categoryKey": "vs/workbench/contrib/chat/browser/actions/chatActions#chat.category",
+			"when": "chatIsEnabled && config.chat.agentSessions.sessionStorageCleanupSuggestion.enabled",
+			"precondition": "chatIsEnabled && config.chat.agentSessions.sessionStorageCleanupSuggestion.enabled"
+		},
+		{
 			"id": "interactive.input.focus",
 			"title": "Focus Input Editor",
 			"titleKey": "vs/workbench/contrib/interactive/browser/interactive.contribution#interactive.input.focus",
@@ -7619,8 +7673,8 @@
 			"id": "multiDiffEditor.toggleFileList",
 			"title": "Toggle Files",
 			"titleKey": "vs/workbench/contrib/multiDiffEditor/browser/actions#toggleFileList",
-			"when": "config.multiDiffEditor.experimental.fileList && multiDiffEditorFileListAvailable && !isSessionsWindow && activeEditor == 'multiDiffEditor'",
-			"precondition": "config.multiDiffEditor.experimental.fileList && multiDiffEditorFileListAvailable && !isSessionsWindow && activeEditor == 'multiDiffEditor'"
+			"when": "multiDiffEditorFileListAvailable && !isSessionsWindow && activeEditor == 'multiDiffEditor'",
+			"precondition": "multiDiffEditorFileListAvailable && !isSessionsWindow && activeEditor == 'multiDiffEditor'"
 		},
 		{
 			"id": "multiDiffEditor.collapseAll",
@@ -8331,6 +8385,15 @@
 			"categoryKey": "vs/workbench/contrib/terminal/common/terminalStrings#terminalCategory",
 			"when": "accessibleViewIsShown && terminalHasBeenCreated && accessibleViewCurrentProviderId == 'terminal' || accessibleViewIsShown && terminalProcessSupported && accessibleViewCurrentProviderId == 'terminal'",
 			"precondition": "accessibleViewIsShown && terminalHasBeenCreated && accessibleViewCurrentProviderId == 'terminal' || accessibleViewIsShown && terminalProcessSupported && accessibleViewCurrentProviderId == 'terminal'"
+		},
+		{
+			"id": "workbench.action.manageSandboxProfiles",
+			"title": "Manage Sandbox Profiles",
+			"titleKey": "vs/workbench/contrib/terminalContrib/chatAgentTools/browser/terminal.chatAgentTools.contribution#manageSandboxProfiles",
+			"category": "Sandbox",
+			"categoryKey": "vs/workbench/contrib/terminalContrib/chatAgentTools/browser/terminal.chatAgentTools.contribution#sandboxCategory",
+			"when": "chatIsEnabled && config.chat.agent.sandbox.profiles.enabled",
+			"precondition": "chatIsEnabled && config.chat.agent.sandbox.profiles.enabled"
 		},
 		{
 			"id": "workbench.action.terminal.chat.addTerminalSelection",
@@ -10007,6 +10070,8 @@
 			"titleKey": "vs/workbench/contrib/chat/electron-browser/agentSessions/agentSessionsActions#agentsLauncher",
 			"category": "Chat",
 			"categoryKey": "vs/workbench/contrib/chat/browser/actions/chatActions#chat.category",
+			"description": "Shows or hides the Agents Launcher",
+			"descriptionKey": "vs/workbench/contrib/chat/common/constants#agentsLauncher.description",
 			"when": "chatIsEnabled && config.chat.agent.enabled && !chatSetupDisabledInWorkspace && !chatSetupHidden && !isAuxiliaryWindow && !isSessionsWindow",
 			"precondition": "chatIsEnabled && config.chat.agent.enabled && !chatSetupDisabledInWorkspace && !chatSetupHidden && !isAuxiliaryWindow && !isSessionsWindow"
 		},
@@ -10135,6 +10200,15 @@
 			"categoryKey": "vs/platform/action/common/actionCommonCategories#developer",
 			"when": "chatIsEnabled",
 			"precondition": "chatIsEnabled"
+		},
+		{
+			"id": "workbench.action.chat.openModelRoutersFolder",
+			"title": "Open Model Routers Folder",
+			"titleKey": "vs/workbench/contrib/chat/electron-browser/actions/openModelRoutersFolderAction#openModelRoutersFolder",
+			"category": "Chat",
+			"categoryKey": "vs/workbench/contrib/chat/browser/actions/chatActions#chat.category",
+			"when": "chatIsEnabled && config.chat.copilot.modelRouter.enabled && remoteName == ''",
+			"precondition": "chatIsEnabled && config.chat.copilot.modelRouter.enabled && remoteName == ''"
 		},
 		{
 			"id": "workbench.action.chat.exportAsZip",
@@ -10846,6 +10920,14 @@
 			"description": "Focus on No Folder Opened View"
 		},
 		{
+			"id": "workbench.action.terminal.newWithProfile",
+			"title": "Create New Terminal (With Profile)",
+			"titleKey": "vs/workbench/contrib/terminal/browser/terminalActions#workbench.action.terminal.newWithProfile",
+			"description": "workbench.action.terminal.newWithProfile",
+			"when": "terminalProcessSupported || terminalWebExtensionContributedProfile",
+			"precondition": "terminalProcessSupported || terminalWebExtensionContributedProfile"
+		},
+		{
 			"id": "workbench.action.showTelemetry",
 			"title": "Show Telemetry",
 			"titleKey": "vs/workbench/contrib/telemetry/browser/telemetry.contribution#showTelemetry",
@@ -10858,8 +10940,8 @@
 			"titleKey": "vs/workbench/contrib/chat/browser/aiCustomization/aiCustomizationManagement.contribution#generateDebugReport",
 			"category": "Developer",
 			"categoryKey": "vs/platform/action/common/actionCommonCategories#developer",
-			"when": "chatIsEnabled",
-			"precondition": "chatIsEnabled"
+			"when": "chatIsEnabled && !sessionsIsPhoneLayout",
+			"precondition": "chatIsEnabled && !sessionsIsPhoneLayout"
 		},
 		{
 			"id": "workbench.action.chat.manage",
@@ -11424,136 +11506,6 @@
 			"categoryKey": "vs/platform/action/common/actionCommonCategories#developer"
 		},
 		{
-			"id": "workbench.action.output.addCompoundLog",
-			"title": "Add Compound Log...",
-			"titleKey": "vs/workbench/contrib/output/browser/output.contribution#addCompoundLog",
-			"category": "Output",
-			"categoryKey": "vs/workbench/contrib/output/browser/output.contribution#output"
-		},
-		{
-			"id": "workbench.action.output.remove",
-			"title": "Remove Output...",
-			"titleKey": "vs/workbench/contrib/output/browser/output.contribution#removeLog",
-			"category": "Output",
-			"categoryKey": "vs/workbench/contrib/output/browser/output.contribution#output"
-		},
-		{
-			"id": "workbench.action.showOutputChannels",
-			"title": "Show Output Channels...",
-			"titleKey": "vs/workbench/contrib/output/browser/output.contribution#showOutputChannels",
-			"category": "Output",
-			"categoryKey": "vs/workbench/contrib/output/browser/output.contribution#output"
-		},
-		{
-			"id": "workbench.output.action.clearOutput",
-			"title": "Clear Output",
-			"titleKey": "vs/workbench/contrib/output/browser/output.contribution#clearOutput.label",
-			"category": "View",
-			"categoryKey": "vs/platform/action/common/actionCommonCategories#view"
-		},
-		{
-			"id": "workbench.action.showLogs",
-			"title": "Show Logs...",
-			"titleKey": "vs/workbench/contrib/output/browser/output.contribution#showLogs",
-			"category": "Developer",
-			"categoryKey": "vs/platform/action/common/actionCommonCategories#developer"
-		},
-		{
-			"id": "workbench.action.openLogFile",
-			"title": "Open Log...",
-			"titleKey": "vs/workbench/contrib/output/browser/output.contribution#openLogFile",
-			"category": "Developer",
-			"categoryKey": "vs/platform/action/common/actionCommonCategories#developer",
-			"description": "workbench.action.openLogFile"
-		},
-		{
-			"id": "workbench.action.exportLogs",
-			"title": "Export Logs...",
-			"titleKey": "vs/workbench/contrib/output/browser/output.contribution#exportLogs",
-			"category": "Developer",
-			"categoryKey": "vs/platform/action/common/actionCommonCategories#developer"
-		},
-		{
-			"id": "workbench.action.importLog",
-			"title": "Import Log...",
-			"titleKey": "vs/workbench/contrib/output/browser/output.contribution#importLog",
-			"category": "Developer",
-			"categoryKey": "vs/platform/action/common/actionCommonCategories#developer"
-		},
-		{
-			"id": "workbench.action.manageAccounts",
-			"title": "Manage Accounts",
-			"titleKey": "vs/workbench/contrib/authentication/browser/actions/manageAccountsAction#manageAccounts",
-			"category": "Accounts",
-			"categoryKey": "vs/workbench/contrib/authentication/browser/actions/manageAccountsAction#accounts"
-		},
-		{
-			"id": "_manageTrustedExtensionsForAccount",
-			"title": "Manage Trusted Extensions For Account",
-			"titleKey": "vs/workbench/contrib/authentication/browser/actions/manageTrustedExtensionsForAccountAction#manageTrustedExtensionsForAccount",
-			"category": "Accounts",
-			"categoryKey": "vs/workbench/contrib/authentication/browser/actions/manageTrustedExtensionsForAccountAction#accounts"
-		},
-		{
-			"id": "_manageAccountPreferencesForExtension",
-			"title": "Manage Extension Account Preferences...",
-			"titleKey": "vs/workbench/contrib/authentication/browser/actions/manageAccountPreferencesForExtensionAction#manageAccountPreferenceForExtension",
-			"category": "Accounts",
-			"categoryKey": "vs/workbench/contrib/authentication/browser/actions/manageAccountPreferencesForExtensionAction#accounts"
-		},
-		{
-			"id": "_manageTrustedMCPServersForAccount",
-			"title": "Manage Trusted MCP Servers For Account",
-			"titleKey": "vs/workbench/contrib/authentication/browser/actions/manageTrustedMcpServersForAccountAction#manageTrustedMcpServersForAccount",
-			"category": "Accounts",
-			"categoryKey": "vs/workbench/contrib/authentication/browser/actions/manageTrustedMcpServersForAccountAction#accounts",
-			"when": "!chatSetupDisabledInWorkspace && !chatSetupHidden",
-			"precondition": "!chatSetupDisabledInWorkspace && !chatSetupHidden"
-		},
-		{
-			"id": "workbench.action.removeDynamicAuthenticationProviders",
-			"title": "Remove Dynamic Authentication Providers",
-			"titleKey": "vs/workbench/contrib/authentication/browser/actions/manageDynamicAuthenticationProvidersAction#removeDynamicAuthProviders",
-			"category": "Authentication",
-			"categoryKey": "vs/workbench/contrib/authentication/browser/actions/manageDynamicAuthenticationProvidersAction#authenticationCategory"
-		},
-		{
-			"id": "workbench.extensions.action.openExtensionsFolder",
-			"title": "Open Extensions Folder",
-			"titleKey": "vs/workbench/contrib/extensions/electron-browser/extensionsActions#openExtensionsFolder",
-			"category": "Developer",
-			"categoryKey": "vs/platform/action/common/actionCommonCategories#developer"
-		},
-		{
-			"id": "_workbench.extensions.action.cleanUpExtensionsFolder",
-			"title": "Cleanup Extensions Folder",
-			"titleKey": "vs/workbench/contrib/extensions/electron-browser/extensionsActions#cleanUpExtensionsFolder",
-			"category": "Developer",
-			"categoryKey": "vs/platform/action/common/actionCommonCategories#developer"
-		},
-		{
-			"id": "workbench.action.openIssueReporter",
-			"title": "Report Issue...",
-			"titleKey": "vs/workbench/contrib/issue/common/issue.contribution#reportIssueInEnglish",
-			"category": "Help",
-			"categoryKey": "vs/platform/action/common/actionCommonCategories#help"
-		},
-		{
-			"id": "workbench.action.reportPerformanceIssueUsingReporter",
-			"title": "Report Performance Issue...",
-			"titleKey": "vs/workbench/contrib/issue/electron-browser/issue.contribution#reportPerformanceIssue",
-			"category": "Help",
-			"categoryKey": "vs/platform/action/common/actionCommonCategories#help"
-		},
-		{
-			"id": "workbench.editSessions.actions.resetAuth",
-			"title": "Turn off Cloud Changes...",
-			"titleKey": "vs/workbench/contrib/editSessions/browser/editSessionsStorageService#reset auth.v3",
-			"category": "Cloud Changes",
-			"categoryKey": "vs/workbench/contrib/editSessions/common/editSessions#cloud changes",
-			"precondition": "editSessionsSignedIn"
-		},
-		{
 			"id": "workbench.view.extension.references-view",
 			"title": "Show References",
 			"titleKey": "vs/workbench/services/views/browser/viewsService#show view",
@@ -11612,14 +11564,6 @@
 			"when": "reference-list.isActive"
 		},
 		{
-			"id": "~remote.forwardedPortsContainer",
-			"title": "Toggle Ports",
-			"category": "View",
-			"categoryKey": "vs/platform/action/common/actionCommonCategories#view",
-			"when": "viewContainer.~remote.forwardedPortsContainer.enabled",
-			"precondition": "viewContainer.~remote.forwardedPortsContainer.enabled"
-		},
-		{
 			"id": "workbench.action.openRemoteSettings",
 			"title": "Open Remote Settings (vscode-remote)",
 			"titleKey": "vs/workbench/contrib/preferences/browser/preferences.contribution#openRemoteSettings",
@@ -11636,6 +11580,71 @@
 			"when": "remoteName != ''"
 		},
 		{
+			"id": "workbench.action.output.addCompoundLog",
+			"title": "Add Compound Log...",
+			"titleKey": "vs/workbench/contrib/output/browser/output.contribution#addCompoundLog",
+			"category": "Output",
+			"categoryKey": "vs/workbench/contrib/output/browser/output.contribution#output"
+		},
+		{
+			"id": "workbench.action.output.remove",
+			"title": "Remove Output...",
+			"titleKey": "vs/workbench/contrib/output/browser/output.contribution#removeLog",
+			"category": "Output",
+			"categoryKey": "vs/workbench/contrib/output/browser/output.contribution#output"
+		},
+		{
+			"id": "workbench.action.showOutputChannels",
+			"title": "Show Output Channels...",
+			"titleKey": "vs/workbench/contrib/output/browser/output.contribution#showOutputChannels",
+			"category": "Output",
+			"categoryKey": "vs/workbench/contrib/output/browser/output.contribution#output"
+		},
+		{
+			"id": "workbench.output.action.clearOutput",
+			"title": "Clear Output",
+			"titleKey": "vs/workbench/contrib/output/browser/output.contribution#clearOutput.label",
+			"category": "View",
+			"categoryKey": "vs/platform/action/common/actionCommonCategories#view"
+		},
+		{
+			"id": "workbench.action.showLogs",
+			"title": "Show Logs...",
+			"titleKey": "vs/workbench/contrib/output/browser/output.contribution#showLogs",
+			"category": "Developer",
+			"categoryKey": "vs/platform/action/common/actionCommonCategories#developer"
+		},
+		{
+			"id": "workbench.action.openLogFile",
+			"title": "Open Log...",
+			"titleKey": "vs/workbench/contrib/output/browser/output.contribution#openLogFile",
+			"category": "Developer",
+			"categoryKey": "vs/platform/action/common/actionCommonCategories#developer",
+			"description": "workbench.action.openLogFile"
+		},
+		{
+			"id": "workbench.action.exportLogs",
+			"title": "Export Logs...",
+			"titleKey": "vs/workbench/contrib/output/browser/output.contribution#exportLogs",
+			"category": "Developer",
+			"categoryKey": "vs/platform/action/common/actionCommonCategories#developer"
+		},
+		{
+			"id": "workbench.action.importLog",
+			"title": "Import Log...",
+			"titleKey": "vs/workbench/contrib/output/browser/output.contribution#importLog",
+			"category": "Developer",
+			"categoryKey": "vs/platform/action/common/actionCommonCategories#developer"
+		},
+		{
+			"id": "~remote.forwardedPortsContainer",
+			"title": "Toggle Ports",
+			"category": "View",
+			"categoryKey": "vs/platform/action/common/actionCommonCategories#view",
+			"when": "viewContainer.~remote.forwardedPortsContainer.enabled",
+			"precondition": "viewContainer.~remote.forwardedPortsContainer.enabled"
+		},
+		{
 			"id": "~remote.forwardedPorts.focus",
 			"title": "Focus on Ports View",
 			"category": "Ports",
@@ -11643,12 +11652,77 @@
 			"description": "Focus on Ports View"
 		},
 		{
-			"id": "workbench.action.terminal.newWithProfile",
-			"title": "Create New Terminal (With Profile)",
-			"titleKey": "vs/workbench/contrib/terminal/browser/terminalActions#workbench.action.terminal.newWithProfile",
-			"description": "workbench.action.terminal.newWithProfile",
-			"when": "terminalProcessSupported || terminalWebExtensionContributedProfile",
-			"precondition": "terminalProcessSupported || terminalWebExtensionContributedProfile"
+			"id": "workbench.action.manageAccounts",
+			"title": "Manage Accounts",
+			"titleKey": "vs/workbench/contrib/authentication/browser/actions/manageAccountsAction#manageAccounts",
+			"category": "Accounts",
+			"categoryKey": "vs/workbench/contrib/authentication/browser/actions/manageAccountsAction#accounts"
+		},
+		{
+			"id": "_manageTrustedExtensionsForAccount",
+			"title": "Manage Trusted Extensions For Account",
+			"titleKey": "vs/workbench/contrib/authentication/browser/actions/manageTrustedExtensionsForAccountAction#manageTrustedExtensionsForAccount",
+			"category": "Accounts",
+			"categoryKey": "vs/workbench/contrib/authentication/browser/actions/manageTrustedExtensionsForAccountAction#accounts"
+		},
+		{
+			"id": "_manageAccountPreferencesForExtension",
+			"title": "Manage Extension Account Preferences...",
+			"titleKey": "vs/workbench/contrib/authentication/browser/actions/manageAccountPreferencesForExtensionAction#manageAccountPreferenceForExtension",
+			"category": "Accounts",
+			"categoryKey": "vs/workbench/contrib/authentication/browser/actions/manageAccountPreferencesForExtensionAction#accounts"
+		},
+		{
+			"id": "_manageTrustedMCPServersForAccount",
+			"title": "Manage Trusted MCP Servers For Account",
+			"titleKey": "vs/workbench/contrib/authentication/browser/actions/manageTrustedMcpServersForAccountAction#manageTrustedMcpServersForAccount",
+			"category": "Accounts",
+			"categoryKey": "vs/workbench/contrib/authentication/browser/actions/manageTrustedMcpServersForAccountAction#accounts",
+			"when": "!chatSetupDisabledInWorkspace && !chatSetupHidden",
+			"precondition": "!chatSetupDisabledInWorkspace && !chatSetupHidden"
+		},
+		{
+			"id": "workbench.action.removeDynamicAuthenticationProviders",
+			"title": "Remove Dynamic Authentication Providers",
+			"titleKey": "vs/workbench/contrib/authentication/browser/actions/manageDynamicAuthenticationProvidersAction#removeDynamicAuthProviders",
+			"category": "Authentication",
+			"categoryKey": "vs/workbench/contrib/authentication/browser/actions/manageDynamicAuthenticationProvidersAction#authenticationCategory"
+		},
+		{
+			"id": "workbench.editSessions.actions.resetAuth",
+			"title": "Turn off Cloud Changes...",
+			"titleKey": "vs/workbench/contrib/editSessions/browser/editSessionsStorageService#reset auth.v3",
+			"category": "Cloud Changes",
+			"categoryKey": "vs/workbench/contrib/editSessions/common/editSessions#cloud changes",
+			"precondition": "editSessionsSignedIn"
+		},
+		{
+			"id": "workbench.extensions.action.openExtensionsFolder",
+			"title": "Open Extensions Folder",
+			"titleKey": "vs/workbench/contrib/extensions/electron-browser/extensionsActions#openExtensionsFolder",
+			"category": "Developer",
+			"categoryKey": "vs/platform/action/common/actionCommonCategories#developer"
+		},
+		{
+			"id": "_workbench.extensions.action.cleanUpExtensionsFolder",
+			"title": "Cleanup Extensions Folder",
+			"titleKey": "vs/workbench/contrib/extensions/electron-browser/extensionsActions#cleanUpExtensionsFolder",
+			"category": "Developer",
+			"categoryKey": "vs/platform/action/common/actionCommonCategories#developer"
+		},
+		{
+			"id": "workbench.action.openIssueReporter",
+			"title": "Report Issue...",
+			"titleKey": "vs/workbench/contrib/issue/common/issue.contribution#reportIssueInEnglish",
+			"category": "Help",
+			"categoryKey": "vs/platform/action/common/actionCommonCategories#help"
+		},
+		{
+			"id": "workbench.action.reportPerformanceIssueUsingReporter",
+			"title": "Report Performance Issue...",
+			"titleKey": "vs/workbench/contrib/issue/electron-browser/issue.contribution#reportPerformanceIssue",
+			"category": "Help",
+			"categoryKey": "vs/platform/action/common/actionCommonCategories#help"
 		},
 		{
 			"id": "workbench.extensions.installMissingDependencies",
@@ -11748,6 +11822,7 @@
 		"vscode.openIssueReporter",
 		"vscode.removeFromRecentlyOpened",
 		"vscode.setEditorLayout",
+		"workbench.action.agentsLauncher",
 		"workbench.action.chat.showUpdateRequired",
 		"workbench.action.editor.changeLanguageMode",
 		"workbench.action.files.newUntitledFile",
@@ -12036,6 +12111,8 @@
 		"search.action.viewAsTree",
 		"search.searchEditor.action.deleteFileResults",
 		"selectAllSearchEditorMatches",
+		"sessions.chat.disableSessionStorageCleanupSuggestions",
+		"sessions.chat.manageAgentSessionWorktrees",
 		"settings.action.clearSearchResults",
 		"settings.action.focusLevelUp",
 		"settings.action.focusTOC",
@@ -12189,6 +12266,7 @@
 		"workbench.action.chat.openInEditor",
 		"workbench.action.chat.openInNewWindow",
 		"workbench.action.chat.openInSidebar",
+		"workbench.action.chat.openModelRoutersFolder",
 		"workbench.action.chat.openSkillAtCursor",
 		"workbench.action.chat.openStorageFolder",
 		"workbench.action.chat.openagent",
@@ -12226,6 +12304,7 @@
 		"workbench.action.chat.switchToNextModel",
 		"workbench.action.chat.switchToNextPinnedModel",
 		"workbench.action.chat.toggleAgentMode",
+		"workbench.action.chat.toggleAgentSessionsBackgroundTint",
 		"workbench.action.chat.toggleThinkingContentAccessibleView",
 		"workbench.action.chat.triggerSetup",
 		"workbench.action.chat.undoEdit",
@@ -12356,6 +12435,7 @@
 		"workbench.action.logStorage",
 		"workbench.action.logWorkingCopies",
 		"workbench.action.manageAccounts",
+		"workbench.action.manageSandboxProfiles",
 		"workbench.action.maximizeAuxiliaryBar",
 		"workbench.action.maximizeEditorHideSidebar",
 		"workbench.action.minimizeOtherEditors",
@@ -12853,6 +12933,8 @@
 			"Toggle Centered Layout": "vs/workbench/browser/actions/layoutActions#toggleCenteredLayout",
 			"&&Move Primary Side Bar Right": "vs/workbench/browser/actions/layoutActions#miMoveSidebarRight",
 			"&&Move Primary Side Bar Left": "vs/workbench/browser/actions/layoutActions#miMoveSidebarLeft",
+			"Show &&Editor Area": "vs/workbench/browser/actions/layoutActions#miShowEditorArea",
+			"Toggle Editor Area Visibility": "vs/workbench/browser/actions/layoutActions#toggleEditor",
 			"Toggle Primary Side Bar Visibility": "vs/workbench/browser/actions/layoutActions#toggleSidebar",
 			"Primary Side Bar": "vs/workbench/browser/actions/layoutActions#primary sidebar",
 			"S&&tatus Bar": "vs/workbench/browser/actions/layoutActions#miStatusbar",

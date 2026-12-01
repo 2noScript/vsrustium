@@ -235,6 +235,11 @@
 		"type": "boolean"
 	},
 	{
+		"key": "agentsChatPartVisible",
+		"description": "Whether the chat area beside the editor area shows.",
+		"type": "boolean"
+	},
+	{
 		"key": "agentSessionChildCanArchive",
 		"type": "boolean"
 	},
@@ -247,6 +252,11 @@
 		"type": "boolean",
 		"description": "True when multiple agent sessions are selected.",
 		"key": "agentSessionHasMultipleSelected"
+	},
+	{
+		"type": "boolean",
+		"description": "True when the active agent session has both a worktree and a parent repository.",
+		"key": "agentSessionHasWorktreeAndRepository"
 	},
 	{
 		"type": "boolean",
@@ -367,6 +377,10 @@
 		"type": "boolean"
 	},
 	{
+		"key": "artifactDetailsFocused",
+		"type": "boolean"
+	},
+	{
 		"type": "boolean",
 		"description": "A context key that is true when at the end of a word. Note that this is only defined when tab-completions are enabled",
 		"key": "atEndOfWord"
@@ -379,6 +393,11 @@
 	{
 		"key": "auxiliaryBarMaximized",
 		"description": "Whether the auxiliary bar is maximized",
+		"type": "boolean"
+	},
+	{
+		"key": "auxiliaryBarMaximizeHidden",
+		"description": "Whether the active view container of the secondary side bar does not offer to maximize it",
 		"type": "boolean"
 	},
 	{
@@ -665,6 +684,11 @@
 	},
 	{
 		"type": "boolean",
+		"description": "Whether the chat input shows the folder chip, as it offers more than the folder the session works in already.",
+		"key": "chatAgentHostFolderChipVisible"
+	},
+	{
+		"type": "boolean",
 		"description": "True when the multi-root Folder picker should be shown for this Agent Host session (revealed by the harness decision).",
 		"key": "chatAgentHostFolderPickerVisible"
 	},
@@ -672,6 +696,16 @@
 		"type": "boolean",
 		"description": "True when the locked Agent Host provider pins an immutable primary working directory.",
 		"key": "chatAgentHostHasImmutablePrimaryWorkingDirectory"
+	},
+	{
+		"type": "boolean",
+		"description": "Whether the session of the chat input is to work in a new worktree of its folder.",
+		"key": "chatAgentHostNewWorktreeSelected"
+	},
+	{
+		"type": "boolean",
+		"description": "Whether the chat input offers New Worktree as a checkbox, as the folder has no worktrees.",
+		"key": "chatAgentHostNewWorktreeToggleVisible"
 	},
 	{
 		"type": "string",
@@ -695,7 +729,7 @@
 	},
 	{
 		"type": "boolean",
-		"description": "True when the window shows the Agents view, whose chat part replaces the Chat view.",
+		"description": "True when the window shows the Agents view, whose chat area replaces the Chat view.",
 		"key": "chatAgentsViewActive"
 	},
 	{
@@ -1093,6 +1127,16 @@
 		"key": "chatPanelParticipantRegistered"
 	},
 	{
+		"key": "chatPartEnabled",
+		"description": "Whether a feature enables the chat area of the window, shown or not",
+		"type": "boolean"
+	},
+	{
+		"key": "chatPartVisible",
+		"description": "Whether the chat area is visible",
+		"type": "boolean"
+	},
+	{
 		"type": "string",
 		"description": "The current permission level for tool auto-approval.",
 		"key": "chatPermissionLevel"
@@ -1288,6 +1332,11 @@
 	},
 	{
 		"type": "boolean",
+		"description": "True when side chats open as tabs of the side panel of the Agents window.",
+		"key": "chatSideChatsInSidePane"
+	},
+	{
+		"type": "boolean",
 		"description": "True when speech-to-text is available for dictating into the chat input.",
 		"key": "chatSpeechToTextConfigured"
 	},
@@ -1334,6 +1383,14 @@
 		"type": "boolean",
 		"description": "True while cancellable transcript preparation is running.",
 		"key": "chatTranscriptProgressActive"
+	},
+	{
+		"key": "chatViewSessionsList",
+		"type": "boolean"
+	},
+	{
+		"key": "chatViewSessionsOnly",
+		"type": "boolean"
 	},
 	{
 		"type": "string",
@@ -1622,6 +1679,11 @@
 		"type": "boolean"
 	},
 	{
+		"key": "editorAreaHiddenByChat",
+		"description": "Whether the editor area is hidden so that the chat area takes its space",
+		"type": "boolean"
+	},
+	{
 		"key": "editorColumnSelection",
 		"description": "Whether `editor.columnSelection` is enabled",
 		"type": "boolean"
@@ -1843,6 +1905,10 @@
 	{
 		"key": "editorTextFocus",
 		"description": "Whether the editor text has focus (cursor is blinking)",
+		"type": "boolean"
+	},
+	{
+		"key": "editorWindowSessions",
 		"type": "boolean"
 	},
 	{
@@ -2104,10 +2170,6 @@
 		"type": "string"
 	},
 	{
-		"key": "galleryHasExtensionLink",
-		"type": "boolean"
-	},
-	{
 		"key": "gallerySortCapabilities",
 		"type": "string"
 	},
@@ -2254,6 +2316,11 @@
 	{
 		"key": "imageCarouselMarkingUp",
 		"description": "Whether the Images Preview shows the markup of an image",
+		"type": "boolean"
+	},
+	{
+		"key": "inAgentsChatPart",
+		"description": "Whether the context is the chat area beside the editor area.",
 		"type": "boolean"
 	},
 	{
@@ -2516,6 +2583,10 @@
 	{
 		"key": "inSessionHostScope",
 		"description": "Whether the context is that of a session host's scope.",
+		"type": "boolean"
+	},
+	{
+		"key": "inSessionsView",
 		"type": "boolean"
 	},
 	{
@@ -2856,6 +2927,10 @@
 		"type": "boolean"
 	},
 	{
+		"key": "markdownEditorNudgeOutdated",
+		"type": "boolean"
+	},
+	{
 		"key": "markersNavigationVisible",
 		"type": "boolean"
 	},
@@ -2945,7 +3020,7 @@
 	},
 	{
 		"key": "multiDiffEditorFileListEnabled",
-		"description": "Whether the changed files list is enabled in the active multi diff editor",
+		"description": "Whether the active multi diff editor shows the changed files list",
 		"type": "boolean"
 	},
 	{
@@ -2962,11 +3037,6 @@
 		"key": "multiDiffEditorFileListViewMode",
 		"description": "Whether the multi diff editor file list shows the files as a flat list or as a tree of folders",
 		"type": "string"
-	},
-	{
-		"key": "multiDiffEditorFileListVisible",
-		"description": "Whether the multi diff editor shows the list of changed files",
-		"type": "boolean"
 	},
 	{
 		"key": "multiDiffEditorItemAllUnchangedRegionsShown",
@@ -3021,6 +3091,11 @@
 		"key": "newSessionCreationProviderId",
 		"description": "The provider selected for new session creation before a draft exists",
 		"type": "string"
+	},
+	{
+		"key": "newSessionFolderPickerOffersNewWorktree",
+		"description": "Whether the new-session composer offers New Worktree itself, with the folders it is restricted to, such as in the chat area of an editor window, so its agent's isolation picker does not show",
+		"type": "boolean"
 	},
 	{
 		"key": "notebook.diffEditor.allCollapsed",
@@ -3889,8 +3964,70 @@
 		"type": "boolean"
 	},
 	{
+		"key": "sessionChangesEditorDrawsHeader",
+		"description": "Whether the Changes editor draws its own header, where the editor part around it does not, such as in an editor window",
+		"type": "boolean"
+	},
+	{
+		"key": "sessionChangesEditorFileList",
+		"description": "Whether the Changes editor shows the changed files list beside its diffs",
+		"type": "boolean"
+	},
+	{
+		"key": "sessionChatItem.canArchive",
+		"type": "boolean"
+	},
+	{
+		"key": "sessionChatItem.canDelete",
+		"type": "boolean"
+	},
+	{
+		"key": "sessionChatItem.canMove",
+		"type": "boolean"
+	},
+	{
+		"key": "sessionChatItem.canMoveDown",
+		"type": "boolean"
+	},
+	{
+		"key": "sessionChatItem.canMoveUp",
+		"type": "boolean"
+	},
+	{
+		"key": "sessionChatItem.canRename",
+		"type": "boolean"
+	},
+	{
+		"key": "sessionChatItem.canSetReadState",
+		"type": "boolean"
+	},
+	{
+		"key": "sessionChatItem.hasMoveDestination",
+		"type": "boolean"
+	},
+	{
+		"key": "sessionChatItem.isArchived",
+		"type": "boolean"
+	},
+	{
+		"key": "sessionChatItem.isRead",
+		"type": "boolean"
+	},
+	{
+		"key": "sessionChatItem.isStandalone",
+		"type": "boolean"
+	},
+	{
+		"key": "sessionChatItem.isUntitled",
+		"type": "boolean"
+	},
+	{
 		"key": "sessionChatsPickerVisible",
 		"description": "Whether the chats picker (chats within the active session) is visible",
+		"type": "boolean"
+	},
+	{
+		"key": "sessionComparisonResultFocused",
 		"type": "boolean"
 	},
 	{
@@ -3901,6 +4038,18 @@
 	{
 		"key": "sessionFocusedChatIsRenameTarget",
 		"description": "Whether the focused chat group's visible chat is a non-main chat that should receive the chat-specific rename command instead of the session rename command",
+		"type": "boolean"
+	},
+	{
+		"key": "sessionGroup.hasVisibleSessions",
+		"type": "boolean"
+	},
+	{
+		"key": "sessionGroup.isComparison",
+		"type": "boolean"
+	},
+	{
+		"key": "sessionGroup.isEmpty",
 		"type": "boolean"
 	},
 	{
@@ -4014,9 +4163,61 @@
 		"type": "boolean"
 	},
 	{
+		"key": "sessionItem.canAcknowledge",
+		"type": "boolean"
+	},
+	{
+		"key": "sessionItem.canImport",
+		"type": "boolean"
+	},
+	{
+		"key": "sessionItem.canMergePullRequest",
+		"type": "boolean"
+	},
+	{
+		"key": "sessionItem.hasMoveDestination",
+		"type": "boolean"
+	},
+	{
+		"key": "sessionItem.hasUnreadNestedSessions",
+		"type": "boolean"
+	},
+	{
+		"key": "sessionItem.inboxState",
+		"type": "string"
+	},
+	{
+		"key": "sessionItem.inExternalSection",
+		"type": "boolean"
+	},
+	{
+		"key": "sessionItem.inGroup",
+		"type": "boolean"
+	},
+	{
+		"key": "sessionItem.isAutomation",
+		"type": "boolean"
+	},
+	{
+		"key": "sessionItem.isCloud",
+		"type": "boolean"
+	},
+	{
+		"key": "sessionItem.isInSessionsList",
+		"type": "boolean"
+	},
+	{
 		"key": "sessionItem.isMultiSelection",
 		"description": "Whether multiple sessions are selected in the sessions list",
 		"type": "boolean"
+	},
+	{
+		"key": "sessionItem.isPinned",
+		"type": "boolean"
+	},
+	{
+		"key": "sessionItem.status",
+		"type": "number"
 	},
 	{
 		"key": "sessionPrimaryPullRequestOperation",
@@ -4026,6 +4227,105 @@
 	{
 		"key": "sessionProviderId",
 		"description": "The provider ID of the session in scope (the active session globally, or a specific session within an isolated component such as the session view or a context menu overlay)",
+		"type": "string"
+	},
+	{
+		"key": "sessions.activeSessionCIFixRequested",
+		"type": "boolean"
+	},
+	{
+		"key": "sessions.changeKind",
+		"type": "string"
+	},
+	{
+		"key": "sessions.changesetHasOperations",
+		"type": "boolean"
+	},
+	{
+		"key": "sessions.changesetReviewedFiles",
+		"type": "object"
+	},
+	{
+		"key": "sessions.changesetReviewSupport",
+		"type": "boolean"
+	},
+	{
+		"key": "sessions.changesFileResource"
+	},
+	{
+		"key": "sessions.changesReviewedFiles",
+		"type": "object"
+	},
+	{
+		"key": "sessions.changesVersionMode",
+		"type": "string"
+	},
+	{
+		"key": "sessions.changesViewMode",
+		"type": "string"
+	},
+	{
+		"key": "sessions.createPullRequestFocused",
+		"type": "boolean"
+	},
+	{
+		"key": "sessions.hasActiveSessionFailedCIChecks",
+		"type": "boolean"
+	},
+	{
+		"key": "sessions.hasBranchChanges",
+		"type": "boolean"
+	},
+	{
+		"key": "sessions.hasChanges",
+		"type": "boolean"
+	},
+	{
+		"key": "sessions.hasGitHubRemote",
+		"type": "boolean"
+	},
+	{
+		"key": "sessions.hasGitOperationInProgress",
+		"type": "boolean"
+	},
+	{
+		"key": "sessions.hasGitRepository",
+		"type": "boolean"
+	},
+	{
+		"key": "sessions.hasIncomingChanges",
+		"type": "boolean"
+	},
+	{
+		"key": "sessions.hasOpenPullRequest",
+		"type": "boolean"
+	},
+	{
+		"key": "sessions.hasOutgoingChanges",
+		"type": "boolean"
+	},
+	{
+		"key": "sessions.hasPullRequest",
+		"type": "boolean"
+	},
+	{
+		"key": "sessions.hasUncommittedChanges",
+		"type": "boolean"
+	},
+	{
+		"key": "sessions.hasUpstream",
+		"type": "boolean"
+	},
+	{
+		"key": "sessions.isAgentHostSession",
+		"type": "boolean"
+	},
+	{
+		"key": "sessions.isMergeBaseBranchProtected",
+		"type": "boolean"
+	},
+	{
+		"key": "sessions.isolationMode",
 		"type": "string"
 	},
 	{
@@ -4064,6 +4364,11 @@
 		"type": "boolean"
 	},
 	{
+		"key": "sessionsChatPillsDebugAvailable",
+		"description": "Whether a session chat view is active and can show fake status pills",
+		"type": "boolean"
+	},
+	{
 		"key": "sessionsCommandCenterDropdownVisible",
 		"description": "Whether the sessions dropdown is open from the command center in the sessions titlebar",
 		"type": "boolean"
@@ -4071,6 +4376,18 @@
 	{
 		"key": "sessionsDiffViewMode",
 		"description": "The preferred layout mode for diffs in the Agents window",
+		"type": "string"
+	},
+	{
+		"key": "sessionSection.hasGitHubRepository",
+		"type": "boolean"
+	},
+	{
+		"key": "sessionSection.hasNonCloudRepository",
+		"type": "boolean"
+	},
+	{
+		"key": "sessionSection.type",
 		"type": "string"
 	},
 	{
@@ -4094,6 +4411,14 @@
 		"type": "boolean"
 	},
 	{
+		"key": "sessionsList.focusedChatItem",
+		"type": "boolean"
+	},
+	{
+		"key": "sessionsListNotificationFocused",
+		"type": "boolean"
+	},
+	{
 		"key": "sessionsListPromoteNewChatAction",
 		"description": "Whether New Nested Session replaces Pin or Unpin as the primary action on session rows (A/B experiment)",
 		"type": "boolean"
@@ -4104,9 +4429,28 @@
 		"type": "boolean"
 	},
 	{
+		"key": "sessionsListSearchOpen",
+		"description": "Whether the search of the Sessions list is open.",
+		"type": "boolean"
+	},
+	{
 		"key": "sessionsPickerVisible",
 		"description": "Whether the sessions picker is visible",
 		"type": "boolean"
+	},
+	{
+		"key": "sessionsPromptTemplatePlaceholderFocused",
+		"description": "Whether the caret is inside an editable prompt template placeholder.",
+		"type": "boolean"
+	},
+	{
+		"key": "sessionsSeparateComposerControls",
+		"type": "boolean"
+	},
+	{
+		"key": "sessionsSharedChatInputComposerBusy",
+		"description": "What the new-session composer is waiting on, if anything.",
+		"type": "string"
 	},
 	{
 		"key": "sessionSupportsDelete",
@@ -4131,6 +4475,46 @@
 	{
 		"key": "sessionSupportsSideChat",
 		"description": "Whether the session view's session supports creating a side chat from a turn (via /btw)",
+		"type": "boolean"
+	},
+	{
+		"key": "sessionsViewPane.compact",
+		"type": "boolean"
+	},
+	{
+		"key": "sessionsViewPane.grouping",
+		"type": "string"
+	},
+	{
+		"key": "sessionsViewPane.groupingOffered.worktree",
+		"type": "boolean"
+	},
+	{
+		"key": "sessionsViewPane.groupingUnavailable.date",
+		"type": "boolean"
+	},
+	{
+		"key": "sessionsViewPane.groupingUnavailable.environment",
+		"type": "boolean"
+	},
+	{
+		"key": "sessionsViewPane.groupingUnavailable.inbox",
+		"type": "boolean"
+	},
+	{
+		"key": "sessionsViewPane.groupingUnavailable.repository",
+		"type": "boolean"
+	},
+	{
+		"key": "sessionsViewPane.groupingUnavailable.workspace",
+		"type": "boolean"
+	},
+	{
+		"key": "sessionsViewPane.sorting",
+		"type": "string"
+	},
+	{
+		"key": "sessionsViewPane.workspaceGroupCapped",
 		"type": "boolean"
 	},
 	{
@@ -5566,6 +5950,11 @@
 		"description": "Whether the open workspace has either comments or commenting ranges.",
 		"type": "boolean",
 		"key": "workspaceHasCommenting"
+	},
+	{
+		"key": "workspaceHasVirtualContent",
+		"description": "Whether the workspace contains any virtual folders, or has a virtual configuration and no folders.",
+		"type": "boolean"
 	},
 	{
 		"key": "workspacePlatform",

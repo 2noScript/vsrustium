@@ -83,7 +83,7 @@
     "experiment": {
       "mode": "auto"
     },
-    "markdownDescription": "Controls whether chat can attach a screenshot of the window of another app, such as the browser or simulator that runs the app that you are building. **Attach Screenshot of App Window** captures the window that you are using or just left, and you can mark up the screenshot before you send it. Its keybinding also works while the other app is in front.",
+    "markdownDescription": "Controls whether chat can attach a screenshot of the window of another app, such as the browser or simulator that runs the app that you are building. **Attach Screenshot of App Window** captures the window that you are using or just left, and you can mark up the screenshot before you send it. After you use it, a chat tip offers to enable its keybinding in all apps.",
     "restricted": false,
     "scope": 4,
     "section": {
@@ -94,6 +94,23 @@
       "experimental",
       "onExP"
     ],
+    "type": "boolean"
+  },
+  "chat.hooks.showWarnings": {
+    "default": false,
+    "markdownDescription": "Controls whether the chat shows a warning when a hook fails to start, exits with an error, or reports a warning. This setting is only used by the Copilot harness.",
+    "restricted": false,
+    "scope": 4,
+    "section": {
+      "id": "chatSidebar",
+      "title": "Chat"
+    },
+    "tags": [
+      "preview",
+      "hooks",
+      "agent"
+    ],
+    "title": "Show Hook Warnings",
     "type": "boolean"
   },
   "chat.mcp.gallery.enabled": {
@@ -110,96 +127,6 @@
       "preview"
     ],
     "type": "boolean"
-  },
-  "chat.tools.eligibleForAutoApproval": {
-    "additionalProperties": {
-      "type": "boolean"
-    },
-    "default": {},
-    "examples": [
-      {
-        "fetch": false,
-        "runTask": false
-      }
-    ],
-    "markdownDescription": "Controls which tools are eligible for automatic approval. Tools set to 'false' will always present a confirmation and will never offer the option to auto-approve. The default behavior (or setting a tool to 'true') may result in the tool offering auto-approval options.",
-    "policy": {
-      "category": "InteractiveSession",
-      "localization": {
-        "description": {
-          "key": "chat.tools.eligibleForAutoApproval",
-          "value": "Controls which tools are eligible for automatic approval. Tools set to 'false' will always present a confirmation and will never offer the option to auto-approve. The default behavior (or setting a tool to 'true') may result in the tool offering auto-approval options."
-        }
-      },
-      "minimumVersion": "1.107",
-      "name": "ChatToolsEligibleForAutoApproval"
-    },
-    "propertyNames": {
-      "enum": [
-        "clickElement",
-        "createAndRunTask",
-        "dragElement",
-        "extensions",
-        "getTaskOutput",
-        "getTerminalOutput",
-        "handleDialog",
-        "hoverElement",
-        "killTerminal",
-        "navigatePage",
-        "openBrowserPage",
-        "readPage",
-        "rename",
-        "renderMermaidDiagram",
-        "report_customization_migration",
-        "requires_confirmation_tool",
-        "runInTerminal",
-        "runPlaywrightCode",
-        "runTask",
-        "screenshotPage",
-        "sendToTerminal",
-        "terminalLastCommand",
-        "terminalSelection",
-        "typeInPage",
-        "usages"
-      ],
-      "enumDescriptions": [
-        "clickElement - Click an element in a browser page",
-        "createAndRunTask - Create and run a task in the workspace",
-        "dragElement - Drag an element over another element",
-        "extensions - Search for VS Code extensions",
-        "getTaskOutput - Get Task Output",
-        "getTerminalOutput - Get Terminal Output",
-        "handleDialog - Respond to a dialog in a browser page",
-        "hoverElement - Hover over an element in a browser page",
-        "killTerminal - Kill Terminal",
-        "navigatePage - Navigate or reload a browser page",
-        "openBrowserPage - Open a URL in the integrated browser",
-        "readPage - Read the content of a browser page",
-        "rename - Rename a symbol across the workspace",
-        "renderMermaidDiagram - Render a Mermaid.js diagram from markup.",
-        "report_customization_migration - Report Customization Migration",
-        "requires_confirmation_tool - Requires Confirmation Tool",
-        "runInTerminal - Run commands in the terminal",
-        "runPlaywrightCode - Run a Playwright code snippet against a browser page",
-        "runTask - Run tasks in the workspace",
-        "screenshotPage - Capture a screenshot of a browser page",
-        "sendToTerminal - Send to Terminal",
-        "terminalLastCommand - Get Terminal Last Command",
-        "terminalSelection - Get Terminal Selection",
-        "typeInPage - Type text or press keys in a browser page",
-        "usages - Find references, definitions, and implementations of a symbol"
-      ]
-    },
-    "restricted": false,
-    "scope": 4,
-    "section": {
-      "id": "chatSidebar",
-      "title": "Chat"
-    },
-    "tags": [
-      "chatPermissions"
-    ],
-    "type": "object"
   },
   "extensions.autoRestart": null,
   "terminal.integrated.shellIntegration.environmentReporting": {

@@ -644,7 +644,7 @@ const WORKBENCH_MENUS: &[Row] = &[
     // editor window and Maximize Group needs several groups.
     (MenuId::EditorTitle, Some(MenuId::DiffEditorViewSubmenu), "", "Diff View", "1_diff", 10., Some("isInDiffEditor && !isSessionsWindow"), None),
     // multiDiffEditor/browser/actions.ts: Files View & Position, the file list's sides.
-    (MenuId::EditorTitle, Some(MenuId::MultiDiffEditorFilesViewAndPosition), "", "Files View & Position", "z_files", 0., Some("activeEditor == 'multiDiffEditor' && config.multiDiffEditor.experimental.fileList && multiDiffEditorFileListAvailable && !isSessionsWindow"), None),
+    (MenuId::EditorTitle, Some(MenuId::MultiDiffEditorFilesViewAndPosition), "", "Files View & Position", "z_files", 0., Some("activeEditor == 'multiDiffEditor' && multiDiffEditorFileListAvailable && !isSessionsWindow"), None),
     (MenuId::EditorTitle, None, "workbench.action.showEditorsInGroup", "Show Opened Editors", "3_open", 10., Some("!editorPartModal"), None),
     (MenuId::EditorTitle, None, "workbench.action.closeEditorsInGroup", "Close All", "5_close", 10., Some("!editorPartModal"), None),
     (MenuId::EditorTitle, None, "workbench.action.closeUnmodifiedEditors", "Close Saved", "5_close", 20., Some("!editorPartModal"), None),
@@ -969,7 +969,7 @@ pub fn workbench_menus() -> Vec<MenuItem> {
     }
     // multiDiffEditor/browser/actions.ts `SetFileListPositionAction` and `SetFileListViewModeAction`, checked by the
     // list's position and view mode.
-    let file_list = Expr::deserialize("activeEditor == 'multiDiffEditor' && config.multiDiffEditor.experimental.fileList && multiDiffEditorFileListAvailable");
+    let file_list = Expr::deserialize("activeEditor == 'multiDiffEditor' && multiDiffEditorFileListAvailable");
     for (id, title, position, order) in [("multiDiffEditor.positionFileListLeft", "On the Left", "left", 1.), ("multiDiffEditor.positionFileListRight", "On the Right", "right", 2.)] {
         let toggled = Toggled::when(Expr::deserialize(&format!("multiDiffEditorFileListPosition == '{position}'")));
         let entry = Entry::Command { id: id.into(), precondition: file_list.clone(), toggled, alt: None };

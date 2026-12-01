@@ -110,7 +110,8 @@ fn a_file_that_does_not_load_shows_the_binary_placeholder_and_reveal_scrolls_to_
     let mut changed = lines.clone();
     changed[149] = "changed".into();
     std::fs::write(dir.join("long-b.txt"), changed.join("\n")).unwrap();
-    let missing = file_uri(&dir.join("missing.bin"));
+    // Named to sort before long-b.txt: the diffs follow the file list's path order.
+    let missing = file_uri(&dir.join("a-missing.bin"));
     let long_b = file_uri(&dir.join("long-b.txt"));
     let options = json!({
         "title": "Commit",
@@ -146,10 +147,8 @@ fn a_history_item_source_lists_its_changes_and_the_file_list_toggles(cx: &mut Te
     let name = workbench.read_with(cx, |workbench, _| workbench.editor_name(&workbench.editors.editors[0]));
     assert_eq!(name, "abc - subject (1 file)");
 
-    // The file list shows with `multiDiffEditor.experimental.fileList` until Toggle Files hides it.
+    // The file list shows until Toggle Files hides it.
     let visible = |workbench: &gpui::Entity<Workbench>, cx: &mut VisualTestContext| workbench.update_in(cx, |workbench, window, _| workbench.key_context(window)["multiDiffEditorFileListVisible"].clone());
-    assert_eq!(visible(&workbench, cx), json!(false));
-    workbench.update(cx, |workbench, _| workbench.update_setting("multiDiffEditor.experimental.fileList", json!(true)));
     assert_eq!(visible(&workbench, cx), json!(true));
     workbench.update_in(cx, |workbench, window, cx| drop(workbench.execute_command("multiDiffEditor.toggleFileList", Vec::new(), window, cx)));
     assert_eq!(visible(&workbench, cx), json!(false));
@@ -283,7 +282,6 @@ fn focus_file_list_takes_the_keys_and_enter_opens_the_file(cx: &mut TestAppConte
     let (a, b, c) = (file_uri(&dir.join("a.txt")), file_uri(&dir.join("b.txt")), file_uri(&dir.join("c.txt")));
     let options = json!({ "title": "Changes", "resources": [{ "originalUri": a, "modifiedUri": b }, { "modifiedUri": c }] });
     workbench.update_in(cx, |workbench, window, cx| {
-        workbench.update_setting("multiDiffEditor.experimental.fileList", json!(true));
         workbench.load_keybindings(crate::keybindings::default_keybindings(&[]), dir.join("keybindings.json"));
         drop(workbench.execute_command("_workbench.openMultiDiffEditor", vec![options], window, cx));
     });
@@ -671,7 +669,6 @@ fn view_as_tree_orders_the_diffs_folders_first_and_collapses_a_folder(cx: &mut T
         std::fs::write(dir.join(path), "x").unwrap();
     }
     workbench.update(cx, |workbench, _| {
-        workbench.update_setting("multiDiffEditor.experimental.fileList", json!(true));
         workbench.load_keybindings(crate::keybindings::default_keybindings(&[]), dir.join("keybindings.json"));
     });
     let resources: Vec<Value> = ["c.txt", "src/deep/d.txt", "a.txt", "lib/e.txt"].iter().map(|path| json!({ "modifiedUri": file_uri(&dir.join(path)) })).collect();

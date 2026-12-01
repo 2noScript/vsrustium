@@ -36,8 +36,6 @@ use crate::search_model::compare_paths;
 const MULTI_DIFF_EDITOR_ID: &str = "multiDiffEditor";
 /// diffEditorItemTemplate.ts `binaryFilePlaceholderContentHeight`.
 const BINARY_PLACEHOLDER_HEIGHT: f32 = 100.;
-/// common/multiDiffEditor.ts `multiDiffEditorExperimentalFileListSetting`, off by default.
-const FILE_LIST_SETTING: &str = "multiDiffEditor.experimental.fileList";
 /// common/multiDiffEditor.ts `multiDiffEditorFileListHiddenStorageKey` (StorageScope.PROFILE).
 const FILE_LIST_HIDDEN_KEY: &str = "multiDiffEditor.fileListHidden";
 /// common/multiDiffEditor.ts `multiDiffEditorFileListViewModeStorageKey` (StorageScope.PROFILE): `tree`, else a list.
@@ -61,7 +59,7 @@ const TITLE_ACTIONS: [(&str, &str, &str, f64, &str); 5] = [
     ("multiDiffEditor.goToNextChange", "arrow-down", "Go to Next Change", 2., "activeEditor == 'multiDiffEditor'"),
     ("multiDiffEditor.collapseAll", "collapse-all", "Collapse All Diffs", 100., "activeEditor == 'multiDiffEditor' && !multiDiffEditorAllCollapsed"),
     ("multiDiffEditor.expandAll", "expand-all", "Expand All Diffs", 100., "activeEditor == 'multiDiffEditor' && multiDiffEditorAllCollapsed"),
-    ("multiDiffEditor.toggleFileList", "list-flat", "Toggle Files", 100001., "activeEditor == 'multiDiffEditor' && config.multiDiffEditor.experimental.fileList && multiDiffEditorFileListAvailable"),
+    ("multiDiffEditor.toggleFileList", "list-flat", "Toggle Files", 100001., "activeEditor == 'multiDiffEditor' && multiDiffEditorFileListAvailable"),
 ];
 
 /// The lines of a multi diff side: the empty model of an added or deleted file's missing side, or its model's.
@@ -125,7 +123,7 @@ impl Workbench {
         // actions.ts `ToggleFileListAction` (`toggleMultiDiffEditorFileList`) and `FocusFileListAction`, which shows a hidden list.
         for (id, toggle) in [("multiDiffEditor.toggleFileList", true), ("multiDiffEditor.focusFileList", false)] {
             self.commands.register(id, move |workbench, _, window, cx| {
-                if workbench.editors.active_multi_diff().is_none() || !workbench.multi_diff_file_list_enabled() {
+                if workbench.editors.active_multi_diff().is_none() {
                     return Outcome::done();
                 }
                 let mut storage = workbench.profile_storage.lock().unwrap();
@@ -146,14 +144,14 @@ impl Workbench {
         // actions.ts `SetFileListViewModeAction` (`setMultiDiffEditorFileListViewMode`): the open editors reorder.
         for (id, tree) in [("multiDiffEditor.viewFileListAsTree", true), ("multiDiffEditor.viewFileListAsList", false)] {
             self.commands.register(id, move |workbench, _, _, cx| {
-                if workbench.editors.active_multi_diff().is_none() || !workbench.multi_diff_file_list_enabled() {
+                if workbench.editors.active_multi_diff().is_none() {
                     return Outcome::done();
                 }
                 match tree {
                     true => workbench.profile_storage.lock().unwrap().set(FILE_LIST_VIEW_MODE_KEY, "tree".into()),
                     false => workbench.profile_storage.lock().unwrap().delete(FILE_LIST_VIEW_MODE_KEY),
                 }
-                let orders: Vec<_> = workbench.editors.multi_diffs.iter().filter_map(|(id, input)| Some((*id, workbench.multi_diff_file_order(&input.files)?))).collect();
+                let orders: Vec<_> = workbench.editors.multi_diffs.iter().map(|(id, input)| (*id, workbench.multi_diff_file_order(&input.files))).collect();
                 for (id, order) in orders {
                     workbench.editors.multi_diffs.get_mut(&id).expect("listed above").reorder(&order);
                 }
@@ -165,7 +163,7 @@ impl Workbench {
         // actions.ts `SetFileListPositionAction` (`setMultiDiffEditorFileListPosition`).
         for (id, left) in [("multiDiffEditor.positionFileListLeft", true), ("multiDiffEditor.positionFileListRight", false)] {
             self.commands.register(id, move |workbench, _, _, cx| {
-                if workbench.editors.active_multi_diff().is_none() || !workbench.multi_diff_file_list_enabled() {
+                if workbench.editors.active_multi_diff().is_none() {
                     return Outcome::done();
                 }
                 let mut storage = workbench.profile_storage.lock().unwrap();
@@ -183,13 +181,10 @@ impl Workbench {
         });
     }
 
-    fn multi_diff_file_list_enabled(&self) -> bool {
-        self.setting(FILE_LIST_SETTING) == json!(true)
-    }
-
-    /// `observableMultiDiffEditorFileListVisible`: the setting is on and the user has not hidden the list.
+    /// `observableMultiDiffEditorFileListVisible`: the user has not hidden the list. Every input of the port offers
+    /// it (multiDiffEditorInput.ts `showFileList ?? true`).
     fn multi_diff_file_list_visible(&self) -> bool {
-        self.multi_diff_file_list_enabled() && self.profile_storage.lock().unwrap().get(FILE_LIST_HIDDEN_KEY) != Some("true")
+        self.profile_storage.lock().unwrap().get(FILE_LIST_HIDDEN_KEY) != Some("true")
     }
 
     /// `isFileListVisible`: the list is visible and the editor fits both the diffs' and the list's minimum widths.
@@ -373,9 +368,8 @@ impl Workbench {
             files.push(FileDiff::new(side_of(&original)?, side_of(&modified)?, (!go_to_file.is_null()).then_some(go_to_file)));
         }
         let mut input = MultiDiffInput::new(side_of(source)?, title.as_str().map(str::to_string), files);
-        if let Some(order) = self.multi_diff_file_order(&input.files) {
-            input.reorder(&order);
-        }
+        let order = self.multi_diff_file_order(&input.files);
+        input.reorder(&order);
         Ok(input)
     }
 
@@ -574,9 +568,7 @@ impl Workbench {
         let Some(input) = self.editors.active_multi_diff() else { return };
         context.insert("activeEditor".into(), json!(MULTI_DIFF_EDITOR_ID));
         context.insert("multiDiffEditorAllCollapsed".into(), json!(input.all_collapsed()));
-        let enabled = self.multi_diff_file_list_enabled();
-        context.insert(format!("config.{FILE_LIST_SETTING}"), json!(enabled));
-        context.insert("multiDiffEditorFileListAvailable".into(), json!(enabled));
+        context.insert("multiDiffEditorFileListAvailable".into(), json!(true));
         context.insert("multiDiffEditorFileListEnabled".into(), json!(self.multi_diff_file_list_visible()));
         let shown = self.editors.active_multi_diff().is_some_and(|input| self.multi_diff_file_list_shown(input));
         context.insert("multiDiffEditorFileListVisible".into(), json!(shown));
@@ -1130,20 +1122,17 @@ impl Workbench {
         self.workspace_folders().into_iter().find(|folder| common.starts_with(folder)).unwrap_or(common)
     }
 
-    /// `sortMultiDiffEditorFileListItems`, which orders the diffs as the file list shows them while the list is
-    /// enabled: by path as a list, folders first as a tree.
-    fn multi_diff_file_order(&self, files: &[FileDiff]) -> Option<Vec<usize>> {
-        if !self.multi_diff_file_list_enabled() {
-            return None;
-        }
+    /// `sortMultiDiffEditorFileListItems`, which orders the diffs as the file list shows them: by path as a list,
+    /// folders first as a tree.
+    fn multi_diff_file_order(&self, files: &[FileDiff]) -> Vec<usize> {
         let paths = file_paths(files);
         if !self.multi_diff_tree_mode() {
             let mut order: Vec<usize> = (0..paths.len()).collect();
             order.sort_by(|&one, &other| compare_paths(&paths[one].to_string_lossy(), &paths[other].to_string_lossy()));
-            return Some(order);
+            return order;
         }
         let rows = tree_rows(Path::new("/"), &paths, true, &|_| false);
-        Some(rows.into_iter().filter_map(|row| if let TreeRow::Resource { index, .. } = row { Some(index) } else { None }).collect())
+        rows.into_iter().filter_map(|row| if let TreeRow::Resource { index, .. } = row { Some(index) } else { None }).collect()
     }
 
     /// The diffs: the files' visible rows and placeholders, the unchanged regions' placeholders over them (their bars
