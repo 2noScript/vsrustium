@@ -76,7 +76,8 @@ impl Workbench {
     /// module id as its query; `authority` first, as `uri_parts` keys it.
     pub(super) fn playground_path(&self) -> PathBuf {
         let query = json!({ "moduleId": MODULE_ID });
-        PathBuf::from(format!("//vscode-app{}/out/{MODULE_ID}.md?{query}", self.app_root.display()))
+        let root = crate::uri::Uri::file(&self.app_root.to_string_lossy()).path;
+        PathBuf::from(format!("//vscode-app{root}/out/{MODULE_ID}.md?{query}"))
     }
 
     pub(super) fn is_playground(&self, editor: &OpenEditor) -> bool {

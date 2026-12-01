@@ -1539,6 +1539,7 @@ fn webview_uri(path: &str) -> String {
     if path.starts_with("https://") {
         return path.to_owned();
     }
+    let path = crate::uri::Uri::file(path).path;
     format!("https://file+.vscode-resource.vscode-cdn.net{}", path.replace('%', "%25").replace(' ', "%20").replace('#', "%23"))
 }
 

@@ -242,7 +242,7 @@ impl Workbench {
                 let _ = sender.send(false);
                 return;
             };
-            let target_uri = Uri::new("file", "", &target.to_string_lossy(), "", "").map(|uri| uri.to_json()).unwrap_or_default();
+            let target_uri = Uri::file(&target.to_string_lossy()).to_json();
             let saved = match editable {
                 true => {
                     let call = workbench.update(cx, |workbench, _| workbench.host.call_cancellable("ExtHostCustomEditors", "$onSaveAs", vec![resource.clone(), json!(view_type), target_uri.clone()]));
