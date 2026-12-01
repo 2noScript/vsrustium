@@ -1,5 +1,5 @@
 //! platform/request (request.ts, requestService.ts): HTTP requests of the workbench, sent by `send` of
-//! request/macos.rs (NSURLSession) or request/linux.rs (curl).
+//! request/macos.rs (NSURLSession), request/linux.rs (curl) or request/windows.rs (curl with the Windows proxy).
 
 use std::sync::Mutex;
 use std::time::Duration;
@@ -10,14 +10,14 @@ use anyhow::bail;
 mod linux;
 #[cfg(target_os = "macos")]
 mod macos;
+#[cfg(any(target_os = "windows", test))]
+mod proxy_rules;
 #[cfg(target_os = "windows")]
 mod windows;
 #[cfg(target_os = "linux")]
 use linux::{lookup_kerberos_authorization, resolve_proxy_with, send};
 #[cfg(target_os = "windows")]
-use linux::send;
-#[cfg(target_os = "windows")]
-use windows::{lookup_kerberos_authorization, resolve_proxy_with};
+use windows::{lookup_kerberos_authorization, resolve_proxy_with, send};
 #[cfg(target_os = "macos")]
 use macos::{lookup_kerberos_authorization, resolve_proxy_with, send};
 
