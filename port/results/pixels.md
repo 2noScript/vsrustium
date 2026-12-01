@@ -2,6 +2,25 @@
 
 `port/tools/pixel-check` on the Mac Studio: the reference workbench captured through CDP (`port/tools/ref-screenshot`, 1024x768 at 2x, frozen: solid cursor, reduced motion, no startup editor, `chat.disableAIFeatures`) against the port's frame read back from Metal (`code-gpui --theme <id> --screenshot`, built with `--features screenshot`). Neither capture needs Screen Recording permission. Diff: `native/crates/pixeldiff`, threshold 0, anti-aliased pixels counted apart.
 
+## Baseline against 1.148.0, milestone 21
+
+Full `port/tools/pixel-check` on the Studio host lane against `~/Developer/vscode-ref-1.148.0` (`REF` and `VSCODE_GPUI_EXTENSIONS` set to it) with the version bump built, default 10 windows, before any 1.148.0 work item: the starting point milestone 21's items are measured from.
+
+| window | dark | light | hc | hclight |
+|---|---|---|---|---|
+| empty | 123853 | 123689 | 120493 | 120464 |
+| folder | 124161 | 123939 | 120842 | 120719 |
+| file | 7880 | 4947 | 2936 | 3622 |
+| main | 7825 | 4837 | 2411 | 3708 |
+| multiroot | 124271 | 123979 | 120937 | 120760 |
+| folded | 10538 | 15704 | 5010 | 6670 |
+| find | 11486 | 15674 | 6547 | 14794 |
+| quickopen | 39249 | 53041 | 6395 | 19837 |
+| split | 10516 | 8609 | 5077 | 9810 |
+| panel | 14134 | 12682 | 19821 | 22441 |
+
+- Against the second milestone 20 check (1.147.0): every dark window with an editor open grows by about 2,000 to 2,500 pixels (file 5439 to 7880). The diff is the tab strip's bottom line, which 1.148.0 draws from the end of the last tab to the window edge: the connected-tab strip separator and the tab border fallback (ledger rows M21 `workbench/contrib/modernUI` and `workbench/services/themes`). light, hc and hclight are within 300 pixels of milestone 20's or below them (main hc 2411, from 3973).
+
 ## Third completion check, milestone 20
 
 Full `port/tools/pixel-check` on the Studio host lane at 99caa36b7ed (vsrustium/main after testing results, inline and view coverage, the Windows seams and the README and benchmark) and again at 2cb63eb702e (vsrustium/main after pill tabs, the settings import layout and the top bar's extension icons), release build with `--features screenshot` made in a build slot before the lane, 1.147.0 reference (`~/Developer/vscode-ref`). The table is the 2cb63eb702e run.
