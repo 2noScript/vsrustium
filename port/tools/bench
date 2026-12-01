@@ -66,7 +66,7 @@ is_extension_host() {
   ps -E -o command= -p "$1" | rg -q 'bootstrap-exthost|VSCODE_ESM_ENTRYPOINT=vs/workbench/api/node/extensionHostProcess'
 }
 
-# Prints "<window s> <ready s> <cpu s> <idle %> <memory MB> <extension host MB> <quit s>".
+# Prints "<window s> <ready s> <cpu s> <idle %> <memory MiB> <extension host MiB> <quit s>".
 measure_once() {
   local command=$1 dir=$2 start pid shown ready cpu before after p kb total=0 exthost=0 pids quit_start quit
   start=$(now)
@@ -139,7 +139,7 @@ median() {
   printf '%s\n' "$@" | sort -n | awk '{ v[NR] = $1 } END { m = NR % 2 ? v[(NR + 1) / 2] : (v[NR / 2] + v[NR / 2 + 1]) / 2; print m }'
 }
 
-metrics=(window_s ready_s cpu_s idle_pct memory_mb exthost_mb quit_s)
+metrics=(window_s ready_s cpu_s idle_pct memory_mib exthost_mib quit_s)
 # macOS ships bash 3.2: no associative arrays, so the samples of app i, metric m sit at index i * 7 + m.
 samples=()
 for i in "${!apps[@]}"; do

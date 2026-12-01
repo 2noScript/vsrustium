@@ -7,8 +7,8 @@ VSRustium against VS Code 1.147.0, both packaged release builds, opening the VS 
 | Window with the folder | 0.79 s | 0.99 s |
 | Ready (CPU settled) | 2.47 s | 12.10 s |
 | CPU time until ready | 2.52 s | 10.07 s |
-| Memory (footprint, all processes) | 218 MB | 975 MB |
-| of which the extension host | 74 MB | 195 MB |
+| Memory (footprint, all processes) | 218 MiB | 975 MiB |
+| of which the extension host | 74 MiB | 195 MiB |
 | Idle CPU, 10 s after ready | 1.9 % of a core | 0.2 % of a core |
 | Quit | 0.14 s | 0.23 s |
 
@@ -27,7 +27,7 @@ Read with care:
 - VSRustium idles at 1.9% of a core in the 10 s after ready, VS Code at 0.2%: VS Code wins this row. Not investigated.
 - VSRustium's run 5 (window 2.28 s, ready 8.18 s) and VS Code's quit in run 5 (22.3 s) are outliers that the shared Studio's load may explain; they stay in the samples.
 
-Samples (s, %, MB), in run order:
+Samples (s, %, MiB), in run order:
 
 | metric | VSRustium | VS Code 1.147.0 |
 |---|---|---|
