@@ -60,6 +60,39 @@ fn an_opened_plain_text_message_shows_in_a_read_only_code_editor(cx: &mut TestAp
     });
 }
 
+/// testResultsOutput.ts `DiffContentProvider`: an opened diffable message shows its expected and actual models side by
+/// side in an embedded diff editor, with line numbers when a side is multiline; a plain text message replaces it.
+#[gpui::test]
+fn an_opened_diffable_message_shows_expected_and_actual_in_a_diff_editor(cx: &mut TestAppContext) {
+    let (workbench, cx, _host) = workbench_with_tests("test-results-diff", TESTS, cx);
+    workbench.update_in(cx, |workbench, window, _| {
+        add_results(workbench);
+        workbench.testing.results[0].append_message("c\0f\0b", "t1", json!({ "type": 0, "message": "not equal", "expected": "1\n2", "actual": "1\n3", "contextValue": null, "location": null }));
+        workbench.open_results_element(&ResultsElement::Message { result: "r1".into(), task: 0, test: "c\0f\0b".into(), message: 1 });
+        let tab = workbench.message_editor().expect("the message's diff editor").model_id;
+        workbench.with_group(crate::editor::TEST_RESULTS_GROUP, |workbench| {
+            let diff = workbench.editors.diffs.get(&tab).expect("a diff editor");
+            let side = |editor: &Option<crate::editor::OpenEditor>| editor.as_ref().map(|editor| (editor.document().uri_string(), editor.document().lines.clone()));
+            assert_eq!(side(&diff.original_editor), Some(("vscode-test-data://results/r1/message/0/1/ExpectedOutput?c%00f%00b".to_owned(), vec!["1".to_owned(), "2".to_owned()])));
+            assert_eq!(side(&diff.modified_editor), Some(("vscode-test-data://results/r1/message/0/1/ActualOutput?c%00f%00b".to_owned(), vec!["1".to_owned(), "3".to_owned()])));
+            assert!(diff.embedded && !diff.inline_now);
+            assert_eq!(diff.diff.as_ref().map(|computed| computed.diff.changes.len()), Some(1));
+            assert_eq!(workbench.line_numbers(diff.modified_editor.as_ref().expect("attached")), crate::workbench::editor_view::LineNumbers::On);
+            // lineNumbersMinChars 5 (36px) and '2ch' (14px) decorations; the glyph margin (18px) on the original only.
+            let mut content_left = |editor: &Option<crate::editor::OpenEditor>| workbench.editor_metrics(editor.as_ref().expect("attached"), window).content_left();
+            assert_eq!((content_left(&diff.original_editor), content_left(&diff.modified_editor)), (68., 50.));
+            for editor in [&diff.original_editor, &diff.modified_editor] {
+                let editor = editor.as_ref().expect("attached");
+                let zones: Vec<_> = editor.view_zones.iter().filter(|zone| zone.anchor.is_none()).map(|zone| (zone.height, workbench.testing_diff_lens(editor, zone.id, zone.height, 0.).is_some())).collect();
+                assert_eq!(zones, vec![(20., true)], "the side's title zone above line 1");
+            }
+        });
+        workbench.open_results_element(&ResultsElement::Message { result: "r1".into(), task: 0, test: "c\0f\0b".into(), message: 0 });
+        assert!(workbench.message_editor().is_some());
+        assert!(!workbench.editors.diffs.contains_key(&tab));
+    });
+}
+
 fn drawn_rows(workbench: &Workbench) -> Vec<String> {
     workbench
         .results_rows()

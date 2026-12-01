@@ -413,8 +413,6 @@ pub struct Workbench {
     fold_mouse_down: Option<(usize, bool)>,
     /// Window x of the text area, recorded at paint, to turn a click into a column.
     text_area_left: Rc<Cell<f32>>,
-    /// The diff editor's width as last laid out, for the inline breakpoint.
-    diff_part_width: Rc<Cell<f32>>,
     /// The text area's window bounds at paint, where content widgets that may overflow it lay out.
     text_area_bounds: Rc<Cell<gpui::Bounds<f32>>>,
     editor_message: editor_message::EditorMessages,
@@ -822,7 +820,6 @@ impl Workbench {
             find: find_widget::FindWidget::new(cx),
             fold_mouse_down: None,
             text_area_left: Rc::default(),
-            diff_part_width: Rc::default(),
             text_area_bounds: Rc::default(),
             editor_message: Default::default(),
             inspect_tokens: Default::default(),

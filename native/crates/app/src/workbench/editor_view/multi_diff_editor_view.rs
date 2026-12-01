@@ -761,7 +761,7 @@ impl Workbench {
     /// Each is (side, left, width).
     fn multi_diff_columns(&self, file: &FileDiff, side_by_side: bool, metrics: EditorMetrics) -> Vec<(ZoneSide, f32, f32)> {
         let (original_width, gutter_width) = self.multi_diff_split(file, side_by_side);
-        let part_width = self.diff_part_width.get();
+        let part_width = self.editors.diff_part_width.get();
         let modified_left = original_width + gutter_width;
         if side_by_side {
             return vec![(ZoneSide::Original, 0., original_width), (ZoneSide::Modified, modified_left + 1., part_width - modified_left - 1.)];
@@ -797,7 +797,7 @@ impl Workbench {
         let Some(input) = self.editors.active_multi_diff() else { return Vec::new() };
         let side_by_side = self.diff_side_by_side();
         let line_height = self.multi_diff_line_height();
-        let part_width = self.diff_part_width.get();
+        let part_width = self.editors.diff_part_width.get();
         let window_height = f32::from(window.viewport_size().height);
         let mut hosts = Vec::new();
         let mut file_top = 0.;
@@ -1151,7 +1151,7 @@ impl Workbench {
     fn multi_diff_list(&self, window: &mut Window, cx: &mut Context<Self>) -> gpui::Stateful<Div> {
         let id = self.editors.active_tab().expect("drawn for the active tab").model_id;
         let input = &self.editors.multi_diffs[&id];
-        let (part_width, view_height) = (self.diff_part_width.clone(), input.view_height.clone());
+        let (part_width, view_height) = (self.editors.diff_part_width.clone(), input.view_height.clone());
         let measure = canvas(
             move |bounds, _, _| {
                 part_width.set(f32::from(bounds.size.width));
@@ -1268,7 +1268,7 @@ impl Workbench {
     fn multi_diff_split(&self, file: &FileDiff, side_by_side: bool) -> (f32, f32) {
         let gutter_width = self.gutter_width(&self.multi_diff_hunk_actions(file, side_by_side));
         match side_by_side {
-            true => ((self.diff_part_width.get() / 2.).floor() - gutter_width, gutter_width),
+            true => ((self.editors.diff_part_width.get() / 2.).floor() - gutter_width, gutter_width),
             false => (0., gutter_width),
         }
     }

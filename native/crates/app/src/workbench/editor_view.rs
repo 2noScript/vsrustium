@@ -1077,13 +1077,21 @@ impl Workbench {
         if self.editors.multi_diff_side(editor.model_id).is_some() {
             return self.multi_diff_editor_metrics(editor, window);
         }
-        let mut metrics = EditorMetrics::measure(window, editor.document().lines.len(), self.line_numbers(editor), self.editor_zoom.multiplier());
+        let test_data = editor.document().scheme == crate::testing::TEST_DATA_SCHEME;
+        // testResultsOutput.ts builds its editors outside a text editor part: the default lineNumbersMinChars 5.
+        let min_chars = if test_data { 5 } else { LINE_NUMBERS_MIN_CHARS };
+        let mut metrics = EditorMetrics::measure_with_min_chars(window, editor.document().lines.len(), self.line_numbers(editor), self.editor_zoom.multiplier(), min_chars);
         // diffEditorEditors.ts `_adjustOptionsForSubEditor`: no folding and no minimap in either side.
         if self.quick_diff_editor_diff(editor).is_some() {
             // The quick diff peek's embedded diff editor keeps the default `lineDecorationsWidth` (10), not '2ch'.
             metrics.decorations_width = self.diff_side_decorations_width(editor, DECORATIONS_WIDTH - 16.);
-        } else if self.editors.active_diff().is_some() {
+        } else if let Some(diff) = self.editors.active_diff() {
             metrics.decorations_width = self.diff_side_decorations_width(editor, diff_editor_view::diff_decorations_width(metrics.char_width));
+            // `_adjustOptionsForLeftHandSide` turns the glyph margin on; the modified side keeps
+            // testResultsOutput.ts `commonEditorOptions` glyphMargin false.
+            if test_data {
+                metrics.glyph_margin = diff.original_editor.as_ref().is_some_and(|original| original.model_id == editor.model_id);
+            }
         } else if self.editors.active_merge().is_some() {
             // mergeEditor.ts `applyOptions`: glyphMargin false and lineNumbersMinChars 2 in the inputs and the result.
             metrics = EditorMetrics::measure_with_min_chars(window, editor.document().lines.len(), self.line_numbers(editor), self.editor_zoom.multiplier(), 2);
@@ -1093,7 +1101,7 @@ impl Workbench {
             // editor also has no glyph margin (ui-pair steps-comment-reply-editor.json).
             metrics.decorations_width = 0.;
             metrics.glyph_margin = !is_comment_input(editor);
-        } else if editor.document().scheme == crate::testing::TEST_DATA_SCHEME {
+        } else if test_data {
             // testResultsOutput.ts `commonEditorOptions`: glyphMargin false.
             metrics.glyph_margin = false;
         } else if editor.document().scheme == crate::notebook::CELL_SCHEME {
@@ -1130,8 +1138,9 @@ impl Workbench {
         match editor.line_numbers_override.or_else(|| setting.as_ref().and_then(|value| value.as_str())) {
             // outputView.ts `OutputEditor.getConfigurationOverrides`: the Output view's editor hides line numbers.
             _ if self.editors.id == crate::editor::PANEL_GROUP && editor.document().scheme == crate::output::OUTPUT_SCHEME => LineNumbers::Off,
-            // testResultsOutput.ts `commonEditorOptions`: lineNumbers off in a result message's editor.
-            _ if editor.document().scheme == crate::testing::TEST_DATA_SCHEME => LineNumbers::Off,
+            // testResultsOutput.ts `commonEditorOptions`: lineNumbers off in a result message's editor; a multiline
+            // diff's side editors override it.
+            _ if editor.document().scheme == crate::testing::TEST_DATA_SCHEME && editor.line_numbers_override.is_none() => LineNumbers::Off,
             _ if self.zen_mode_hides_line_numbers() => LineNumbers::Off,
             // simpleEditorOptions.ts: an interactive window's or REPL editor's input has none.
             _ if self.is_interactive_input(editor) || is_comment_input(editor) => LineNumbers::Off,

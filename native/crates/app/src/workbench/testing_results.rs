@@ -13,6 +13,7 @@ use super::hover::{HoverContent, HoverOptions};
 use super::testing_item_menu::result_state_context;
 use super::testing_view::state_icon;
 use crate::commands::Outcome;
+use crate::diff_editor::{DIFF_EDITOR_SCHEME, DiffInput, Side};
 use crate::editor::{TEST_RESULTS_GROUP, TextDocument};
 use crate::menus::{MenuAction, MenuId, menu_actions, menu_group_actions};
 use crate::testing::{GROUP_DEBUG, GROUP_RUN, ResultState, TEST_DATA_SCHEME, TestResult, parent_id};
@@ -124,15 +125,26 @@ fn is_error_message(message: &Value) -> bool {
     message["type"] == 0
 }
 
-/// PlainTextMessagePeek `update`: a string message that is no `TestMessageType.Output` and not `ITestMessage.isDiffable`.
-fn is_plain_text_message(message: &Value) -> bool {
-    let diffable = is_error_message(message) && !message["expected"].is_null() && !message["actual"].is_null();
-    message["message"].is_string() && message["type"] != 1 && !diffable
+/// testTypes.ts `ITestMessage.isDiffable`: an error message with both an expected and an actual value.
+fn is_diffable(message: &Value) -> bool {
+    is_error_message(message) && message["expected"].is_string() && message["actual"].is_string()
 }
 
-/// testingUri.ts `buildTestUri` of a `TestUriType.ResultMessage`, with its authority and query in the path as models keep them.
-fn message_path(result: &str, task: usize, test: &str, message: usize) -> PathBuf {
-    PathBuf::from(format!("//results/{result}/message/{task}/{message}/TestFailureMessage?{test}"))
+/// PlainTextMessagePeek `update`: a string message that is no `TestMessageType.Output` and not `ITestMessage.isDiffable`.
+fn is_plain_text_message(message: &Value) -> bool {
+    message["message"].is_string() && message["type"] != 1 && !is_diffable(message)
+}
+
+/// testingUri.ts `TestUriParts` of a message's models.
+const MESSAGE_PART: &str = "TestFailureMessage";
+const EXPECTED_PART: &str = "ExpectedOutput";
+const ACTUAL_PART: &str = "ActualOutput";
+
+const DIFF_LENS_ZONE_HEIGHT: f32 = 20.;
+
+/// testingUri.ts `buildTestUri` of a result message's `part`, with its authority and query in the path as models keep them.
+fn message_path(result: &str, task: usize, test: &str, message: usize, part: &str) -> PathBuf {
+    PathBuf::from(format!("//results/{result}/message/{task}/{message}/{part}?{test}"))
 }
 
 /// `getResultChildren`: a node per task with its tests that ran or have messages, worst state first, each with
@@ -580,34 +592,83 @@ impl Workbench {
         self.show_message_editor();
     }
 
-    /// PlainTextMessagePeek `update`: a plain text message opens as its `messageUri` model in a read-only code editor.
+    /// testResultsOutput.ts `DiffContentProvider` and `PlainTextMessagePeek` `update`: a diffable message opens its
+    /// `expectedUri` and `actualUri` models in an embedded diff editor, a plain text one its `messageUri` model in a
+    /// read-only code editor.
     fn show_message_editor(&mut self) {
-        let Some(InspectSubject::Message { result, task, test, message }) = &self.testing_view.results_subject else { return };
-        let value = &self.result_by_id(result).expect("the subject is a result's").items[test].tasks[*task].messages[*message];
-        if !is_plain_text_message(value) {
+        let Some(InspectSubject::Message { result, task, test, message }) = self.testing_view.results_subject.clone() else { return };
+        let value = self.result_by_id(&result).expect("the subject is a result's").items[&test].tasks[task].messages[message].clone();
+        let diffable = is_diffable(&value);
+        if !diffable && !is_plain_text_message(&value) {
             return;
         }
-        let path = message_path(result, *task, test, *message);
-        let text = super::debug_console::strip_ansi(message_text(value));
-        let document = TextDocument::from_text(TEST_DATA_SCHEME, &path, &text, "utf8".into(), None, &self.languages, &self.settings.lock().unwrap());
+        let path = |part| message_path(&result, task, &test, message, part);
+        let document = |workbench: &Self, scheme, part, text: &str| TextDocument::from_text(scheme, &path(part), text, "utf8".into(), None, &workbench.languages, &workbench.settings.lock().unwrap());
         self.editors.ensure_detached_group(TEST_RESULTS_GROUP);
         self.with_group(TEST_RESULTS_GROUP, |workbench| {
-            match workbench.editors.editors.first() {
-                Some(editor) if editor.document().path == path => workbench.editors.activate(0),
-                Some(_) => workbench.editors.replace(0, document),
-                None => workbench.editors.open(document, false),
+            if workbench.editors.editors.first().is_some_and(|editor| editor.document().path == path(MESSAGE_PART)) {
+                workbench.editors.activate(0);
+                return;
             }
-            // wordHighlighter.ts runs on an explicit cursor move or the text focus, which a model set here is not.
-            workbench.editors.active_mut().expect("just opened").highlights.clear();
+            let replaced = workbench.editors.editors.first().map(|editor| editor.model_id);
+            if diffable {
+                let (expected, actual) = (value["expected"].as_str().expect("diffable"), value["actual"].as_str().expect("diffable"));
+                for (part, text) in [(EXPECTED_PART, expected), (ACTUAL_PART, actual)] {
+                    if workbench.editors.model(TEST_DATA_SCHEME, &path(part)).is_none() {
+                        workbench.editors.open_model(document(workbench, TEST_DATA_SCHEME, part, text));
+                    }
+                }
+                let side = |part| Side { scheme: TEST_DATA_SCHEME.into(), path: path(part) };
+                let input = DiffInput { embedded: true, ..DiffInput::new(side(EXPECTED_PART), side(ACTUAL_PART), None) };
+                workbench.editors.open_diff(document(workbench, DIFF_EDITOR_SCHEME, MESSAGE_PART, ""), input, false);
+                // DiffContentProvider `getOptions`: line numbers when either side is multiline.
+                let line_numbers = (expected.contains('\n') || actual.contains('\n')).then_some("on");
+                let id = workbench.editors.active_tab().expect("just opened").model_id;
+                let input = workbench.editors.diffs.get_mut(&id).expect("just opened");
+                for editor in [&mut input.original_editor, &mut input.modified_editor].into_iter().flatten() {
+                    editor.line_numbers_override = line_numbers;
+                    // testingDecorations.ts `TitleLensContentWidget`: a 20px zone above line 1 holds the side's title.
+                    editor.add_view_zone(None, DIFF_LENS_ZONE_HEIGHT);
+                }
+            } else {
+                let text = super::debug_console::strip_ansi(message_text(&value));
+                workbench.editors.open(document(workbench, TEST_DATA_SCHEME, MESSAGE_PART, &text), false);
+                // wordHighlighter.ts runs on an explicit cursor move or the text focus, which a model set here is not.
+                workbench.editors.active_mut().expect("just opened").highlights.clear();
+            }
+            if let Some(replaced) = replaced {
+                let index = workbench.editors.editors.iter().position(|editor| editor.model_id == replaced).expect("not closed yet");
+                workbench.editors.close(index);
+            }
+            workbench.update_diff_editor();
         });
     }
 
-    /// The code editor of the opened message, while it shows that message.
+    /// testingDecorations.ts `ExpectedLensContentWidget` and `ActualLensContentWidget`: the title above line 1 of an
+    /// expected or actual output model, bottom-aligned in the zone `id` that `show_message_editor` added.
+    pub(super) fn testing_diff_lens(&self, editor: &crate::editor::OpenEditor, id: u32, height: f32, content_left: f32) -> Option<Div> {
+        let document = editor.document();
+        let zone = editor.view_zone(id)?;
+        let title = match document.path.to_string_lossy() {
+            _ if document.scheme != TEST_DATA_SCHEME || zone.anchor.is_some() => return None,
+            path if path.contains(&format!("/{EXPECTED_PART}?")) => "Expected",
+            path if path.contains(&format!("/{ACTUAL_PART}?")) => "Actual",
+            _ => return None,
+        };
+        let setting = self.suggest_setting(editor, "editor.codeLensFontSize").as_f64().unwrap_or(0.);
+        let line_height = if setting < 5. { self.editors.viewport.line_height } else { self.code_lens_height() };
+        let family = self.suggest_setting(editor, "editor.codeLensFontFamily");
+        let family = family.as_str().filter(|family| !family.is_empty()).unwrap_or(super::peek_view::UI_FONT).to_owned();
+        let label = div().absolute().bottom_0().left(px(content_left)).h(px(line_height)).whitespace_nowrap().font_family(family).text_size(px(self.code_lens_font_size())).line_height(px(line_height)).text_color(self.color("editorCodeLens.foreground")).child(title);
+        Some(div().h(px(height)).relative().child(label))
+    }
+
+    /// The tab of the opened message's code or diff editor, while it shows that message.
     fn message_editor(&self) -> Option<&crate::editor::OpenEditor> {
         let Some(InspectSubject::Message { result, task, test, message }) = &self.testing_view.results_subject else { return None };
         let in_group = self.editors.id == TEST_RESULTS_GROUP || self.editors.group(TEST_RESULTS_GROUP).is_some();
-        let path = message_path(result, *task, test, *message);
-        self.editors.group_tabs(TEST_RESULTS_GROUP).0.first().filter(|editor| in_group && editor.document().is(TEST_DATA_SCHEME, &path))
+        let path = message_path(result, *task, test, *message, MESSAGE_PART);
+        self.editors.group_tabs(TEST_RESULTS_GROUP).0.first().filter(|editor| in_group && editor.document().path == path)
     }
 
     /// The Test Results view: the opened subject's text and, by `testing.resultsView.layout`, the tree on its right
@@ -727,13 +788,21 @@ impl Workbench {
             .child(self.hover_target(gpui::SharedString::from(format!("results-action-hover-{}", action.title)), HoverContent::Text(action.title), HoverOptions::action_item()))
     }
 
-    /// The subject: a plain text message in its code editor, else a task's or a test's output as plain lines; a message
-    /// with testResultsViewContent.ts `populateFloatingClick`'s button.
+    /// The subject: a diffable message in its diff editor, a plain text one in its code editor, else a task's or a
+    /// test's output as plain lines; a message with testResultsViewContent.ts `populateFloatingClick`'s button.
     fn results_content(&mut self, window: &mut Window, cx: &mut Context<Self>) -> gpui::Stateful<Div> {
         if self.message_editor().is_some() {
             let body = |workbench: &mut Self, window: &mut Window, cx: &mut Context<Self>| {
+                // A diff's unfocused side editor draws before the body, as editor_groups.rs `editor_group_body` does.
+                workbench.draw_unfocused_code_editors(window, cx);
                 let editor = workbench.editors.active().expect("the message's editor");
-                div().flex_1().min_h_0().flex().flex_col().child(workbench.text_area(editor, window, cx))
+                let body = div().flex_1().min_h_0().flex().flex_col();
+                let body = match workbench.editors.active_diff() {
+                    Some(diff) => body.child(workbench.diff_editor_body(diff, diff.modified_editor.as_ref().unwrap_or(editor), window, cx)),
+                    None => body.child(workbench.text_area(editor, window, cx)),
+                };
+                workbench.unfocused_code_editors_placed();
+                body
             };
             let editor = match self.editors.id == TEST_RESULTS_GROUP {
                 true => body(self, window, cx),

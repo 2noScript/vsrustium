@@ -1,4 +1,5 @@
-// Each `test('name', ...)` line of a *.test.js file is one test; a test whose line says `fail` fails.
+// Each `test('name', ...)` line of a *.test.js file is one test; a test whose line says `fail` fails, with a
+// diffable message when the line also has `expected "..." actual "..."` (JSON strings).
 const vscode = require('vscode');
 
 exports.activate = async function (context) {
@@ -11,7 +12,7 @@ exports.activate = async function (context) {
 		file.canResolveChildren = true;
 		controller.items.add(file);
 	}
-	const failing = new Set();
+	const failing = new Map();
 	controller.resolveHandler = async item => {
 		if (!item) {
 			return;
@@ -23,7 +24,10 @@ exports.activate = async function (context) {
 				const test = controller.createTestItem(`${item.id}/${match[1]}`, match[1], item.uri);
 				test.range = new vscode.Range(index, 0, index, line.length);
 				if (line.includes('fail')) {
-					failing.add(test.id);
+					const diff = /expected (".*") actual (".*")/.exec(line);
+					failing.set(test.id, diff
+						? vscode.TestMessage.diff('Expected values to be strictly equal', JSON.parse(diff[1]), JSON.parse(diff[2]))
+						: new vscode.TestMessage(`${match[1]} failed`));
 				}
 				item.children.add(test);
 			}
@@ -41,7 +45,7 @@ exports.activate = async function (context) {
 			run.started(test);
 			run.appendOutput(`running ${test.label}\r\n`, undefined, test);
 			if (failing.has(test.id)) {
-				run.failed(test, new vscode.TestMessage(`${test.label} failed`), 5);
+				run.failed(test, failing.get(test.id), 5);
 			} else {
 				run.passed(test, 3);
 			}

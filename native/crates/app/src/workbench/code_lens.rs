@@ -349,14 +349,14 @@ impl Workbench {
 
     /// `_getLayoutInfo`: the lens font is `editor.codeLensFontSize`, or 90% of the editor's; the zone is that size
     /// times the editor's line height factor, at least 1.3.
-    fn code_lens_font_size(&self) -> f32 {
+    pub(super) fn code_lens_font_size(&self) -> f32 {
         let editor = self.editors.active();
         let size = editor.map(|editor| self.suggest_setting(editor, "editor.codeLensFontSize")).and_then(|size| size.as_f64()).unwrap_or(0.) as f32;
         let font_size = EDITOR_FONT_SIZE * self.editor_zoom.multiplier();
         if size < 5. { (font_size * 0.9).floor() } else { size }
     }
 
-    fn code_lens_height(&self) -> f32 {
+    pub(super) fn code_lens_height(&self) -> f32 {
         let font_size = EDITOR_FONT_SIZE * self.editor_zoom.multiplier();
         let factor = (self.editors.viewport.line_height / font_size).max(1.3);
         (self.code_lens_font_size() * factor).floor()
