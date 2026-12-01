@@ -1,5 +1,6 @@
 //! platform/webview: the host page (src/vs/workbench/contrib/webview/browser/pre/index.html) and what the workbench
-//! answers it, shared by the native views: a WKWebView on macOS (`macos.rs`), a WebKitGTK view on Linux (`linux.rs`).
+//! answers it, shared by the native views: a WKWebView on macOS (`macos.rs`), a WebKitGTK view on Linux (`linux.rs`), a
+//! WebView2 on Windows (`windows.rs`).
 
 use std::path::{Component, Path, PathBuf};
 
@@ -30,7 +31,8 @@ const PARENT_ORIGIN: &str = "vscode-file://vscode-app";
 const MESSAGE_HANDLER: &str = "vscodeWebviewHost";
 /// WebKit blocks every http load in the https host page, loopback included, where Chromium lets loopback through (the
 /// Simple Browser's dev servers). With `http` registered secure, these content rules block the rest: http stays loopback
-/// only. A rule ends at `(:port)?/` so `http://localhost:1@evil.com/` (a user name) does not match.
+/// only. A rule ends at `(:port)?/` so `http://localhost:1@evil.com/` (a user name) does not match. WebView2 is Chromium.
+#[cfg(not(target_os = "windows"))]
 const HTTP_LOOPBACK_ONLY_RULES: &str = r#"[
     { "trigger": { "url-filter": "^http:" }, "action": { "type": "block" } },
     { "trigger": { "url-filter": "^http://localhost(:[0-9]+)?/" }, "action": { "type": "ignore-previous-rules" } },
@@ -92,6 +94,18 @@ fn query_escape(value: &str) -> String {
         }
     }
     out
+}
+
+/// The lowercase host and the percent-decoded path and query of an `https` URL, as NSURL's `host`, `path` and `query`
+/// give them to macos.rs.
+#[cfg(any(target_os = "windows", test))]
+fn https_url_parts(url: &str) -> Option<(String, String, String)> {
+    let rest = url.strip_prefix("https://")?;
+    let rest = rest.split_once('#').map_or(rest, |(rest, _)| rest);
+    let (host, target) = rest.find(['/', '?']).map_or((rest, ""), |index| rest.split_at(index));
+    let (path, query) = target.split_once('?').unwrap_or((target, ""));
+    let path = if path.is_empty() { "/" } else { path };
+    Some((host.to_ascii_lowercase(), crate::uri::percent_decode(path), crate::uri::percent_decode(query)))
 }
 
 /// The resource an `asWebviewUri` URL names, `https://{scheme}+{authority}.vscode-resource.vscode-cdn.net{path}`,
@@ -599,6 +613,16 @@ mod tests {
         assert!(!is_contained(&resource("memfs", "", "/nonexistent-root/media/a.png"), &roots), "a root holds only its own scheme");
         assert!(!is_contained(&resource("memfs", "other", "/media/a.png"), &roots), "nor another authority");
         assert!(!is_contained(&resource("vscode-remote", "wsl+x", "/media/a.png"), &[resource("vscode-remote", "wsl+x", "/media")]));
+    }
+
+    #[test]
+    fn splits_https_urls_as_nsurl_does() {
+        let parts = |url: &str| https_url_parts(url).map(|(host, path, query)| [host, path, query]);
+        assert_eq!(parts("https://File+.VSCODE-resource.vscode-cdn.net/c%3A/a%20b.png?v=%31#top"), Some(["file+.vscode-resource.vscode-cdn.net".into(), "/c:/a b.png".into(), "v=1".into()]));
+        assert_eq!(parts("https://x.vscode-webview.vscode-cdn.net?id=1"), Some(["x.vscode-webview.vscode-cdn.net".into(), "/".into(), "id=1".into()]));
+        // A wildcard filter matches this URL; its host is example.com.
+        assert_eq!(parts("https://example.com/.vscode-resource.vscode-cdn.net/a").map(|[host, ..]| host), Some("example.com".into()));
+        assert_eq!(parts("http://x.vscode-webview.vscode-cdn.net/"), None);
     }
 
     #[test]

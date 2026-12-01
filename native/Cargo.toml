@@ -20,6 +20,7 @@ gpui_platform = { git = "https://github.com/dstrml/wu", rev = "a3ced2864abd93305
 [patch."https://github.com/dstrml/wu"]
 gpui = { path = "vendor/wu/crates/gpui" }
 gpui_apple = { path = "vendor/wu/crates/gpui_apple" }
+gpui_windows = { path = "vendor/wu/crates/gpui_windows" }
 
 # Dependencies (GPUI included) at opt-level 1, the port's crates at 0: settings_editor tests 21.5 s -> 4.3 s (port/notes.md "Build speed").
 [profile.dev.package."*"]
