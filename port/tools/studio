@@ -40,5 +40,6 @@ sync_lock=
 cmd=$1
 # --lane '<cmd>': run a GUI tool in the first free GUI lane (port/tools/gui-lane).
 [[ $1 != --lane ]] || cmd="port/tools/gui-lane $(printf '%q' "$2")"
-# Builds of parallel sessions run niced: the apps under test in a ui-pair run get the CPU first.
-ssh studio "cd ~/$work/$name && bash -lc $(printf '%q' "cargo() { nice -n 15 cargo \"\$@\"; }; export -f cargo; $cmd")"
+# Builds of parallel sessions run niced (the apps under test in a ui-pair run get the CPU first), in a build slot
+# (port/tools/build-slot), and share one sccache: every mirror's dependencies compile once.
+ssh studio "cd ~/$work/$name && bash -lc $(printf '%q' "export RUSTC_WRAPPER=sccache SCCACHE_CACHE_SIZE=40G; cargo() { ~/$work/$name/port/tools/build-slot nice -n 15 cargo \"\$@\"; }; export -f cargo; $cmd")"
