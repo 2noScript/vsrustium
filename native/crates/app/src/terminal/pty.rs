@@ -47,6 +47,7 @@ impl Pty {
         // node-pty unixTerminal.ts sets PWD, so the shell shows the path as given, not the resolved /private/var one.
         command.args(args).env_clear().envs(env).env("PWD", cwd).current_dir(cwd);
         command.stdin(Stdio::from(slave.try_clone()?)).stdout(Stdio::from(slave.try_clone()?)).stderr(Stdio::from(slave));
+        // SAFETY: the closure runs between fork and exec and only makes async-signal-safe calls (setsid, ioctl, close, signal).
         unsafe {
             command.pre_exec(move || {
                 if libc::setsid() == -1 || libc::ioctl(0, libc::TIOCSCTTY as _, 0) == -1 {
@@ -97,11 +98,13 @@ impl Pty {
 
     pub fn resize(&self, cols: u16, rows: u16) {
         let size = libc::winsize { ws_row: rows, ws_col: cols, ws_xpixel: 0, ws_ypixel: 0 };
+        // SAFETY: the master fd is open while `self` lives; `size` is read during the call.
         unsafe { libc::ioctl(self.master.as_raw_fd(), libc::TIOCSWINSZ, &size) };
     }
 
     /// node-pty `kill(signal)`, SIGHUP by default.
     pub fn kill(&self, signal: i32) {
+        // SAFETY: kill takes a pid and a signal number; no pointers pass.
         unsafe { libc::kill(self.pid, signal) };
     }
 
@@ -111,6 +114,7 @@ impl Pty {
     pub fn has_child_processes(&self) -> bool {
         let mut children = [0 as libc::pid_t; 16];
         let size = std::mem::size_of_val(&children) as i32;
+        // SAFETY: `children` is writable for `size` bytes.
         unsafe { libc::proc_listchildpids(self.pid, children.as_mut_ptr().cast(), size) > 0 }
     }
 
@@ -123,6 +127,7 @@ impl Pty {
     /// node-pty `process` (pty.cc `pty_getproc` on Linux): the first argument of the foreground process group leader.
     #[cfg(target_os = "linux")]
     pub fn foreground_process(&self) -> Option<String> {
+        // SAFETY: the master fd is open while `self` lives.
         let group = unsafe { libc::tcgetpgrp(self.master.as_raw_fd()) };
         if group <= 0 {
             return None;
@@ -135,16 +140,20 @@ impl Pty {
     /// node-pty `process` (pty.cc `pty_getproc`): the name of the terminal's foreground process group leader.
     #[cfg(target_os = "macos")]
     pub fn foreground_process(&self) -> Option<String> {
+        // SAFETY: the master fd is open while `self` lives.
         let group = unsafe { libc::tcgetpgrp(self.master.as_raw_fd()) };
         if group <= 0 {
             return None;
         }
+        // SAFETY: proc_bsdinfo is integers and byte arrays, valid when zeroed.
         let mut info: libc::proc_bsdinfo = unsafe { std::mem::zeroed() };
         let size = std::mem::size_of::<libc::proc_bsdinfo>() as i32;
+        // SAFETY: `info` is writable for `size` bytes.
         let read = unsafe { libc::proc_pidinfo(group, libc::PROC_PIDTBSDINFO, 0, (&mut info as *mut libc::proc_bsdinfo).cast(), size) };
         if read != size {
             return None;
         }
+        // SAFETY: the kernel NUL-terminates `pbi_comm` (proc_pidbsdinfo), and `read == size` says it filled `info`.
         let name = unsafe { CStr::from_ptr(info.pbi_comm.as_ptr()) };
         Some(name.to_string_lossy().into_owned())
     }
@@ -158,12 +167,15 @@ impl Pty {
     /// The current directory of the shell (terminalProcess.ts `getCwd`, which asks `lsof` on macOS).
     #[cfg(target_os = "macos")]
     pub fn cwd(&self) -> Option<String> {
+        // SAFETY: proc_vnodepathinfo is integers and byte arrays, valid when zeroed.
         let mut info: libc::proc_vnodepathinfo = unsafe { std::mem::zeroed() };
         let size = std::mem::size_of::<libc::proc_vnodepathinfo>() as i32;
+        // SAFETY: `info` is writable for `size` bytes.
         let read = unsafe { libc::proc_pidinfo(self.pid, libc::PROC_PIDVNODEPATHINFO, 0, (&mut info as *mut libc::proc_vnodepathinfo).cast(), size) };
         if read != size {
             return None;
         }
+        // SAFETY: `vip_path` is MAXPATHLEN bytes, zeroed above, which the kernel filled with a NUL-terminated path.
         let path = unsafe { CStr::from_ptr(info.pvi_cdir.vip_path.as_ptr().cast()) };
         Some(path.to_string_lossy().into_owned())
     }
@@ -180,17 +192,23 @@ impl Drop for Pty {
 fn open_pty(cols: u16, rows: u16) -> io::Result<(OwnedFd, OwnedFd)> {
     let (mut master, mut slave) = (0, 0);
     let mut size = libc::winsize { ws_row: rows, ws_col: cols, ws_xpixel: 0, ws_ypixel: 0 };
+    // SAFETY: the fd and size pointers are locals; the name and termios arguments may be null.
     if unsafe { libc::openpty(&mut master, &mut slave, std::ptr::null_mut(), std::ptr::null_mut(), &mut size) } == -1 {
         return Err(io::Error::last_os_error());
     }
+    // SAFETY: openpty succeeded, so both are open fds that nothing else owns.
     let (master, slave) = unsafe { (OwnedFd::from_raw_fd(master), OwnedFd::from_raw_fd(slave)) };
     // pty.cc sets IUTF8 so the line discipline erases whole UTF-8 characters.
+    // SAFETY: termios is integers and a byte array, valid when zeroed.
     let mut termios: libc::termios = unsafe { std::mem::zeroed() };
+    // SAFETY: the master fd is open; `termios` is a local the call fills.
     if unsafe { libc::tcgetattr(master.as_raw_fd(), &mut termios) } == 0 {
         termios.c_iflag |= libc::IUTF8;
+        // SAFETY: the master fd is open; tcgetattr filled `termios`.
         unsafe { libc::tcsetattr(master.as_raw_fd(), libc::TCSANOW, &termios) };
     }
     for fd in [master.as_raw_fd(), slave.as_raw_fd()] {
+        // SAFETY: both fds are open; F_SETFD takes an integer.
         unsafe { libc::fcntl(fd, libc::F_SETFD, libc::FD_CLOEXEC) };
     }
     Ok((master, slave))

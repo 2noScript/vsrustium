@@ -35,6 +35,7 @@ impl Listener {
     /// Waits for a client, then listens on a new instance for the next one.
     pub fn accept(&mut self, timeout: Option<Duration>) -> Result<Stream> {
         let handle = self.pending.as_raw_handle();
+        // SAFETY: `handle` is the pending instance, open while `self` lives; `overlapped` stays valid until the operation ends (overlapped()).
         let connected = match overlapped(handle, timeout, |overlapped| unsafe { ConnectNamedPipe(handle, overlapped) }) {
             Ok(_) => Ok(()),
             // A client that connected before the call, or connected and closed: the stream reads its data or EOF.
@@ -61,14 +62,17 @@ impl Stream {
         loop {
             // SECURITY_IDENTIFICATION: the server learns who connects but cannot act as this process.
             let flags = FILE_FLAG_OVERLAPPED | SECURITY_SQOS_PRESENT | SECURITY_IDENTIFICATION;
+            // SAFETY: `name` is NUL-terminated UTF-16, alive for the call; the security and template arguments may be null.
             let handle = unsafe { CreateFileW(name.as_ptr(), GENERIC_READ | GENERIC_WRITE, 0, null(), OPEN_EXISTING, flags, null_mut()) };
             if handle != INVALID_HANDLE_VALUE {
+                // SAFETY: a valid handle (checked above) that nothing else owns.
                 return Ok(Stream(unsafe { OwnedHandle::from_raw_handle(handle) }));
             }
             let error = Error::last_os_error();
             if error.raw_os_error() != Some(ERROR_PIPE_BUSY as i32) {
                 return Err(error);
             }
+            // SAFETY: `name` is NUL-terminated UTF-16, alive for the call.
             if unsafe { WaitNamedPipeW(name.as_ptr(), 5000) } == 0 {
                 return Err(Error::last_os_error());
             }
@@ -90,6 +94,7 @@ impl Stream {
     /// The process that listens on the pipe this client connected to.
     pub fn server_process_id(&self) -> Result<u32> {
         let mut pid = 0;
+        // SAFETY: the handle is open while `self` lives; `pid` is a local the call fills.
         if unsafe { GetNamedPipeServerProcessId(self.0.as_raw_handle(), &mut pid) } == 0 {
             return Err(Error::last_os_error());
         }
@@ -106,6 +111,7 @@ impl Read for &Stream {
     fn read(&mut self, buf: &mut [u8]) -> Result<usize> {
         let handle = self.0.as_raw_handle();
         let length = u32::try_from(buf.len()).unwrap_or(u32::MAX);
+        // SAFETY: `buf` is writable for `length` bytes and outlives the operation: overlapped() returns only once it ended.
         match overlapped(handle, None, |overlapped| unsafe { ReadFile(handle, buf.as_mut_ptr(), length, null_mut(), overlapped) }) {
             Ok(read) => Ok(read as usize),
             Err(error) if error.raw_os_error() == Some(ERROR_BROKEN_PIPE as i32) => Ok(0),
@@ -118,6 +124,7 @@ impl Write for &Stream {
     fn write(&mut self, buf: &[u8]) -> Result<usize> {
         let handle = self.0.as_raw_handle();
         let length = u32::try_from(buf.len()).unwrap_or(u32::MAX);
+        // SAFETY: `buf` is readable for `length` bytes and outlives the operation: overlapped() returns only once it ended.
         overlapped(handle, None, |overlapped| unsafe { WriteFile(handle, buf.as_ptr(), length, null_mut(), overlapped) }).map(|written| written as usize)
     }
 
@@ -150,20 +157,25 @@ fn wide(name: &Path) -> Vec<u16> {
 /// clients only.
 fn create_instance(name: &[u16], flags: FILE_FLAGS_AND_ATTRIBUTES) -> Result<OwnedHandle> {
     let mode = PIPE_TYPE_BYTE | PIPE_READMODE_BYTE | PIPE_WAIT | PIPE_REJECT_REMOTE_CLIENTS;
+    // SAFETY: `name` is NUL-terminated UTF-16, alive for the call; null security attributes are allowed.
     let handle = unsafe { CreateNamedPipeW(name.as_ptr(), PIPE_ACCESS_DUPLEX | FILE_FLAG_OVERLAPPED | flags, mode, PIPE_UNLIMITED_INSTANCES, BUFFER_SIZE, BUFFER_SIZE, 0, null()) };
     if handle == INVALID_HANDLE_VALUE {
         return Err(Error::last_os_error());
     }
+    // SAFETY: a valid handle (checked above) that nothing else owns.
     Ok(unsafe { OwnedHandle::from_raw_handle(handle) })
 }
 
 /// Starts one overlapped operation and waits for it, at most `timeout`; the bytes it moved.
 fn overlapped(handle: HANDLE, timeout: Option<Duration>, start: impl FnOnce(*mut OVERLAPPED) -> i32) -> Result<u32> {
+    // SAFETY: null arguments make an unnamed manual-reset event.
     let event = unsafe { CreateEventW(null(), 1, 0, null()) };
     if event.is_null() {
         return Err(Error::last_os_error());
     }
+    // SAFETY: a non-null event handle (checked above) that nothing else owns.
     let event = unsafe { OwnedHandle::from_raw_handle(event) };
+    // SAFETY: OVERLAPPED is integers and pointers, valid when zeroed.
     let mut overlapped: OVERLAPPED = unsafe { std::mem::zeroed() };
     overlapped.hEvent = event.as_raw_handle();
     if start(&mut overlapped) == 0 {
@@ -174,12 +186,13 @@ fn overlapped(handle: HANDLE, timeout: Option<Duration>, start: impl FnOnce(*mut
     }
     let milliseconds = timeout.map_or(INFINITE, |timeout| u32::try_from(timeout.as_millis()).unwrap_or(INFINITE - 1));
     let mut transferred = 0;
+    // SAFETY: `overlapped` is the structure the operation started with; `transferred` is a local.
     if unsafe { GetOverlappedResultEx(handle, &overlapped, &mut transferred, milliseconds, 0) } != 0 {
         return Ok(transferred);
     }
     let error = Error::last_os_error();
     if error.raw_os_error() == Some(WAIT_TIMEOUT as i32) {
-        // The OVERLAPPED lives on this stack: the cancelled operation must end before it goes.
+        // SAFETY: the OVERLAPPED lives on this stack: the cancelled operation must end before it goes.
         unsafe {
             CancelIoEx(handle, &overlapped);
             GetOverlappedResult(handle, &overlapped, &mut transferred, 1);

@@ -44,6 +44,7 @@ unsafe extern "C" {
 /// `getCurrentKeyboardLayout()`: `{ id, localizedName, lang }` of the current input source (IMacKeyboardLayoutInfo).
 pub fn current_layout_info() -> Value {
     let mut info = Map::new();
+    // SAFETY: TIS calls on the copied input source, released once below; each property is null or the type it is cast to (TextInputSources.h).
     unsafe {
         let source = TISCopyCurrentKeyboardInputSource();
         let string = |key| (TISGetInputSourceProperty(source, key) as *const NSString).as_ref().map(|value| Value::from(value.to_string()));
@@ -66,6 +67,7 @@ pub fn current_layout_info() -> Value {
 /// has no Unicode layout data.
 pub fn current_raw_mapping() -> Value {
     let mut mapping = Map::new();
+    // SAFETY: as above; `layout` points into the layout data, which `source` keeps alive until its release below.
     unsafe {
         let mut source = TISCopyCurrentKeyboardInputSource();
         let mut data = TISGetInputSourceProperty(source, kTISPropertyUnicodeKeyLayoutData);
@@ -95,14 +97,17 @@ pub fn current_raw_mapping() -> Value {
 /// `ConvertKeyCodeToText`: a dead key gives the character of pressing it twice. native-keymap passes
 /// `kUCKeyTranslateNoDeadKeysBit` (0) as the options, so dead keys are processed.
 unsafe fn key_code_to_text(layout: *const c_void, key_code: u16, modifiers: u32) -> (bool, String) {
+    // SAFETY: LMGetKbdLast reads a system global and takes no arguments.
     let keyboard_type = unsafe { LMGetKbdLast() } as u32;
     let mut dead_key_state = 0;
     let mut length = 0;
     let mut unit = 0u16;
+    // SAFETY: `layout` is the caller's UCKeyboardLayout; the out pointers are locals, and `unit` holds the 1 unit asked for.
     let mut status = unsafe { UCKeyTranslate(layout, key_code, 0, modifiers, keyboard_type, 0, &mut dead_key_state, 1, &mut length, &mut unit) };
     let mut is_dead_key = false;
     if status == 0 && length == 0 && dead_key_state != 0 {
         is_dead_key = true;
+        // SAFETY: as the call above.
         status = unsafe { UCKeyTranslate(layout, key_code, 0, modifiers, keyboard_type, 0, &mut dead_key_state, 1, &mut length, &mut unit) };
     }
     match char::from_u32(unit as u32) {

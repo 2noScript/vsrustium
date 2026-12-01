@@ -476,6 +476,7 @@ fn fix_up_app_kit_menus() {
     }
     // menubar.ts `setMacWindowMenu` roles. AppKit adds its Move & Resize and tiling items after `performZoom:`.
     let Some(window_menu) = app.windowsMenu() else { return };
+    // SAFETY: each `action` is a selector NSWindow or NSApplication answers; `mtm` proves the main thread.
     let item = |title: &str, action, key: &str| unsafe {
         NSMenuItem::initWithTitle_action_keyEquivalent(mtm.alloc(), &NSString::from_str(title), Some(action), &NSString::from_str(key))
     };

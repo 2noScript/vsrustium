@@ -37,6 +37,7 @@ pub fn shipit_dir() -> PathBuf {
 pub fn check_writable(bundle: &Path) -> anyhow::Result<()> {
     let writable = |path: &Path| {
         let path = std::ffi::CString::new(path.as_os_str().as_encoded_bytes()).expect("a path without NUL");
+        // SAFETY: `path` is a NUL-terminated C string alive for the call.
         unsafe { libc::access(path.as_ptr(), libc::W_OK) == 0 }
     };
     let translocated = bundle.components().any(|part| part.as_os_str() == "AppTranslocation");
@@ -170,6 +171,7 @@ fn wait_for_exit(_pid: u32) -> anyhow::Result<()> {
 #[cfg(unix)]
 fn wait_for_exit(pid: libc::pid_t) -> anyhow::Result<()> {
     for _ in 0..3000 {
+        // SAFETY: signal 0 only asks whether the process exists; no pointers pass.
         if unsafe { libc::kill(pid, 0) } != 0 && std::io::Error::last_os_error().raw_os_error() == Some(libc::ESRCH) {
             return Ok(());
         }

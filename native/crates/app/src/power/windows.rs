@@ -38,11 +38,14 @@ pub(super) fn create_assertion(blocker_type: &str) -> Option<Assertion> {
     };
     let mut reason: Vec<u16> = "Electron".encode_utf16().chain([0]).collect();
     let context = REASON_CONTEXT { Version: POWER_REQUEST_CONTEXT_VERSION, Flags: POWER_REQUEST_CONTEXT_SIMPLE_STRING, Reason: REASON_CONTEXT_0 { SimpleReasonString: reason.as_mut_ptr() } };
+    // SAFETY: `context` and the `reason` buffer it points at are alive for the call.
     let request = unsafe { PowerCreateRequest(&context) };
     if request == INVALID_HANDLE_VALUE {
         return None;
     }
+    // SAFETY: `request` is the valid handle made above.
     if unsafe { PowerSetRequest(request, request_type) } == 0 {
+        // SAFETY: `request` is valid and not used after this.
         unsafe { CloseHandle(request) };
         return None;
     }
@@ -50,6 +53,7 @@ pub(super) fn create_assertion(blocker_type: &str) -> Option<Assertion> {
 }
 
 pub(super) fn release_assertion((request, request_type): Assertion) {
+    // SAFETY: `request` is the handle create_assertion returned, closed once here.
     unsafe {
         PowerClearRequest(request as HANDLE, request_type);
         CloseHandle(request as HANDLE);

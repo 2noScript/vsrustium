@@ -42,24 +42,30 @@ impl Webview {
         let mtm = MainThreadMarker::new().expect("webviews live on the main thread");
         allow_https_scheme_handler();
         let roots = Rc::new(RefCell::new(roots));
+        // SAFETY: `mtm` proves the main thread, where WebKit objects are made.
         let configuration = unsafe { WKWebViewConfiguration::new(mtm) };
         let handler = SchemeHandler::new(mtm, SchemeState { id: id.to_string(), pre_dir, roots: roots.clone(), events: events.clone(), tasks: RefCell::default(), session: OnceLock::new() });
+        // SAFETY: allow_https_scheme_handler ran, so WebKit takes a handler for https instead of raising; the configuration retains `handler`.
         unsafe { configuration.setURLSchemeHandler_forURLScheme(Some(ProtocolObject::from_ref(&*handler)), &NSString::from_str("https")) };
         // SAFETY: WKProcessPoolPrivate.h, macOS 10.13+. HTTP_LOOPBACK_ONLY_RULES keep http to loopback.
         unsafe {
             let pool: *mut objc2::runtime::AnyObject = msg_send![&*configuration, processPool];
             let _: () = msg_send![pool, _registerURLSchemeAsSecure: &*NSString::from_str("http")];
         }
+        // SAFETY: a getter on the configuration made above, on the main thread.
         let content = unsafe { configuration.userContentController() };
         let bridge = MessageHandler::new(mtm, MessageState { id: id.to_string(), events });
+        // SAFETY: main thread; the controller retains `bridge` and the script, and MESSAGE_HANDLER is added once per configuration.
         unsafe {
             content.addScriptMessageHandler_name(ProtocolObject::from_ref(&*bridge), &NSString::from_str(MESSAGE_HANDLER));
             let script = WKUserScript::initWithSource_injectionTime_forMainFrameOnly(WKUserScript::alloc(mtm), &NSString::from_str(BRIDGE_SCRIPT), WKUserScriptInjectionTime::AtDocumentStart, true);
             content.addUserScript(&script);
         }
+        // SAFETY: main thread; the view copies `configuration`.
         let view = unsafe { WKWebView::initWithFrame_configuration(WKWebView::alloc(mtm), NSRect::ZERO, &configuration) };
         let no = objc2_foundation::NSNumber::new_bool(false);
         let no: &objc2::runtime::AnyObject = &no;
+        // SAFETY: `drawsBackground` is a key WKWebView answers (private, macOS 10.12+) with an NSNumber; main thread.
         unsafe {
             // The page background shows until the host page paints, as the transparent iframe does upstream.
             view.setValue_forKey(Some(no), &NSString::from_str("drawsBackground"));
@@ -74,12 +80,15 @@ impl Webview {
         let loaded = RcBlock::new(move |rules: *mut WKContentRuleList, error: *mut NSError| {
             // SAFETY: WebKit passes a rule list or an error.
             let rules = unsafe { rules.as_ref() }.unwrap_or_else(|| panic!("HTTP_LOOPBACK_ONLY_RULES: {:?}", unsafe { error.as_ref() }));
+            // SAFETY: WebKit calls this on the main thread with `rules` non-null (checked above).
             unsafe {
                 content.addContentRuleList(rules);
                 loading.loadRequest(&request);
             }
         });
+        // SAFETY: `mtm` proves the main thread.
         let store = unsafe { WKContentRuleListStore::defaultStore(mtm) }.expect("a default content rule list store");
+        // SAFETY: the store copies the block; the strings are alive for the call.
         unsafe { store.compileContentRuleListForIdentifier_encodedContentRuleList_completionHandler(Some(&NSString::from_str("http-loopback-only")), Some(&NSString::from_str(HTTP_LOOPBACK_ONLY_RULES)), Some(&loaded)) };
         // The scheme and message handlers are retained by the configuration the view copied.
         Webview { view, roots, pending: Some(Vec::new()) }
@@ -152,6 +161,7 @@ impl Webview {
         // SAFETY: the view is alive; its superview is GPUI's view or none.
         let (Some(window), Some(mut parent)) = (self.view.window(), unsafe { self.view.superview() }) else { return };
         if let Some(clip) = parent.downcast_ref::<ClipView>() {
+            // SAFETY: the clip view is alive; its superview is GPUI's view or none.
             let Some(gpui) = (unsafe { clip.superview() }) else { return };
             parent = gpui;
         }
@@ -203,13 +213,16 @@ impl Webview {
     }
 
     fn evaluate(&self, script: &str) {
+        // SAFETY: main thread (the view is MainThreadOnly); no completion handler to keep alive.
         unsafe { self.view.evaluateJavaScript_completionHandler(&NSString::from_str(script), None) };
     }
 }
 
 impl Drop for Webview {
     fn drop(&mut self) {
+        // SAFETY: the view is alive in its own drop, on the main thread.
         let content = unsafe { self.view.configuration().userContentController() };
+        // SAFETY: removing a handler name is valid whether or not it is still registered.
         unsafe { content.removeScriptMessageHandlerForName(&NSString::from_str(MESSAGE_HANDLER)) };
         self.release_keyboard();
         self.view.removeFromSuperview();
@@ -262,6 +275,7 @@ define_class!(
             if !self.ivars().hit_rects.borrow().iter().any(inside) || self.ivars().hole.get().is_some_and(|(hole, _)| inside(&hole)) {
                 return std::ptr::null_mut();
             }
+            // SAFETY: NSView implements hitTest:, and `point` is in the superview's coordinates, as it takes it.
             unsafe { msg_send![super(self), hitTest: point] }
         }
     }
@@ -280,6 +294,7 @@ impl ClipView {
     pub fn new(window: &Window, webview: &Webview) -> Retained<Self> {
         let mtm = MainThreadMarker::new().expect("webviews live on the main thread");
         let this = Self::alloc(mtm).set_ivars(ClipState { hit_rects: RefCell::default(), hole: std::cell::Cell::new(None) });
+        // SAFETY: initWithFrame: is NSView's designated initializer, on the object allocated above with its ivars set.
         let this: Retained<Self> = unsafe { msg_send![super(this), initWithFrame: NSRect::ZERO] };
         this.setClipsToBounds(true);
         this.setHidden(true);
@@ -381,11 +396,14 @@ define_class!(
     #[ivars = MessageState]
     struct MessageHandler;
 
+    // SAFETY: the superclass is NSObject, which implements NSObjectProtocol.
     unsafe impl NSObjectProtocol for MessageHandler {}
 
+    // SAFETY: the method below has the selector and signature WKScriptMessageHandler declares.
     unsafe impl WKScriptMessageHandler for MessageHandler {
         #[unsafe(method(userContentController:didReceiveScriptMessage:))]
         fn did_receive(&self, _controller: &WKUserContentController, message: &WKScriptMessage) {
+            // SAFETY: WebKit passes a valid message; `body` returns a retained object.
             let body = unsafe { message.body() };
             let Ok(text) = body.downcast::<NSString>() else { return };
             let state = self.ivars();
@@ -399,6 +417,7 @@ define_class!(
 impl MessageHandler {
     fn new(mtm: MainThreadMarker, state: MessageState) -> Retained<Self> {
         let this = Self::alloc(mtm).set_ivars(state);
+        // SAFETY: `init` of NSObject on the object allocated above, whose ivars are set.
         unsafe { msg_send![super(this), init] }
     }
 }
@@ -422,8 +441,10 @@ define_class!(
     #[ivars = SchemeState]
     struct SchemeHandler;
 
+    // SAFETY: the superclass is NSObject, which implements NSObjectProtocol.
     unsafe impl NSObjectProtocol for SchemeHandler {}
 
+    // SAFETY: the methods below have the selectors and signatures WKURLSchemeHandler declares.
     unsafe impl WKURLSchemeHandler for SchemeHandler {
         #[unsafe(method(webView:startURLSchemeTask:))]
         fn start_task(&self, _web_view: &WKWebView, task: &ProtocolObject<dyn WKURLSchemeTask>) {
@@ -440,10 +461,12 @@ define_class!(
 impl SchemeHandler {
     fn new(mtm: MainThreadMarker, state: SchemeState) -> Retained<Self> {
         let this = Self::alloc(mtm).set_ivars(state);
+        // SAFETY: `init` of NSObject on the object allocated above, whose ivars are set.
         unsafe { msg_send![super(this), init] }
     }
 
     fn start(&self, task: &ProtocolObject<dyn WKURLSchemeTask>) {
+        // SAFETY: WebKit passes a valid task, on the main thread.
         let request = unsafe { task.request() };
         let Some(url) = request.URL() else { return respond(task, 404, &[], Vec::new()) };
         let host = url.host().map(|host| host.to_string().to_ascii_lowercase()).unwrap_or_default();
@@ -491,6 +514,7 @@ impl SchemeHandler {
     /// Requests to the network, which the service worker leaves to the browser upstream.
     fn fetch(&self, task: &ProtocolObject<dyn WKURLSchemeTask>) {
         let state = self.ivars();
+        // SAFETY: main thread; the session retains the configuration and the main queue.
         let session = state.session.get_or_init(|| unsafe {
             NSURLSession::sessionWithConfiguration_delegate_delegateQueue(&NSURLSessionConfiguration::defaultSessionConfiguration(), None, Some(&NSOperationQueue::mainQueue()))
         });
@@ -514,7 +538,9 @@ impl SchemeHandler {
                 }
             }
         });
+        // SAFETY: `task` is still in `tasks`, so WebKit has not stopped it.
         let request = unsafe { task.request() };
+        // SAFETY: the session copies `completion`; `request` is alive for the call.
         let data_task = unsafe { session.dataTaskWithRequest_completionHandler(&request, &completion) };
         data_task.resume();
     }
@@ -527,6 +553,7 @@ fn respond_with_resource(task: &ProtocolObject<dyn WKURLSchemeTask>, path: &str,
 }
 
 fn respond(task: &ProtocolObject<dyn WKURLSchemeTask>, status: isize, headers: &[(&str, &str)], body: Vec<u8>) {
+    // SAFETY: the caller holds a task WebKit has not stopped.
     let request = unsafe { task.request() };
     let url = request.URL().expect("a scheme task has a URL");
     let length = body.len().to_string();
@@ -534,6 +561,7 @@ fn respond(task: &ProtocolObject<dyn WKURLSchemeTask>, status: isize, headers: &
     let values: Vec<Retained<NSString>> = headers.iter().map(|(_, value)| NSString::from_str(value)).chain([NSString::from_str(&length)]).collect();
     let fields = NSDictionary::from_slices(&keys.iter().map(|key| &**key).collect::<Vec<_>>(), &values.iter().map(|value| &**value).collect::<Vec<_>>());
     let response = NSHTTPURLResponse::initWithURL_statusCode_HTTPVersion_headerFields(NSHTTPURLResponse::alloc(), &url, status, Some(&NSString::from_str("HTTP/1.1")), Some(&fields)).expect("an HTTP response");
+    // SAFETY: response, data, finish in the order WKURLSchemeTask requires, on a task WebKit has not stopped (it raises on a stopped one).
     unsafe {
         task.didReceiveResponse(&response);
         task.didReceiveData(&NSData::from_vec(body));

@@ -29,7 +29,9 @@ unsafe extern "C" {
 pub(super) fn read_preference(application: &str, name: &str, kind: Kind) -> Option<Value> {
     let application = cf_string(application);
     let key = cf_string(name);
+    // SAFETY: `key` and `application` are the CFStrings made above, alive until their release below.
     let value = unsafe { CFPreferencesCopyAppValue(key, application) };
+    // SAFETY: both came from cf_string and are not used after this.
     unsafe {
         CFRelease(key);
         CFRelease(application);
@@ -37,6 +39,7 @@ pub(super) fn read_preference(application: &str, name: &str, kind: Kind) -> Opti
     if value.is_null() {
         return None;
     }
+    // SAFETY: `value` is non-null and owned (Copy rule); each typed call follows a CFGetTypeID check, and the buffers are locals of the sizes given.
     let result = unsafe {
         let type_id = CFGetTypeID(value);
         match kind {
@@ -56,12 +59,14 @@ pub(super) fn read_preference(application: &str, name: &str, kind: Kind) -> Opti
             _ => None,
         }
     };
+    // SAFETY: `value` is owned and not used after this.
     unsafe { CFRelease(value) };
     result
 }
 
 fn cf_string(text: &str) -> *const c_void {
     let text = CString::new(text).expect("policy names and bundle ids have no NUL");
+    // SAFETY: `text` is a NUL-terminated C string alive for the call; the caller releases the result.
     unsafe { CFStringCreateWithCString(std::ptr::null(), text.as_ptr(), UTF8) }
 }
 
@@ -73,11 +78,13 @@ pub const WATCHED_PATH: &str = "/Library/Managed Preferences/";
 pub fn watch_policy_changes(path: &str, on_change: impl Fn() + Send + 'static) {
     type Callback = Box<dyn Fn() + Send>;
     extern "C" fn fs_events(_stream: *const c_void, info: *mut c_void, _count: usize, _paths: *mut c_void, _flags: *const u32, _ids: *const u64) {
+        // SAFETY: `info` is the Callback watch_policy_changes leaked, never freed.
         let on_change = unsafe { &*(info as *const Callback) };
         on_change();
     }
     let info: *mut Callback = Box::into_raw(Box::new(Box::new(on_change)));
     let label = CString::new(format!("{BUNDLE_IDENTIFIER}.policy-watcher")).expect("no NUL");
+    // SAFETY: the stream copies `paths` and the context; `info` is leaked, so it outlives the stream, which runs until the app quits.
     unsafe {
         let path = cf_string(path);
         let paths = CFArrayCreate(std::ptr::null(), &path, 1, std::ptr::null());

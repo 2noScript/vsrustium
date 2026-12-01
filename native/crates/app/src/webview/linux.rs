@@ -235,8 +235,11 @@ fn load_with_http_rules(view: &webkit2gtk::WebView, content: &UserContentManager
         // SAFETY: `data` is the box made below, `store` the filter store it saved to.
         let (view, content, url) = *unsafe { Box::from_raw(data as *mut (webkit2gtk::WebView, UserContentManager, String)) };
         let mut error = std::ptr::null_mut();
+        // SAFETY: `store` and `result` are what GIO passed this callback; `error` is a local the call fills.
         let filter = unsafe { webkit2gtk::ffi::webkit_user_content_filter_store_save_finish(store.cast(), result, &mut error) };
+        // SAFETY: a null filter means the call set `error`, owned by us.
         assert!(!filter.is_null(), "HTTP_LOOPBACK_ONLY_RULES: {}", unsafe { glib::Error::from_glib_full(error) });
+        // SAFETY: `filter` is non-null (asserted above); the manager takes its own reference, so ours is dropped here.
         unsafe {
             webkit2gtk::ffi::webkit_user_content_manager_add_filter(content.to_glib_none().0, filter);
             webkit2gtk::ffi::webkit_user_content_filter_unref(filter);

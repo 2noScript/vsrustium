@@ -176,6 +176,7 @@ define_class!(
     #[ivars = FormatState]
     struct FormatHandler;
 
+    // SAFETY: the superclass is NSObject, which implements NSObjectProtocol.
     unsafe impl NSObjectProtocol for FormatHandler {}
 
     impl FormatHandler {
@@ -192,6 +193,7 @@ define_class!(
 impl FormatHandler {
     fn new(mtm: MainThreadMarker, state: FormatState) -> Retained<Self> {
         let this = Self::alloc(mtm).set_ivars(state);
+        // SAFETY: `init` of NSObject on the object allocated above, whose ivars are set.
         unsafe { msg_send![super(this), init] }
     }
 }

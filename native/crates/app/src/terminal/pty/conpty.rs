@@ -163,6 +163,7 @@ fn start_process(console: HPCON, executable: &Path, args: &[String], cwd: &Path,
     // SAFETY: the size query with a null list, as documented.
     unsafe { InitializeProcThreadAttributeList(std::ptr::null_mut(), 1, 0, &mut list_size) };
     let mut list = vec![0u8; list_size];
+    // SAFETY: STARTUPINFOEXW is integers and pointers, valid when zeroed.
     let mut startup: STARTUPINFOEXW = unsafe { std::mem::zeroed() };
     startup.StartupInfo.cb = std::mem::size_of::<STARTUPINFOEXW>() as u32;
     startup.lpAttributeList = list.as_mut_ptr().cast();
@@ -174,6 +175,7 @@ fn start_process(console: HPCON, executable: &Path, args: &[String], cwd: &Path,
     let updated = unsafe {
         UpdateProcThreadAttribute(startup.lpAttributeList, 0, PROC_THREAD_ATTRIBUTE_PSEUDOCONSOLE as usize, console as *const _, std::mem::size_of::<HPCON>(), std::ptr::null_mut(), std::ptr::null())
     };
+    // SAFETY: PROCESS_INFORMATION is handles and integers, valid when zeroed.
     let mut info: PROCESS_INFORMATION = unsafe { std::mem::zeroed() };
     // SAFETY: every pointer is valid for the call; the command line buffer is mutable as CreateProcessW requires.
     let created = updated != 0

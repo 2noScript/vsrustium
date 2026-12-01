@@ -38,11 +38,13 @@ pub fn watch(updates: UnboundedSender<bool>) {
         return;
     }
     let handler = RcBlock::new(|path: *mut c_void| {
+        // SAFETY: Network.framework passes the handler a valid nw_path_t for the length of the call.
         let metered = unsafe { nw_path_is_expensive(path) || nw_path_is_constrained(path) };
         if let Some(updates) = UPDATES.get() {
             let _ = updates.unbounded_send(metered);
         }
     });
+    // SAFETY: the monitor is created here and never released; the main queue is a static, and the monitor copies the block.
     unsafe {
         let monitor = nw_path_monitor_create();
         nw_path_monitor_set_queue(monitor, &_dispatch_main_q as *const _);

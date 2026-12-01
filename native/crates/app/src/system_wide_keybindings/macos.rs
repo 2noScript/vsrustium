@@ -53,6 +53,7 @@ impl HotKeys {
     pub fn new(presses: UnboundedSender<u32>) -> HotKeys {
         let spec = EventTypeSpec { event_class: EVENT_CLASS_KEYBOARD, event_kind: EVENT_HOT_KEY_PRESSED };
         let presses = Box::into_raw(Box::new(presses)) as *mut c_void;
+        // SAFETY: `spec` is read during the call; `presses` is leaked, so the handler can read it for the life of the app.
         let status = unsafe { InstallEventHandler(GetApplicationEventTarget(), hot_key_pressed, 1, &spec, presses, std::ptr::null_mut()) };
         assert_eq!(status, 0, "InstallEventHandler");
         HotKeys { hot_keys: HashMap::new(), next_id: 1 }
@@ -73,6 +74,7 @@ impl ShortcutRegistry for HotKeys {
         let id = self.next_id;
         self.next_id += 1;
         let mut hot_key = std::ptr::null_mut();
+        // SAFETY: `hot_key` is a local the call fills; the other arguments are values.
         let status = unsafe { RegisterEventHotKey(key_code as u32, modifiers, EventHotKeyId { signature: SIGNATURE, id }, GetApplicationEventTarget(), 0, &mut hot_key) };
         if status != 0 {
             return false;
@@ -83,6 +85,7 @@ impl ShortcutRegistry for HotKeys {
 
     fn unregister(&mut self, accelerator: &str) {
         if let Some((_, hot_key)) = self.hot_keys.remove(accelerator) {
+            // SAFETY: `hot_key` came from RegisterEventHotKey and leaves the map here, so it is unregistered once.
             unsafe { UnregisterEventHotKey(hot_key) };
         }
     }
@@ -90,8 +93,10 @@ impl ShortcutRegistry for HotKeys {
 
 extern "C" fn hot_key_pressed(_call: *mut c_void, event: *mut c_void, presses: *mut c_void) -> i32 {
     let mut id = EventHotKeyId::default();
+    // SAFETY: Carbon passes a valid event; `id` is a local of the size given.
     let status = unsafe { GetEventParameter(event, EVENT_PARAM_DIRECT_OBJECT, TYPE_EVENT_HOT_KEY_ID, std::ptr::null_mut(), size_of::<EventHotKeyId>(), std::ptr::null_mut(), &mut id as *mut EventHotKeyId as *mut c_void) };
     if status == 0 && id.signature == SIGNATURE {
+        // SAFETY: `presses` is the sender HotKeys::new leaked.
         let presses = unsafe { &*(presses as *const UnboundedSender<u32>) };
         let _ = presses.unbounded_send(id.id);
     }

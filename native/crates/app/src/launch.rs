@@ -49,6 +49,7 @@ pub fn send_to_running_instance(socket: &Path, args: &[String], cwd: &Path) -> b
     // main.ts `windowsAllowSetForegroundWindow`: the running instance may bring its window to the front.
     #[cfg(windows)]
     if let Ok(pid) = stream.server_process_id() {
+        // SAFETY: takes a process id; no pointers pass.
         unsafe { windows_sys::Win32::UI::WindowsAndMessaging::AllowSetForegroundWindow(pid) };
     }
     let launched_from_cli = std::env::var("VSCODE_CLI").is_ok_and(|cli| cli == "1");

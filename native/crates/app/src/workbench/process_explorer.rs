@@ -252,6 +252,7 @@ fn kill(pid: u32, _signal: i32) {
 /// nativeHostMainService.ts `killProcess`: `process.kill(pid, signal)`.
 #[cfg(unix)]
 fn kill(pid: u32, signal: i32) {
+    // SAFETY: kill takes a pid and a signal number; no pointers pass.
     if unsafe { libc::kill(pid as i32, signal) } != 0 {
         eprintln!("[processExplorer] kill {pid}: {}", std::io::Error::last_os_error());
     }
@@ -305,6 +306,7 @@ impl ProcessExplorer {
         #[cfg(target_os = "macos")]
         let total_memory = NSProcessInfo::processInfo().physicalMemory() as f64;
         #[cfg(target_os = "linux")]
+        // SAFETY: sysconf takes a name constant; no pointers pass.
         let total_memory = unsafe { libc::sysconf(libc::_SC_PHYS_PAGES) as f64 * libc::sysconf(libc::_SC_PAGESIZE) as f64 };
         // ps::list_processes on Windows reads no memory yet.
         #[cfg(target_os = "windows")]

@@ -1005,7 +1005,7 @@ fn configure_unc_access(user_data: &Path, extensions_folder: &Path) {
 }
 
 /// main.ts `resolveShellEnv` merged into `process.env`: a Dock launch gets the login shell's PATH for the host,
-/// terminals and tasks. Runs before any thread starts, so changing the environment is sound.
+/// terminals and tasks. Runs before the host and the UI start.
 #[cfg(unix)]
 fn apply_shell_env(force_disable: bool, user_data: &Path) -> Option<String> {
     let env: std::collections::HashMap<String, String> = std::env::vars_os().filter_map(|(key, value)| Some((key.into_string().ok()?, value.into_string().ok()?))).collect();
@@ -1014,7 +1014,7 @@ fn apply_shell_env(force_disable: bool, user_data: &Path) -> Option<String> {
     match shell_env::resolve_shell_env(&env, force_disable, timeout) {
         Some(Ok(resolved)) => {
             for (key, value) in resolved {
-                // SAFETY: called from main before the host, the UI or any other thread starts.
+                // SAFETY: the host and the UI start later; the one other thread, `launch` (launch::listen), reads no environment variable.
                 unsafe { std::env::set_var(key, value) };
             }
             None

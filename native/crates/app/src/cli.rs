@@ -311,16 +311,19 @@ pub fn route_stdio_to_console() {
     use windows_sys::Win32::Storage::FileSystem::{CreateFileW, FILE_SHARE_READ, FILE_SHARE_WRITE, OPEN_EXISTING};
     use windows_sys::Win32::System::Console::{ATTACH_PARENT_PROCESS, AttachConsole, GetStdHandle, STD_ERROR_HANDLE, STD_HANDLE, STD_OUTPUT_HANDLE, SetStdHandle};
     let redirected = |id: STD_HANDLE| {
+        // SAFETY: GetStdHandle takes a handle id and returns a handle or null; no pointers pass.
         let handle = unsafe { GetStdHandle(id) };
         !handle.is_null() && handle != INVALID_HANDLE_VALUE
     };
     if redirected(STD_OUTPUT_HANDLE) || redirected(STD_ERROR_HANDLE) {
         return;
     }
+    // SAFETY: AttachConsole takes a process id constant; no pointers pass.
     if unsafe { AttachConsole(ATTACH_PARENT_PROCESS) } == 0 {
         return;
     }
     let name: Vec<u16> = "CONOUT$".encode_utf16().chain([0]).collect();
+    // SAFETY: `name` is NUL-terminated UTF-16, alive for the call; the security and template arguments may be null.
     let console = unsafe { CreateFileW(name.as_ptr(), GENERIC_READ | GENERIC_WRITE, FILE_SHARE_READ | FILE_SHARE_WRITE, std::ptr::null(), OPEN_EXISTING, 0, std::ptr::null_mut()) };
     if console == INVALID_HANDLE_VALUE {
         return;
@@ -336,6 +339,7 @@ pub fn route_stdio_to_console() {
 #[cfg(windows)]
 fn terminal_columns() -> usize {
     use windows_sys::Win32::System::Console::{CONSOLE_SCREEN_BUFFER_INFO, GetConsoleScreenBufferInfo, GetStdHandle, STD_OUTPUT_HANDLE};
+    // SAFETY: CONSOLE_SCREEN_BUFFER_INFO is plain integers, valid when zeroed.
     let mut info: CONSOLE_SCREEN_BUFFER_INFO = unsafe { std::mem::zeroed() };
     // SAFETY: the standard output handle and one info struct for the call to fill.
     let ok = unsafe { GetConsoleScreenBufferInfo(GetStdHandle(STD_OUTPUT_HANDLE), &mut info) } != 0;
