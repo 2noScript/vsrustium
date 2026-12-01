@@ -550,6 +550,18 @@ fn closing_the_window_stores_the_tree_view_state_for_the_next_open(cx: &mut Test
     std::fs::remove_dir_all(&dir).unwrap();
 }
 
+/// explorerService.ts `onDidChangeFiles`: a file added on disk to a shown folder draws in the cached side bar.
+#[gpui::test]
+fn a_file_added_on_disk_draws_in_the_tree(cx: &mut TestAppContext) {
+    let (dir, workbench, cx) = explorer("explorer-added-on-disk", cx);
+    std::fs::write(dir.join("b.txt"), "b").unwrap();
+    let added = vec![files::watcher::Change { path: dir.join("b.txt"), kind: files::watcher::ChangeType::Added }];
+    workbench.update(cx, |workbench, cx| workbench.files_changed(added, cx));
+    cx.run_until_parked();
+    assert_eq!(cx.update(|window, cx| window.retained_frame_difference(cx)), None);
+    std::fs::remove_dir_all(&dir).unwrap();
+}
+
 /// explorerView.ts: the Explorer shown at startup runs `selectActiveFile(true)`, so a restored editor's file is
 /// selected and its folders expand.
 #[gpui::test]

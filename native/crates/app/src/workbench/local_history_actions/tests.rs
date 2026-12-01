@@ -23,9 +23,11 @@ fn open<'a>(cx: &'a mut TestAppContext, name: &str) -> (gpui::Entity<Workbench>,
     let dir = std::env::temp_dir().join(format!("code-gpui-local-history-{name}-{}", std::process::id()));
     let _ = std::fs::remove_dir_all(&dir);
     std::fs::create_dir_all(&dir).unwrap();
-    let file = dir.join("notes.txt");
+    // The user data beside the folder, as in the app: history written into it would show in the explorer undrawn.
+    std::fs::create_dir_all(dir.join("folder")).unwrap();
+    let file = dir.join("folder/notes.txt");
     std::fs::write(&file, "saved").unwrap();
-    let workspace = config::workspace::Workspace::folder(dir.clone());
+    let workspace = config::workspace::Workspace::folder(dir.join("folder"));
     let settings = Arc::new(Mutex::new(Settings::load(Registry::with_extensions(&[]), dir.join("User"), Some(workspace.clone()))));
     let (workbench, cx) = cx.add_window_view(|window, cx| {
         let mut workbench = Workbench::new(theme, app_root.clone(), Some(workspace), Languages::new(&[]), settings, HostSync::new(std::sync::mpsc::channel().0), cx);
@@ -45,7 +47,11 @@ fn run(workbench: &gpui::Entity<Workbench>, cx: &mut VisualTestContext, command:
 }
 
 fn history_home(file: &Path) -> PathBuf {
-    file.parent().unwrap().join("User/History")
+    test_dir(file).join("User/History")
+}
+
+fn test_dir(file: &Path) -> &Path {
+    file.parent().unwrap().parent().unwrap()
 }
 
 /// Creates one entry named `source` through Create Entry and returns the file's entries.
@@ -81,7 +87,7 @@ fn find_entry_to_restore_compares_the_entry_with_the_file(cx: &mut TestAppContex
         assert_eq!(original.document().name(), "notes.txt");
         assert_eq!(workbench.readonly(LOCAL_HISTORY_SCHEME, &diff.original.path), Some(Readonly::Provider));
     });
-    std::fs::remove_dir_all(file.parent().unwrap()).unwrap();
+    std::fs::remove_dir_all(test_dir(&file)).unwrap();
 }
 
 #[gpui::test]
@@ -116,7 +122,7 @@ fn the_timeline_lists_the_entries_and_their_commands_run(cx: &mut TestAppContext
     let folder = local_history::entries_folder(&history_home(&file), &uri_string("file", &file));
     let sources = || local_history::read_entries(&folder, &file).unwrap().into_iter().map(|entry| entry.source.unwrap_or_default()).collect::<Vec<_>>();
     assert_eq!(sources(), ["First", "Renamed"]);
-    std::fs::remove_dir_all(file.parent().unwrap()).unwrap();
+    std::fs::remove_dir_all(test_dir(&file)).unwrap();
 }
 
 /// localHistoryTimeline.ts `provideTimeline`: a resource of an extension's file system provider shows the entries of
@@ -132,7 +138,7 @@ fn a_file_system_provider_resource_shows_the_entries_of_its_file(cx: &mut TestAp
     let request = exthost::session::ForwardedRequest { req: 1, proxy: "workbench", method: "fileSystemProviderChanged".into(), args: vec![serde_json::json!("memfs"), serde_json::json!(true)] };
     workbench.update_in(cx, |workbench, window, cx| drop(workbench.handle_host_request(request, window, cx)));
     assert_eq!(workbench.read_with(cx, |workbench, _| labels(workbench)), ["First"]);
-    std::fs::remove_dir_all(file.parent().unwrap()).unwrap();
+    std::fs::remove_dir_all(test_dir(&file)).unwrap();
 }
 
 /// workingCopyHistoryTracker.ts `resolveSourceFromUndoRedo`: a save after typing is "File Saved" (two merge into one
@@ -150,7 +156,7 @@ fn a_save_after_an_undo_is_an_undo_redo_entry(cx: &mut TestAppContext) {
     let folder = local_history::entries_folder(&history_home(&file), &uri_string("file", &file));
     let sources = local_history::read_entries(&folder, &file).unwrap().into_iter().map(|entry| entry.source).collect::<Vec<_>>();
     assert_eq!(sources, [None, Some("undoRedo.source".to_owned()), None]);
-    std::fs::remove_dir_all(file.parent().unwrap()).unwrap();
+    std::fs::remove_dir_all(test_dir(&file)).unwrap();
 }
 
 /// workingCopyHistoryTracker.ts `resolveSourceFromUndoRedo`: a save after a labelled bulk edit (rename.ts
@@ -167,5 +173,5 @@ fn a_save_after_a_workspace_edit_is_named_by_its_label(cx: &mut TestAppContext) 
     let folder = local_history::entries_folder(&history_home(&file), &uri_string("file", &file));
     let sources = local_history::read_entries(&folder, &file).unwrap().into_iter().map(|entry| entry.source).collect::<Vec<_>>();
     assert_eq!(sources, [Some("Renaming saved to kept".to_owned()), Some("Workspace Edit".to_owned())]);
-    std::fs::remove_dir_all(file.parent().unwrap()).unwrap();
+    std::fs::remove_dir_all(test_dir(&file)).unwrap();
 }

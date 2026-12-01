@@ -799,6 +799,14 @@ impl Workbench {
     /// `workbench.editor.closeOnFileDelete`; a file added back ends the orphan state.
     pub(super) fn files_changed(&mut self, changes: Vec<Change>, cx: &mut Context<Self>) {
         self.search_editor_files_changed(&changes, cx);
+        // explorerService.ts `onDidChangeFiles`: the tree reads the disk as it draws, so a file added to or deleted
+        // from a folder it shows draws it again.
+        if let Some(tree) = self.folder.as_ref() {
+            let shown = |folder: &Path| tree.is_expanded(folder) || tree.workspace.folders.iter().any(|root| root.path == folder);
+            if changes.iter().any(|change| change.kind != ChangeType::Updated && change.path.parent().is_some_and(shown)) {
+                cx.notify();
+            }
+        }
         // FileUserDataProvider.handleFileChanges: a disk change reaches the `vscode-userdata` model of the path too.
         let resources = changes.into_iter().flat_map(|change| ["file", files::user_data::SCHEME].map(|scheme| (scheme, change.clone())));
         for (scheme, change) in resources {
