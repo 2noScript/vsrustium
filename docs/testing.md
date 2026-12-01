@@ -8,7 +8,7 @@ Builds and tests run on the build machine (the Studio), not on a laptop: `port/t
 
 `port/tools/cargo-test [-p <crate>] [<filter>...]` (default crate `app`) runs `cargo gc test` in `native/` and prints only compile errors, failed tests and the summary lines. It exits non-zero when cargo fails or when the filter matches no test, where `cargo test ... | rg` passes on both. Use it on any machine, through `port/tools/studio` too.
 
-`.github/workflows/ci.yml` runs on each push to `main` and each pull request: the repository checks (`ledger-check`, the tests of `port/tools`, `docs-check`, licenses, advisories) and `cargo test --workspace` on macOS, Linux and Windows. The Linux and Windows jobs are `expected-red` until milestones M23 and M24 close their test gaps. The checks that need the reference app and a window do not run there.
+`.github/workflows/ci.yml` runs on each push to `main` and each pull request: the repository checks (`ledger-check`, the tests of `port/tools`, `docs-check`, licenses, advisories), clippy's SAFETY check, and `cargo test --workspace` on macOS and Linux. The Linux test jobs are `expected-red` until milestone M23 closes its test gaps; Windows (M24) is paused and runs by hand in `windows.yml`. The checks that need the reference app and a window do not run there.
 
 The workspace has about 4000 tests. The `app` suite takes about a minute after the build.
 

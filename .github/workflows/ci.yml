@@ -46,6 +46,32 @@ jobs:
           arguments: --locked
           command: check advisories
 
+  # clippy::undocumented_unsafe_blocks (native/Cargo.toml); every other clippy lint is off. The crates without unsafe
+  # code forbid it, which the build itself checks (docs/memory-safety.md). Its own job: clippy's build shares nothing
+  # with the test build, and inside the macOS test job it added 261 s to the run. Not expected red on any OS.
+  safety:
+    name: SAFETY comments (${{ matrix.os }} ${{ matrix.arch }})
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - os: macos
+            arch: arm64
+            runner: macos-26
+          - os: linux
+            arch: x64
+            runner: ubuntu-24.04
+          - os: linux
+            arch: arm64
+            runner: ubuntu-24.04-arm
+    runs-on: ${{ matrix.runner }}
+    timeout-minutes: 90
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - uses: ./.github/actions/setup
+      - working-directory: native
+        run: cargo clippy -p app -p exthost --all-targets --locked -- -A clippy::all
+
   test:
     name: test (${{ matrix.os }} ${{ matrix.arch }})
     strategy:
@@ -65,30 +91,14 @@ jobs:
             arch: arm64
             runner: ubuntu-24.04-arm
             expected-red: true
-          # Expected red until M24 Windows fixes its test failures (port/ledger.md).
-          - os: windows
-            arch: x64
-            runner: windows-latest
-            expected-red: true
-          - os: windows
-            arch: arm64
-            runner: windows-11-arm
-            expected-red: true
+          # Windows (M24) is paused: its tests run by hand in windows.yml, and its caches left too little of the 10 GB
+          # cache limit for macOS's.
     runs-on: ${{ matrix.runner }}
     continue-on-error: ${{ matrix.expected-red == true }}
     timeout-minutes: 240
     steps:
-      # The runners check out with CRLF, which port/patches/*.patch and the tests' fixtures do not expect;
-      # node_modules paths pass MAX_PATH.
-      - if: runner.os == 'Windows'
-        run: git config --global core.autocrlf false && git config --global core.longpaths true
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
       - uses: ./.github/actions/setup
-      # clippy::undocumented_unsafe_blocks (native/Cargo.toml); every other clippy lint is off. The crates without
-      # unsafe code forbid it, which the build itself checks (docs/memory-safety.md).
-      - name: unsafe blocks have a SAFETY comment
-        working-directory: native
-        run: cargo clippy -p app -p exthost --all-targets --locked -- -A clippy::all
       - name: cargo test
         working-directory: native
         # The dialog, keyboard and system-wide keybinding tests open X11 windows; GPUI's headless renderer uses Mesa's Vulkan.
