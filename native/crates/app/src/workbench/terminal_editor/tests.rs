@@ -120,6 +120,7 @@ fn the_icon_picker_search_is_a_bare_input_box(cx: &mut TestAppContext) {
     });
     cx.run_until_parked();
     assert_eq!(cx.debug_bounds("icon-select-search").expect("the picker shows its search").size.height, gpui::px(25.));
+    assert!(workbench.read_with(cx, |workbench, _| workbench.scrollable_drawn("icon-select-icons")), "icon-select-icons sits in a ScrollableElement");
     // 2 + 3 + 18.2 (line-height 1.4 at 13px) + 3 = 26.2, which Chrome snaps to 26 at 2x; a line height ceiled to
     // the device pixel made it 26.5 and moved the whole picker down.
     assert_eq!(cx.debug_bounds("quick-input-title").expect("the picker has a title").size.height, gpui::px(26.));

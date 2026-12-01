@@ -187,6 +187,7 @@ fn the_action_widget_takes_the_keys_and_hides_on_blur(cx: &mut TestAppContext) {
     });
     cx.run_until_parked();
     answer(&receiver, json!([edit_action("Add a", "a"), edit_action("Remove b", "b")]), cx);
+    assert!(workbench.read_with(cx, |workbench, _| workbench.scrollable_drawn("action-widget-list")), "action-widget-list sits in a ScrollableElement");
     cx.simulate_keystrokes("r");
     workbench.update_in(cx, |workbench, window, _| {
         assert!(workbench.action_widget_visible());

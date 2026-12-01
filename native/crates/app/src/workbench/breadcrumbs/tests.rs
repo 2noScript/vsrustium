@@ -86,6 +86,7 @@ fn focus_and_select_shows_the_outline_picker(cx: &mut TestAppContext) {
     let (picker, active, _) = state(cx);
     assert_eq!(picker, Some((2, ids(&["A", "A/run", "A/stop", "B"]), Some(ids(&["A/run"])[0].clone()), true)), "run's picker, A expanded");
     assert!(active, "a showing picker keeps breadcrumbsActive");
+    assert!(workbench.read_with(cx, |workbench, _| workbench.scrollable_drawn("breadcrumbs-picker-rows")), "breadcrumbs-picker-rows sits in a ScrollableElement");
     let tree = cx.debug_bounds("breadcrumbs-picker-tree").unwrap();
     let (scale, class) = workbench.update_in(cx, |workbench, window, _| (window.scale_factor(), workbench.color("symbolIcon.classForeground")));
     let colors: Vec<gpui::Hsla> = cx.read_rendered_frame(|scene, _| scene.monochrome_sprites.iter().filter(|sprite| tree.contains(&sprite.bounds.center().map(|v| gpui::px(v.0 / scale)))).map(|sprite| sprite.color).collect());

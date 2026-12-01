@@ -211,6 +211,15 @@ fn keep_scroll_position_keeps_the_list_where_it_is(cx: &mut TestAppContext) {
     assert_eq!(scroll_top(cx), bottom);
     update(cx, false, &|input| input.set_items(items.clone()));
     assert_eq!(scroll_top(cx), 0);
+
+    // quickInputList.ts's list sits in a ScrollableElement: the pointer shows its scrollbar, the wheel scrolls it.
+    use crate::workbench::list_scroll::ListId;
+    let bounds = workbench.read_with(cx, |workbench, _| workbench.list_scroller(ListId::QuickInput).bounds());
+    cx.simulate_mouse_move(bounds.center(), None, Modifiers::none());
+    assert_eq!(workbench.read_with(cx, |workbench, _| workbench.list_hover(ListId::QuickInput).map(|(over, _)| over)), Some(true));
+    cx.simulate_event(gpui::ScrollWheelEvent { position: bounds.center(), delta: gpui::ScrollDelta::Lines(point(0., -1.)), ..Default::default() });
+    cx.run_until_parked();
+    assert_eq!(workbench.read_with(cx, |workbench, _| workbench.list_scroller(ListId::QuickInput).position().y), 50.);
 }
 
 /// quickinput.test.ts "close motion requires modern UI with motion enabled", "finishes closing when the close

@@ -431,12 +431,12 @@ impl Workbench {
         let focused_background = self.color("list.inactiveSelectionBackground");
         let focused_foreground = self.theme.color("list.inactiveSelectionForeground").unwrap_or(foreground);
         let hover_background = self.color("toolbar.hoverBackground");
-        let mut icons = div().id("icon-select-icons").h(px(height)).pl(px(grid.padding_left)).flex().flex_wrap().content_start().overflow_y_scroll().track_scroll(&picker.scroll);
+        let mut icons = div().id("icon-select-icons").pl(px(grid.padding_left)).flex().flex_wrap().content_start();
         if let Some(focus) = &grid_focus {
             icons = icons.track_focus(focus);
         }
         if picker.rendered.is_empty() {
-            return icons.child("No results");
+            icons = icons.child("No results");
         }
         for (index, &icon) in picker.rendered.iter().enumerate() {
             let focused = picker.focused == Some(index);
@@ -453,7 +453,7 @@ impl Workbench {
                 .on_click(cx.listener(move |workbench, _, window, cx| workbench.select_icon(Some(icon), window, cx)));
             icons = icons.child(cell);
         }
-        icons
+        self.scrollable("icon-select-icons", Some(&picker.scroll), icons, cx).h(px(height))
     }
 
     /// The Icon row of a profile that is not the default one: the icon that opens the picker, and its description.

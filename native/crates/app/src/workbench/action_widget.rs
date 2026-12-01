@@ -311,7 +311,7 @@ impl Workbench {
         for row in 0..shown.list.visible.len() {
             rows.push(self.action_widget_row(shown, row, cx));
         }
-        let list = div().id("action-widget-list").h(px(list_height)).w(px(list_width)).overflow_y_scroll().track_scroll(&self.action_widget.scroll).children(rows);
+        let list = self.scrollable("action-widget-list", Some(&self.action_widget.scroll), div().id("action-widget-list").children(rows), cx).h(px(list_height)).w(px(list_width));
         let bar = (!shown.bar.is_empty()).then(|| {
             let link = self.color("textLink.activeForeground");
             div()

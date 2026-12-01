@@ -3,7 +3,7 @@
 
 use std::time::Duration;
 
-use gpui::{AnyElement, BoxShadow, Context, Div, FontWeight, HighlightStyle, MouseButton, MouseDownEvent, MouseMoveEvent, MouseUpEvent, ScrollWheelEvent, SharedString, canvas, StyledText, Task, Window, deferred, div, point, prelude::*, px};
+use gpui::{AnyElement, BoxShadow, Context, Div, FontWeight, HighlightStyle, MouseButton, MouseDownEvent, MouseMoveEvent, MouseUpEvent, SharedString, canvas, StyledText, Task, Window, deferred, div, point, prelude::*, px};
 use serde_json::{Value, json};
 
 use super::Workbench;
@@ -52,6 +52,7 @@ pub(super) struct WidgetState {
     pub focused: Option<usize>,
     /// The first item in view.
     top: usize,
+    list_bounds: std::rc::Rc<std::cell::Cell<gpui::Bounds<gpui::Pixels>>>,
     is_auto: bool,
     /// `_loadingTimeout`.
     loading: Option<Task<()>>,
@@ -609,7 +610,7 @@ impl Workbench {
             .cursor_default()
             .occlude()
             .on_any_mouse_down(|_, _, cx| cx.stop_propagation())
-            .child(
+            .child(self.scrollable("suggest-details-body", None, div().id("suggest-details-body").child(
                 div()
                     .relative()
                     .flex_none()
@@ -625,7 +626,7 @@ impl Workbench {
                         div().font_family(EDITOR_FONT).opacity(0.7).mr(px(24.)).pl(px(5.)).pt(px(4.)).pb(px(if has_docs { 12. } else { 4. })).children(lines)
                     }))
                     .children(docs),
-            );
+            ), cx).flex_1());
         let bounds = gpui::Bounds { origin: point(left, top), size: gpui::size(width, height) };
         let mut elements = vec![details.into_any_element()];
         elements.extend(self.details_sashes(bounds, placed.sashes, placed.min, placed.max, cx));
@@ -783,25 +784,17 @@ impl Workbench {
     }
 
     fn suggest_rows(&self, height: f32, with_status_bar: bool, cx: &mut Context<Self>) -> impl IntoElement {
-        let item_height = LINE_HEIGHT;
-        let visible = ((height / item_height).floor() as usize).max(1);
+        let visible = ((height / LINE_HEIGHT).floor() as usize).max(1);
         let (top, focused) = (self.suggest.widget.top, self.suggest.widget.focused);
         let frozen = self.suggest_widget_frozen();
         let items: Vec<CompletionItem> = self.suggest_items().iter().skip(top).take(visible).cloned().collect();
-        let count = self.suggest_items().len();
         let mut list = div()
             .id("suggest-list")
+            .relative()
             .flex()
             .flex_col()
             .size_full()
-            .on_scroll_wheel(cx.listener(move |workbench, event: &ScrollWheelEvent, window, cx| {
-                let delta = event.delta.pixel_delta(window.line_height()).y.to_f64() as f32;
-                let rows = (-delta / item_height).round() as isize;
-                let top = (workbench.suggest.widget.top as isize + rows).clamp(0, count.saturating_sub(visible) as isize) as usize;
-                workbench.suggest.widget.top = top;
-                cx.stop_propagation();
-                cx.notify();
-            }));
+            .child(super::output_view::bounds_tracker(self.suggest.widget.list_bounds.clone()));
         let shown = items.len();
         for (offset, item) in items.into_iter().enumerate() {
             let index = top + offset;
@@ -810,7 +803,18 @@ impl Workbench {
             // GPUI cannot, so the first and last rows take them; the last row keeps 4px above the status bar.
             list = list.child(row.rounded(px(4.)).when(offset == 0, |row| row.rounded_t(px(RADIUS))).when(offset + 1 == shown && !with_status_bar, |row| row.rounded_b(px(RADIUS))));
         }
-        list
+        list.child(self.list_scroll_layer(super::list_scroll::ListId::Suggest, cx))
+    }
+
+    pub(super) fn suggest_list_scroller(&self) -> super::list_scroll::ListScroller {
+        let bounds = self.suggest.widget.list_bounds.get();
+        let max = self.suggest_items().len() as f32 * LINE_HEIGHT - f32::from(bounds.size.height);
+        super::list_scroll::ListScroller::Placed { bounds, top: self.suggest.widget.top as f32 * LINE_HEIGHT, max }
+    }
+
+    /// shortcut: the rows move whole, where listView.ts scrolls by the pixel; draw a partial top row to upgrade.
+    pub(super) fn set_suggest_scroll_top(&mut self, top: f32) {
+        self.suggest.widget.top = (top / LINE_HEIGHT).round() as usize;
     }
 
     /// suggestWidgetRenderer.ts `renderElement`.

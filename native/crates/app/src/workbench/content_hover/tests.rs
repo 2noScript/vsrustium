@@ -492,6 +492,7 @@ fn the_keys_scroll_a_focused_hover(cx: &mut TestAppContext) {
         (f32::from(scroll.bounds().size.height), f32::from(scroll.max_offset().y))
     });
     assert!(max > 2. * height, "the hover overflows: {max} past {height}");
+    assert!(workbench.read_with(cx, |workbench, _| workbench.scrollable_drawn("content-hover-contents")), "content-hover-contents sits in a ScrollableElement");
     let keybindings = dir.join("User/keybindings.json");
     workbench.update(cx, |workbench, _| workbench.load_keybindings(crate::keybindings::default_keybindings(&[]), keybindings));
     let mut tops = Vec::new();

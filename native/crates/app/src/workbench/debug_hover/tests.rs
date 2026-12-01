@@ -336,6 +336,7 @@ fn a_click_on_a_hover_row_focuses_the_tree(cx: &mut TestAppContext) {
     let children = json!({ "variables": [{ "name": "alpha", "value": "Object", "variablesReference": 8 }, { "name": "beta", "value": "2" }, { "name": "gamma", "value": "3" }] });
     respond(&workbench, &host, &[("variables", children)], cx);
     let tree = cx.debug_bounds("debug-hover-tree").expect("the hover shows its tree");
+    assert!(workbench.read_with(cx, |workbench, _| workbench.scrollable_drawn("debug-hover-tree")), "debug-hover-tree sits in a ScrollableElement");
     let state = |cx: &mut VisualTestContext| {
         workbench.update_in(cx, |workbench, window, _| (workbench.debug_hover_focus.is_focused(window), workbench.debug_hover.focused.clone(), workbench.debug_hover.selected.clone(), workbench.debug_hover.expanded.contains("hover/alpha")))
     };

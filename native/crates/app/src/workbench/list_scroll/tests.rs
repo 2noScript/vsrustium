@@ -214,7 +214,7 @@ fn the_panels_draw_their_bodies_in_a_scrollable(cx: &mut TestAppContext) {
     ];
     for (command, id) in views {
         run(&workbench, command, cx);
-        let drawn = workbench.read_with(cx, |workbench, _| workbench.list_scrolls.handles.borrow().contains_key(id));
+        let drawn = workbench.read_with(cx, |workbench, _| workbench.scrollable_drawn(id));
         assert!(drawn, "{command} draws {id} in a scrollable");
     }
     std::fs::remove_dir_all(dir).unwrap();

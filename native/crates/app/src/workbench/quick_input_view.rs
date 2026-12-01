@@ -46,7 +46,7 @@ pub struct QuickInputs {
     /// The element focused before the widget showed, focused again when it hides (`previousFocusElement`).
     previous_focus: Option<FocusHandle>,
     focus_out: Option<Subscription>,
-    list: ListState,
+    pub(super) list: ListState,
     /// The input, its row order and `list_updates` the list was last laid out for, and the row it last revealed.
     listed: (Option<i64>, Vec<usize>, u64),
     revealed: Option<usize>,
@@ -834,7 +834,7 @@ impl Workbench {
         }
         let cover = padding_empty.then(|| div().absolute().left_0().right_0().bottom_0().h(px(7.)).bg(self.color("quickInput.background")));
         // .monaco-scrollable-element: 6px on the sides.
-        let rows = div().relative().h(px(height + 7.)).px(px(6.)).child(rows).children(cover);
+        let rows = div().relative().h(px(height + 7.)).px(px(6.)).child(rows).children(cover).child(self.list_scroll_layer(super::list_scroll::ListId::QuickInput, cx));
         // quickInput.css `.quick-input-list`: line-height 22px.
         div().line_height(px(22.)).when(input.hide_input, |list| list.mt(px(4.)).pb(px(4.))).child(rows)
     }

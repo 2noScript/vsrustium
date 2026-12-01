@@ -458,7 +458,7 @@ impl Workbench {
             // --vscode-shadow-lg, its 12px blur as a sigma of 6.
             .shadow(vec![gpui::BoxShadow { color: gpui::rgba(0x00000024).into(), offset: point(px(0.), px(0.)), blur_radius: px(6.), spread_radius: px(0.), inset: false }])
             .text_color(foreground)
-            .child(div().id("breadcrumbs-picker-rows").h(px(tree_height)).overflow_y_scroll().track_scroll(&picker.scroll).children(row_elements));
+            .child(self.scrollable("breadcrumbs-picker-rows", Some(&picker.scroll), div().id("breadcrumbs-picker-rows").children(row_elements), cx).h(px(tree_height)));
         let widget = div().occlude().flex().flex_col().child(arrow).child(tree);
         Some(deferred(anchored().position(point(px(x), px(top - ARROW_SIZE))).child(widget)).with_priority(1).into_any_element())
     }

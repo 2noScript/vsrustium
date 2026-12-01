@@ -537,7 +537,12 @@ impl Workbench {
         let rows = div()
             .id("debug-hover-tree")
             .debug_selector(|| "debug-hover-tree".into())
-            .track_scroll(&self.debug_hover.tree_scroll).flex().flex_col().h(px(height)).pt(px(padding)).overflow_y_scroll().cursor_pointer().children(rows);
+            .flex()
+            .flex_col()
+            .pt(px(padding))
+            .cursor_pointer()
+            .children(rows);
+        let rows = self.scrollable("debug-hover-tree", Some(&self.debug_hover.tree_scroll), rows, cx).h(px(height));
         let find = find_open.then(|| {
             let look = TreeFindLook { input: InputId::DebugHoverFind, message: self.debug_hover_find_message(), filter_mode: self.debug_hover_find_filter_mode(), fuzzy: self.debug_hover_find_fuzzy(), input_width: FIND_INPUT_WIDTH };
             self.tree_find_widget(look, |workbench, window, cx| workbench.close_debug_hover_find(window, cx), window, cx)

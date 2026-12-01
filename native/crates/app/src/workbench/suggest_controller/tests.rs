@@ -460,3 +460,34 @@ fn resolve_additional_text_edits_async_when_needed_conflict(cx: &mut TestAppCont
     assert_eq!(text(&workbench, cx), "TYPINGhello\nhallohello");
     assert_eq!(head(&workbench, cx), Position::new(0, 6));
 }
+
+/// suggestWidget.ts `this._list` and suggestWidgetDetails.ts `_body` sit in ScrollableElements: the pointer over
+/// them shows their scrollbars and the wheel scrolls them.
+#[gpui::test]
+fn the_list_and_the_details_scroll_with_scrollbars(cx: &mut TestAppContext) {
+    use crate::workbench::list_scroll::ListId;
+    use gpui::{Modifiers, ScrollDelta, ScrollWheelEvent, point, px};
+    let words: Vec<String> = (0..40).map(|index| format!("word{index:02}")).collect();
+    let (workbench, cx) = open(cx, &format!("{}\n", words.join(" ")));
+    run(&workbench, cx, "editor.action.triggerSuggest");
+    assert_eq!(shown(&workbench, cx).len(), 40);
+    // A list that opens under the pointer: the first move over it is a mouseover.
+    let center = workbench.read_with(cx, |workbench, _| workbench.list_scroller(ListId::Suggest).bounds().center());
+    run(&workbench, cx, "hideSuggestWidget");
+    cx.simulate_mouse_move(center, None, Modifiers::none());
+    run(&workbench, cx, "editor.action.triggerSuggest");
+    cx.simulate_mouse_move(center + point(px(1.), px(0.)), None, Modifiers::none());
+    assert_eq!(workbench.read_with(cx, |workbench, _| workbench.list_hover(ListId::Suggest).map(|(over, _)| over)), Some(true));
+    let long = (0..60).map(|line| format!("line {line}")).collect::<Vec<_>>().join("\n\n");
+    show_details(&workbench, cx, "detail", &long);
+    let wheel = |list: ListId, cx: &mut VisualTestContext| {
+        let bounds = workbench.read_with(cx, |workbench, _| workbench.list_scroller(list).bounds());
+        cx.simulate_mouse_move(bounds.center(), None, Modifiers::none());
+        assert_eq!(workbench.read_with(cx, |workbench, _| workbench.list_hover(list).map(|(over, _)| over)), Some(true), "{list:?}");
+        cx.simulate_event(ScrollWheelEvent { position: bounds.center(), delta: ScrollDelta::Lines(point(0., -1.)), ..Default::default() });
+        cx.run_until_parked();
+        workbench.read_with(cx, |workbench, _| workbench.list_scroller(list).position().y)
+    };
+    assert_eq!(wheel(ListId::Scrollable("suggest-details-body"), cx), 50.);
+    assert_eq!(wheel(ListId::Suggest, cx), (50. / crate::editor::LINE_HEIGHT).round() * crate::editor::LINE_HEIGHT);
+}

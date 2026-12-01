@@ -53,6 +53,10 @@ pub enum ListId {
     MarkerMessage,
     /// The parameter hints widget's signature and docs (parameterHintsWidget.ts `DomScrollableElement`).
     ParameterHints,
+    /// The quick input's list (quickInputList.ts).
+    QuickInput,
+    /// The suggest widget's list (suggestWidget.ts `this._list`).
+    Suggest,
     /// Any other list, tree or widget in a ScrollableElement, by its element id (`Workbench::scrollable`).
     Scrollable(&'static str),
     /// A page in a DomScrollableElement, by its element id (`Workbench::dom_scrollable`).
@@ -62,7 +66,8 @@ pub enum ListId {
 }
 
 /// The GPUI state a list scrolls with: a scrolled div or uniform list, a `list` of measured rows, or the scroll top
-/// and its maximum, as they are now, of a list that places its rows itself (a notebook, a multi diff editor).
+/// and its maximum, as they are now, of a list that places its rows itself (a notebook, a multi diff editor, the
+/// suggest widget).
 #[derive(Clone)]
 pub enum ListScroller {
     Div(ScrollHandle),
@@ -157,6 +162,8 @@ impl Workbench {
             ListId::CommentThread { controller, thread } => ListScroller::Div(self.floating_comments_scroll(controller, thread)),
             ListId::MarkerMessage => ListScroller::Div(self.marker_navigation.scroll.clone()),
             ListId::ParameterHints => ListScroller::Div(self.parameter_hints.body_scroll.clone()),
+            ListId::QuickInput => ListScroller::List(self.quick_inputs.list.clone()),
+            ListId::Suggest => self.suggest_list_scroller(),
             ListId::Scrollable(id) | ListId::Page(id) => ListScroller::Div(self.scrollable_handle(id)),
             ListId::MultiDiff(model) => self.multi_diff_list_scroller(model),
         }
@@ -201,6 +208,11 @@ impl Workbench {
             .child(self.list_scroll_layer(list, cx))
     }
 
+    #[cfg(test)]
+    pub(super) fn scrollable_drawn(&self, id: &str) -> bool {
+        self.list_scrolls.handles.borrow().contains_key(id)
+    }
+
     fn scrollable_handle(&self, id: &'static str) -> ScrollHandle {
         self.list_scrolls.handles.borrow_mut().entry(id).or_default().clone()
     }
@@ -218,7 +230,8 @@ impl Workbench {
             (ListScroller::List(state), _) => state.set_offset_from_scrollbar(point(px(0.), px(-position.y))),
             (ListScroller::Placed { .. }, ListId::Notebook(tab)) => self.set_notebook_scroll_top(tab, position.y),
             (ListScroller::Placed { .. }, ListId::MultiDiff(model)) => self.editors.multi_diffs.get_mut(&model).expect("scrolled while open").scroll_top = position.y,
-            (ListScroller::Placed { .. }, _) => unreachable!("only notebooks and multi diff editors place their rows"),
+            (ListScroller::Placed { .. }, ListId::Suggest) => self.set_suggest_scroll_top(position.y),
+            (ListScroller::Placed { .. }, _) => unreachable!("only notebooks, multi diff editors and the suggest widget place their rows"),
         }
         true
     }
@@ -452,9 +465,9 @@ impl Workbench {
         // gotoErrorWidget.ts and compressedVirtualizedScrollView.ts create theirs with `useShadows: false`.
         let shadow = (position.y > 0. && !matches!(list, ListId::MarkerMessage | ListId::MultiDiff(_))).then(|| self.scroll_shadow());
         let now = Instant::now();
-        let (mut opacity, mut shown, animating, drag) = match self.list_scrolls.lists.get(&list) {
-            Some(scroll) => (scroll.bars.opacity(now), scroll.bars.shown, scroll.bars.in_transition(now), scroll.drag),
-            None => (0., false, false, None),
+        let (mut opacity, mut shown, animating, drag, mouse_over) = match self.list_scrolls.lists.get(&list) {
+            Some(scroll) => (scroll.bars.opacity(now), scroll.bars.shown, scroll.bars.in_transition(now), scroll.drag, scroll.bars.mouse_over),
+            None => (0., false, false, None, false),
         };
         // multiEditorTabsControl.ts `getTabsScrollbarVisibility`: `visible` and `hidden` override the fade.
         match self.setting("workbench.editor.titleScrollbarVisibility").as_str().filter(|_| tabs) {
@@ -532,7 +545,6 @@ impl Workbench {
                 });
                 let hovered_slider = move |window: &Window| sliders.iter().any(|slider| slider.contains(&window.mouse_position()));
                 let painted_hover = hovered_slider(window);
-                let painted_over = list_hitbox.is_hovered(window);
                 let workbench_moved = workbench.clone();
                 window.on_mouse_event(move |event: &MouseMoveEvent, phase, window, cx| {
                     if phase != DispatchPhase::Bubble {
@@ -544,7 +556,8 @@ impl Workbench {
                         return;
                     }
                     let over = list_hitbox.is_hovered(window) || bounds.contains(&event.position);
-                    if over != painted_over {
+                    // Against the stored state: a list that opens under the pointer sees its first move as a mouseover.
+                    if over != mouse_over {
                         workbench_moved.update(cx, |workbench, cx| workbench.list_mouse_over(list, over, cx));
                     } else if hovered_slider(window) != painted_hover {
                         window.refresh();
