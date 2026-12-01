@@ -729,10 +729,10 @@ impl Workbench {
         let style = MarkdownStyle { font_size: FONT_SIZE, line_height: LINE_HEIGHT, foreground: self.foreground_or("editorHoverWidget.foreground"), action_handler: Some(Self::open_hover_link), code_foreground: None, code_background: Some(self.color("textCodeBlock.background")), selectable: false };
         let measured = hover.measured.clone();
         let measure = canvas(
-            move |bounds, window, _| {
+            move |bounds, window, cx| {
                 if measured.get().is_none() {
                     measured.set(Some(bounds.size.map(f32::from)));
-                    window.refresh();
+                    super::part_view::redraw_after_frame(window, cx);
                 }
             },
             |_, _, _, _| (),
