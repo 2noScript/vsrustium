@@ -2345,16 +2345,26 @@ impl App {
                             window.invalidator.is_dirty().then_some(window.handle)
                         })
                         .collect::<Vec<_>>();
-                    if dirty_windows.is_empty() {
-                        crate::fast::retained::check_settled_frames(self);
-                    }
+                    let mut drawn_dirty_again = false;
                     for window in dirty_windows {
                         self.update_window(window, |_, window, cx| {
                             window.draw(cx).clear(cx);
                             crate::fast::retained::note_test_frame(window);
+                            drawn_dirty_again |= window.invalidator.is_dirty();
                         })
                         .unwrap();
                     }
+                    // VSRustium: a frame that notified views while drawing asks for the next one (`Window::draw`).
+                    if drawn_dirty_again {
+                        continue;
+                    }
+                }
+
+                // VSRustium: checked here, before the test runs on, since a change the test makes without a notify
+                // after the frame would show in the full render alone, a stale frame in either mode.
+                #[cfg(any(test, feature = "test-support"))]
+                if self.pending_effects.is_empty() && matches!(self.mode, GpuiMode::Test { .. }) {
+                    crate::fast::retained::check_settled_frames(self);
                 }
 
                 if self.pending_effects.is_empty() {
