@@ -547,3 +547,32 @@ fn the_scrollbar_menu_writes_the_minimap_settings(cx: &mut TestAppContext) {
     cx.simulate_keystrokes("escape");
     std::fs::remove_dir_all(dir).unwrap();
 }
+
+/// editorScrollbar.ts `listenOnDomNode: viewDomNode`: the minimap and the scrollbar track are the editor too, the
+/// scrollbars stay shown over them and hide once the pointer leaves the editor.
+#[gpui::test]
+fn the_scrollbars_stay_shown_over_the_minimap_and_the_track(cx: &mut TestAppContext) {
+    let (dir, workbench, cx) = workbench_with("scrollbars-minimap", &["a.txt"], cx);
+    workbench.update(cx, |workbench, _| {
+        let text: String = (1..=300).map(|line| format!("line {line}\n")).collect();
+        let edit = (Position::new(0, 0), Position::new(1, 11), text, false);
+        workbench.editors.active_mut().unwrap().execute_edits(vec![edit], None, crate::editor::EditReason::Unknown("test"));
+    });
+    cx.run_until_parked();
+    workbench.update(cx, |_, cx| cx.notify());
+    cx.run_until_parked();
+    let (bounds, minimap_width) = workbench.read_with(cx, |workbench, _| (workbench.text_area_bounds.get(), workbench.minimap.info.as_ref().unwrap().0.width as f32));
+    let y = px(bounds.top() + 100.);
+    let shown = |cx: &mut VisualTestContext| workbench.read_with(cx, |workbench, _| workbench.scrollbars.shown);
+    cx.simulate_mouse_move(point(px(bounds.left() + 100.), y), None, gpui::Modifiers::none());
+    assert!(shown(cx), "over the text");
+    cx.simulate_mouse_move(point(px(bounds.right() - crate::editor::VERTICAL_SCROLLBAR_WIDTH - minimap_width / 2.), y), None, gpui::Modifiers::none());
+    assert!(shown(cx), "over the minimap");
+    cx.simulate_mouse_move(point(px(bounds.right() - 5.), y), None, gpui::Modifiers::none());
+    assert!(shown(cx), "over the vertical scrollbar");
+    cx.executor().advance_clock(std::time::Duration::from_secs(1));
+    assert!(shown(cx), "no timeout hides them while the pointer is over the editor");
+    cx.simulate_mouse_move(point(px(bounds.left() - 20.), y), None, gpui::Modifiers::none());
+    assert!(!shown(cx), "leaving the editor hides them");
+    std::fs::remove_dir_all(dir).unwrap();
+}

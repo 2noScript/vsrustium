@@ -1363,19 +1363,15 @@ impl Workbench {
                 workbench.inlay_hints_modifiers_changed(event.modifiers, cx);
             }))
             .on_hover(cx.listener(|workbench, hovered: &bool, window, cx| {
-                workbench.scrollbars.mouse_over = *hovered;
-                match hovered {
-                    true => workbench.reveal_scrollbars(cx),
-                    false => {
-                        workbench.hide_scrollbars(cx);
-                        workbench.debug_hover_mouse_left(window.mouse_position(), window, cx);
-                        workbench.content_hover_mouse_left(window.mouse_position(), window, cx);
-                        workbench.definition_link_mouse_left();
-                        workbench.commenting_hover_moved(None, cx);
-                        workbench.coverage_mouse_moved(false, None, cx);
-                    }
+                if !*hovered {
+                    workbench.debug_hover_mouse_left(window.mouse_position(), window, cx);
+                    workbench.content_hover_mouse_left(window.mouse_position(), window, cx);
+                    workbench.definition_link_mouse_left();
+                    workbench.commenting_hover_moved(None, cx);
+                    workbench.coverage_mouse_moved(false, None, cx);
                 }
             }))
+            .child(self.scrollbars_mouse_over_listener((group, model_id), cx).absolute().inset_0())
             // The line's row sets `row_target` first: moves bubble from the row up to the text area.
             .on_mouse_move(cx.listener(|workbench, event: &MouseMoveEvent, window, cx| {
                 let row_target = workbench.content_hover.row_target.take();
@@ -1773,6 +1769,46 @@ impl Workbench {
         if !self.scrollbars.mouse_over && self.scrollbars.drag.is_none() {
             self.scrollbars.set_shown(false, Instant::now());
             self.notify_editor_view(cx);
+        }
+    }
+
+    /// editorScrollbar.ts `listenOnDomNode: viewDomNode`: mouseover and mouseleave of the whole editor, minimap, sticky
+    /// scroll and scrollbars included; their hitboxes block the text area's `on_hover`.
+    fn scrollbars_mouse_over_listener(&self, editor: (u32, u32), cx: &mut Context<Self>) -> gpui::Canvas<()> {
+        let workbench = cx.entity();
+        canvas(
+            |_, _, _| {},
+            move |bounds, _, window, _| {
+                let moved = workbench.clone();
+                window.on_mouse_event(move |event: &MouseMoveEvent, phase, _, cx| {
+                    if phase == DispatchPhase::Bubble {
+                        moved.update(cx, |workbench, cx| workbench.set_scrollbars_mouse_over(editor, bounds.contains(&event.position), cx));
+                    }
+                });
+                window.on_mouse_event(move |_: &gpui::MouseExitEvent, phase, _, cx| {
+                    if phase == DispatchPhase::Bubble {
+                        workbench.update(cx, |workbench, cx| workbench.set_scrollbars_mouse_over(editor, false, cx));
+                    }
+                });
+            },
+        )
+    }
+
+    /// One state for every code editor: a leave counts only for the editor the pointer was over.
+    fn set_scrollbars_mouse_over(&mut self, editor: (u32, u32), over: bool, cx: &mut Context<Self>) {
+        match (over, self.scrollbars.pointer_editor) {
+            (true, Some(current)) if current == editor => {}
+            (true, _) => {
+                self.scrollbars.pointer_editor = Some(editor);
+                self.scrollbars.mouse_over = true;
+                self.reveal_scrollbars(cx);
+            }
+            (false, Some(current)) if current == editor => {
+                self.scrollbars.pointer_editor = None;
+                self.scrollbars.mouse_over = false;
+                self.hide_scrollbars(cx);
+            }
+            (false, _) => {}
         }
     }
 
@@ -3424,6 +3460,8 @@ impl RulerLanes {
 #[derive(Default)]
 pub(super) struct Scrollbars {
     pub mouse_over: bool,
+    /// The code editor under the pointer, by group and model id; lists leave it empty.
+    pointer_editor: Option<(u32, u32)>,
     pub(super) shown: bool,
     /// When `shown` last flipped, and the opacity the transition started from.
     changed: Option<(Instant, f32)>,
