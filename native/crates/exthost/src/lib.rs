@@ -36,7 +36,7 @@ use std::path::{Path, PathBuf};
 use std::process::{Child, Command};
 use std::sync::mpsc::{Receiver, Sender, channel};
 use std::sync::{Arc, Mutex};
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use frame::{Frame, FrameReader, FrameType, encode_frame};
 #[cfg(windows)]
@@ -95,6 +95,71 @@ pub fn proxy_name(rpc_id: u8) -> &'static str {
 pub enum Incoming {
     Message(Vec<u8>),
     Closed,
+    /// Work for the session that came from elsewhere (`Waker::wake`).
+    Wake,
+}
+
+/// What a session waits on: its host's messages and the wakes of its `Waker`s. Made before the host starts, so the
+/// workbench can queue work for a session that is not up yet.
+pub struct Inbox {
+    sender: Sender<Incoming>,
+    receiver: Receiver<Incoming>,
+}
+
+impl Default for Inbox {
+    fn default() -> Self {
+        let (sender, receiver) = channel();
+        Inbox { sender, receiver }
+    }
+}
+
+impl Inbox {
+    pub fn waker(&self) -> Waker {
+        Waker(self.sender.clone())
+    }
+}
+
+/// Ends the session's wait for its host after work for it was queued elsewhere: by the workbench, a file watcher or a
+/// search.
+#[derive(Clone)]
+pub struct Waker(Sender<Incoming>);
+
+impl Waker {
+    pub fn wake(&self) {
+        let _ = self.0.send(Incoming::Wake);
+    }
+}
+
+/// A queue's sender whose items wake the session that reads the queue; one from a bare `Sender` wakes nothing.
+pub struct WakingSender<T> {
+    sender: Sender<T>,
+    waker: Option<Waker>,
+}
+
+impl<T> WakingSender<T> {
+    pub fn new(sender: Sender<T>, waker: Waker) -> Self {
+        WakingSender { sender, waker: Some(waker) }
+    }
+
+    pub fn send(&self, item: T) -> Result<(), std::sync::mpsc::SendError<T>> {
+        self.sender.send(item)?;
+        if let Some(waker) = &self.waker {
+            waker.wake();
+        }
+        Ok(())
+    }
+}
+
+impl<T> Clone for WakingSender<T> {
+    fn clone(&self) -> Self {
+        WakingSender { sender: self.sender.clone(), waker: self.waker.clone() }
+    }
+}
+
+impl<T> From<Sender<T>> for WakingSender<T> {
+    fn from(sender: Sender<T>) -> Self {
+        WakingSender { sender, waker: None }
+    }
 }
 
 struct WriterState {
@@ -117,6 +182,7 @@ pub struct HostOptions<'a> {
     pub entry: &'a Path,
     pub extra_env: Vec<(String, String)>,
     pub extra_args: Vec<String>,
+    pub inbox: Inbox,
 }
 
 impl ExtensionHost {
@@ -147,7 +213,7 @@ impl ExtensionHost {
         let stream = accept_with_timeout(&mut listener, Duration::from_secs(30))?;
         let reader_stream = stream.try_clone()?;
         let writer = Arc::new(Mutex::new(WriterState { stream, outgoing_id: 0, incoming_id: 0 }));
-        let (sender, incoming) = channel();
+        let Inbox { sender, receiver: incoming } = options.inbox;
         spawn_reader(reader_stream, writer.clone(), sender);
 
         let host = ExtensionHost { child, writer, incoming, socket_path };
@@ -158,10 +224,15 @@ impl ExtensionHost {
     }
 
     fn expect_one_byte(&self, expected: u8) -> anyhow::Result<()> {
-        match self.incoming.recv_timeout(Duration::from_secs(30))? {
-            Incoming::Message(bytes) if bytes == [expected] => Ok(()),
-            Incoming::Message(bytes) => anyhow::bail!("expected handshake message {expected}, got {bytes:?}"),
-            Incoming::Closed => anyhow::bail!("extension host closed the socket during the handshake"),
+        let deadline = Instant::now() + Duration::from_secs(30);
+        loop {
+            match self.incoming.recv_timeout(deadline.saturating_duration_since(Instant::now()))? {
+                Incoming::Message(bytes) if bytes == [expected] => return Ok(()),
+                Incoming::Message(bytes) => anyhow::bail!("expected handshake message {expected}, got {bytes:?}"),
+                Incoming::Closed => anyhow::bail!("extension host closed the socket during the handshake"),
+                // The work stays queued for the session's first look after the handshake.
+                Incoming::Wake => {}
+            }
         }
     }
 
@@ -188,10 +259,10 @@ impl ExtensionHost {
 
     /// A host that never sends anything, over a socket pair whose other end is `peer`.
     #[cfg(test)]
-    pub(crate) fn silent() -> (Self, Stream) {
+    pub(crate) fn silent(inbox: Inbox) -> (Self, Stream) {
         let (stream, peer) = Stream::pair().unwrap();
         let writer = Arc::new(Mutex::new(WriterState { stream: stream.try_clone().unwrap(), outgoing_id: 0, incoming_id: 0 }));
-        let (sender, incoming) = channel();
+        let Inbox { sender, receiver: incoming } = inbox;
         spawn_reader(stream, writer.clone(), sender);
         let child = Command::new("sleep").arg("60").spawn().unwrap();
         (ExtensionHost { child, writer, incoming, socket_path: PathBuf::new() }, peer)

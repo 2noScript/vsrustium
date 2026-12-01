@@ -118,6 +118,10 @@ impl MainThread for WorkbenchMainThread {
         Some(result.map(|value| if value.is_null() { Reply::Empty } else { Reply::Json(value) }))
     }
 
+    fn polls(&self) -> bool {
+        self.waiting.iter().any(|(_, cancellable, _)| *cancellable)
+    }
+
     fn flush(&mut self, session: &mut Session) {
         for message in self.messages.try_iter() {
             if let Some(work) = message.files {

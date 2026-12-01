@@ -4,7 +4,7 @@
 
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
-use std::sync::mpsc::{Receiver, Sender, channel};
+use std::sync::mpsc::{Receiver, channel};
 use std::sync::{Arc, Mutex};
 
 use config::configuration::Overrides;
@@ -13,6 +13,7 @@ use search::ripgrep::Cancellation;
 use serde_json::{Value, json};
 
 use crate::rpc::{Arg, Message, Reply};
+use crate::{Waker, WakingSender};
 use crate::scan::file_uri;
 
 /// What a search thread hands back to the session thread, in the order the host must see it.
@@ -28,13 +29,14 @@ pub struct MainThreadWorkspace {
     rg: PathBuf,
     /// Running searches by the request that started them.
     searches: HashMap<u32, Arc<Cancellation>>,
-    sender: Sender<(u32, Outgoing)>,
+    sender: WakingSender<(u32, Outgoing)>,
     receiver: Receiver<(u32, Outgoing)>,
 }
 
 impl MainThreadWorkspace {
-    pub fn new(folders: Vec<PathBuf>, settings: Arc<Mutex<Settings>>, app_root: &Path) -> Self {
+    pub fn new(folders: Vec<PathBuf>, settings: Arc<Mutex<Settings>>, app_root: &Path, waker: Waker) -> Self {
         let (sender, receiver) = channel();
+        let sender = WakingSender::new(sender, waker);
         MainThreadWorkspace { folders, settings, rg: search::ripgrep::rg_path(app_root), searches: HashMap::new(), sender, receiver }
     }
 

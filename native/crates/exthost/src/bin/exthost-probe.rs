@@ -16,7 +16,7 @@ use exthost::extension_management::{Job, UserExtensions, WindowExtensions};
 use exthost::rpc::{Arg, Reply};
 use exthost::scan::{extension_identifier, scan_builtin_extensions};
 use exthost::session::{Session, SessionPaths, init_data, workspace_data};
-use exthost::{ExtensionHost, HostOptions, Runtime};
+use exthost::{ExtensionHost, HostOptions, Inbox, Runtime};
 use serde_json::{Value, json};
 
 fn main() -> anyhow::Result<()> {
@@ -47,7 +47,9 @@ fn main() -> anyhow::Result<()> {
     let init = init_data(&paths, &extensions, "1.147.0");
 
     let started = Instant::now();
-    let host = ExtensionHost::start(HostOptions { runtime, entry: &entry, extra_env: vec![], extra_args: vec![] }, &init)?;
+    let inbox = Inbox::default();
+    let waker = inbox.waker();
+    let host = ExtensionHost::start(HostOptions { runtime, entry: &entry, extra_env: vec![], extra_args: vec![], inbox }, &init)?;
     let handshake_ms = started.elapsed().as_secs_f64() * 1000.0;
     let mut session = Session::new(host);
     let described: Vec<(&str, &Value)> = extensions.iter().map(|extension| (extension.id.as_str(), &extension.description)).collect();
@@ -55,7 +57,7 @@ fn main() -> anyhow::Result<()> {
     session.configuration = Some(MainThreadConfiguration::new(settings.clone(), false));
     if let Some(workspace) = &workspace {
         let folders = workspace.folders.iter().map(|folder| folder.path.clone()).collect();
-        session.workspace = Some(MainThreadWorkspace::new(folders, settings, paths.app_root));
+        session.workspace = Some(MainThreadWorkspace::new(folders, settings, paths.app_root, waker));
     }
     session.start(&extensions, workspace.as_ref().map(|workspace| workspace_data(&init, workspace)))?;
     let started_ms = started.elapsed().as_secs_f64() * 1000.0;

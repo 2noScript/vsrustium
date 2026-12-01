@@ -4,7 +4,7 @@
 
 use std::sync::Arc;
 use std::sync::atomic::AtomicBool;
-use std::sync::mpsc::{Sender, channel};
+use std::sync::mpsc::channel;
 
 use config::configuration::Overrides;
 use exthost::extension_development::ExtensionDevelopment;
@@ -12,7 +12,7 @@ use exthost::extension_management::{WindowExtensions, add_user_extensions};
 use exthost::main_thread_storage::MainThreadStorage;
 use exthost::scan::ScannedExtension;
 use exthost::session::ForwardedRequest;
-use exthost::Runtime;
+use exthost::{Inbox, Runtime, WakingSender};
 use futures::StreamExt;
 use futures::channel::mpsc::{UnboundedReceiver, unbounded};
 use gpui::{App, Context, PromptLevel, Task, Window};
@@ -178,11 +178,13 @@ impl Workbench {
         let (host_sender, host_receiver) = channel();
         let (request_sender, requests) = unbounded::<ForwardedRequest>();
         let (reply_sender, replies) = channel();
+        let inbox = Inbox::default();
+        let reply_sender = WakingSender::new(reply_sender, inbox.waker());
         let (main_thread_sender, main_thread_requests) = unbounded::<HostRequest>();
         let user = self.extensions_viewlet.user.as_ref().expect("the user extensions are set at startup").clone_for_profile();
         let window_extensions = WindowExtensions { builtins: self.extensions_viewlet.builtins.clone(), user, running: extensions.clone(), proposed_api: self.proposed_api.clone() };
         let main_thread = WorkbenchMainThread { requests: main_thread_sender, messages: host_receiver, waiting: Vec::new(), content_providers: Default::default(), extensions: window_extensions };
-        let mut host = HostSync::new(host_sender);
+        let mut host = HostSync::new(WakingSender::new(host_sender, inbox.waker()));
         host.configuration_scopes = self.host.configuration_scopes;
         host.untitled_names_from_content = self.host.untitled_names_from_content;
         host.search_tabs = std::mem::take(&mut self.host.search_tabs);
@@ -201,14 +203,14 @@ impl Workbench {
         let workspace = self.workspace().cloned();
         let window_closed = Arc::new(AtomicBool::new(false));
         let (session_ended, ended) = futures::channel::oneshot::channel::<()>();
-        self.watch_session_end(window_closed.clone(), ended, cx);
+        self.watch_session_end(window_closed.clone(), inbox.waker(), ended, cx);
         let development = self.development_without_tests();
         let host_debug = self.extension_host_debug.clone();
         let start = self.extension_host_started(cx);
         std::thread::Builder::new()
             .name("exthost-session".into())
             .spawn(move || {
-                let started = crate::run_extension_host(runtime, app_root, extensions, settings, storage, trusted, user_data, workspace, development, host_debug, main_thread, request_sender, replies, &status, &window_closed);
+                let started = crate::run_extension_host(runtime, app_root, extensions, settings, storage, trusted, user_data, workspace, development, host_debug, main_thread, request_sender, replies, inbox, &status, &window_closed);
                 if let Err(error) = started {
                     let _ = status.unbounded_send(format!("extension host failed: {error:#}"));
                 }
@@ -262,7 +264,7 @@ impl Workbench {
 }
 
 /// Answers the host requests the session forwards to the workbench, each on the window's thread.
-pub fn serve_host_requests(mut requests: UnboundedReceiver<ForwardedRequest>, reply_sender: Sender<(u32, Result<Value, Value>)>, window: &mut Window, cx: &mut Context<Workbench>) {
+pub fn serve_host_requests(mut requests: UnboundedReceiver<ForwardedRequest>, reply_sender: WakingSender<(u32, Result<Value, Value>)>, window: &mut Window, cx: &mut Context<Workbench>) {
     cx.spawn_in(window, async move |workbench, cx| {
         while let Some(request) = requests.next().await {
             let req = request.req;

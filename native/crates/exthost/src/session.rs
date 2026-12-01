@@ -555,13 +555,16 @@ impl Session {
                 };
                 self.results.insert(req, result);
             }
-            // An answer can come while a `call` waits (an extension's activate awaiting a forwarded request).
-            timeout = timeout.min(Duration::from_millis(20));
+            // Held answers go out on a later pump, which no message wakes.
+            if self.forward.as_ref().is_some_and(|forward| !forward.held.is_empty()) {
+                timeout = timeout.min(Duration::from_millis(20));
+            }
         }
         let Some(incoming) = self.host.recv_timeout(timeout) else { return Ok(true) };
         let bytes = match incoming {
             Incoming::Message(bytes) => bytes,
             Incoming::Closed => return Ok(false),
+            Incoming::Wake => return Ok(true),
         };
         match rpc::decode(&bytes)? {
             Message::Request { req, rpc_id, method, args, .. } if proxy_name(rpc_id) == "MainThreadConfiguration" && self.configuration.is_some() => {
@@ -679,6 +682,13 @@ impl Session {
         if let Some((req, rpc_id, method, args)) = self.waiting.requests.pop_front() {
             self.serve(req, rpc_id, method, args);
         }
+    }
+
+    /// How long the session's own loop waits for its host: until a message or a `Waker` comes, or 20 ms while host
+    /// requests wait for their turn or the workbench may cancel one.
+    pub fn idle_timeout(&self) -> Duration {
+        let polls = !self.waiting.requests.is_empty() || self.main_thread.as_ref().is_some_and(|main_thread| main_thread.polls());
+        if polls { Duration::from_millis(20) } else { Duration::MAX }
     }
 
     /// Sends what the workbench queued for the host; host requests arriving meanwhile wait, as in `serve`.
@@ -899,7 +909,7 @@ mod tests {
             }
         }
 
-        let (host, _peer) = ExtensionHost::silent();
+        let (host, _peer) = ExtensionHost::silent(crate::Inbox::default());
         let mut session = Session::new(host);
         let asked = std::sync::Arc::new(std::sync::Mutex::new(None));
         let (replies, workbench_replies) = std::sync::mpsc::channel();
@@ -908,5 +918,23 @@ mod tests {
         let (done, answer) = std::sync::mpsc::channel();
         std::thread::spawn(move || done.send(session.ask_workbench("workbench", "debugMemory", Vec::new())).unwrap());
         assert_eq!(answer.recv_timeout(std::time::Duration::from_secs(5)).expect("ask_workbench hung"), Some(Ok(json!("answered"))));
+    }
+
+    #[test]
+    fn an_idle_session_sleeps_until_it_is_woken() {
+        let inbox = crate::Inbox::default();
+        let waker = inbox.waker();
+        let (host, _peer) = ExtensionHost::silent(inbox);
+        let mut session = Session::new(host);
+        session.forward(&[], |_| {}, std::sync::mpsc::channel().1);
+        assert_eq!(session.idle_timeout(), Duration::MAX);
+        let started = Instant::now();
+        std::thread::spawn(move || {
+            std::thread::sleep(Duration::from_millis(300));
+            waker.wake();
+        });
+        assert!(session.pump(Duration::from_secs(5)).unwrap());
+        let waited = started.elapsed();
+        assert!(waited >= Duration::from_millis(300) && waited < Duration::from_secs(5), "{waited:?}");
     }
 }

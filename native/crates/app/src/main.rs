@@ -157,7 +157,7 @@ use exthost::main_thread_workspace::MainThreadWorkspace;
 use exthost::rpc::Arg;
 use exthost::scan::{ScannedExtension, scan_builtin_extensions};
 use exthost::session::{ForwardedRequest, Session, SessionPaths, init_data, workspace_data};
-use exthost::{ExtensionHost, HostOptions, Runtime};
+use exthost::{ExtensionHost, HostOptions, Inbox, Runtime, WakingSender};
 use futures::StreamExt;
 use futures::channel::mpsc::{UnboundedSender, unbounded};
 use gpui::{App, Bounds, Keystroke, TitlebarOptions, Window, WindowBounds, WindowOptions, point, prelude::*, px, size};
@@ -550,10 +550,12 @@ pub(crate) fn open_window(request: WindowRequest, cx: &mut App) -> anyhow::Resul
                 let (host_sender, host_receiver) = channel();
                 let (request_sender, requests) = unbounded::<ForwardedRequest>();
                 let (reply_sender, replies) = channel::<(u32, Result<serde_json::Value, serde_json::Value>)>();
+                let inbox = Inbox::default();
+                let reply_sender = WakingSender::new(reply_sender, inbox.waker());
                 let (main_thread_sender, main_thread_requests) = unbounded::<HostRequest>();
                 let main_thread = WorkbenchMainThread { requests: main_thread_sender, messages: host_receiver, waiting: Vec::new(), content_providers: Default::default(), extensions: window_extensions };
                 let languages = Languages::new(&extensions);
-                let mut host = HostSync::new(host_sender);
+                let mut host = HostSync::new(WakingSender::new(host_sender, inbox.waker()));
                 host.configuration_scopes = development.is_some();
                 host.send_color_theme(theme.kind);
                 perf::mark("code/willCreateWorkbenchContributions/1");
@@ -648,13 +650,13 @@ pub(crate) fn open_window(request: WindowRequest, cx: &mut App) -> anyhow::Resul
                     workbench.open_protocol_url(url, window, cx);
                 }
                 let (session_ended, ended) = futures::channel::oneshot::channel::<()>();
-                workbench.watch_session_end(session_closed.clone(), ended, cx);
+                workbench.watch_session_end(session_closed.clone(), inbox.waker(), ended, cx);
                 let start = workbench.extension_host_started(cx);
                 std::thread::Builder::new()
                     .name("exthost-session".into())
                     .spawn(move || {
                         let runs_tests = development.as_ref().is_some_and(|development| development.tests_path.is_some());
-                        if let Err(error) = run_extension_host(runtime, app_root, extensions, settings, storage, workspace_trusted, user_data, workspace, development, host_debug, main_thread, request_sender, replies, &sender, &session_closed) {
+                        if let Err(error) = run_extension_host(runtime, app_root, extensions, settings, storage, workspace_trusted, user_data, workspace, development, host_debug, main_thread, request_sender, replies, inbox, &sender, &session_closed) {
                             if runs_tests {
                                 eprintln!("extension host failed: {error:#}");
                                 std::process::exit(1);
@@ -755,6 +757,7 @@ fn run_extension_host(
     main_thread: WorkbenchMainThread,
     workbench_requests: UnboundedSender<ForwardedRequest>,
     workbench_replies: Receiver<(u32, Result<serde_json::Value, serde_json::Value>)>,
+    inbox: Inbox,
     status: &UnboundedSender<String>,
     window_closed: &std::sync::atomic::AtomicBool,
 ) -> anyhow::Result<()> {
@@ -777,7 +780,8 @@ fn run_extension_host(
         Some(port) => (Runtime::Node, host_debug.node_args(port)),
         None => (runtime, Vec::new()),
     };
-    let host = ExtensionHost::start(HostOptions { runtime, entry: &entry, extra_env: host_debug.env, extra_args }, &init)?;
+    let waker = inbox.waker();
+    let host = ExtensionHost::start(HostOptions { runtime, entry: &entry, extra_env: host_debug.env, extra_args, inbox }, &init)?;
     let _ = status.unbounded_send(format!("{HANDSHAKE_PREFIX}{}", host.child.id()));
     let mut session = Session::new(host);
     let folders: Vec<PathBuf> = workspace.iter().flat_map(|workspace| workspace.folders.iter().map(|folder| folder.path.clone())).collect();
@@ -787,8 +791,8 @@ fn run_extension_host(
         let excludes: Vec<String> = excludes.as_ref().and_then(|excludes| excludes.as_object()).into_iter().flatten().filter(|(_, on)| **on == true).map(|(pattern, _)| pattern.clone()).collect();
         watched.push((folder.clone(), excludes));
     }
-    session.files = Some(MainThreadFiles::new(&watched, &extensions, settings.clone())?);
-    session.workspace = Some(MainThreadWorkspace::new(folders, settings.clone(), &app_root));
+    session.files = Some(MainThreadFiles::new(&watched, &extensions, settings.clone(), waker.clone())?);
+    session.workspace = Some(MainThreadWorkspace::new(folders, settings.clone(), &app_root, waker));
     session.configuration = Some(MainThreadConfiguration::new(settings, development.is_some()));
     session.storage = Some(storage);
     session.workspace_trusted = workspace_trusted;
@@ -816,14 +820,14 @@ fn run_extension_host(
     if development.is_some_and(|development| development.tests_path.is_some()) {
         session.execute_extension_tests();
     }
-    // The short pump timeout bounds how long a workbench change waits before the host hears of it.
+    // Workbench changes, answers, file events and the window's close wake the wait (`exthost::Waker`).
     loop {
         // A closed window's host goes with its session (ExtensionHost's drop terminates it).
         if window_closed.load(std::sync::atomic::Ordering::Relaxed) {
             return Ok(());
         }
         session.flush_main_thread();
-        if !session.pump(Duration::from_millis(20))? {
+        if !session.pump(session.idle_timeout())? {
             break;
         }
     }

@@ -4,7 +4,7 @@
 
 use std::collections::{HashMap, HashSet};
 use std::path::{Path, PathBuf};
-use std::sync::mpsc::{Receiver, Sender, channel};
+use std::sync::mpsc::{Receiver, channel};
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
@@ -18,6 +18,7 @@ use files::{FileError, FileSystem, Mode, Resource, Stat};
 use serde_json::{Value, json};
 
 use crate::rpc::{Arg, Message, Reply};
+use crate::{Waker, WakingSender};
 use crate::scan::{ScannedExtension, file_uri};
 use crate::session::{CallResult, Session};
 use crate::settings_file_system;
@@ -43,7 +44,7 @@ pub struct MainThreadFiles {
     /// Correlated extension watchers and `vscode-userdata` watchers each get their own, so their events carry the
     /// session and the scheme.
     correlated: HashMap<u64, Watcher>,
-    sender: Sender<Events>,
+    sender: WakingSender<Events>,
     receiver: Receiver<Events>,
     /// `RemoteFileSystemProvider`s by scheme.
     providers: HashMap<String, ExtensionProvider>,
@@ -58,8 +59,9 @@ pub struct MainThreadFiles {
 
 impl MainThreadFiles {
     /// `WorkspaceWatcher.watchWorkspace`: each folder recursively, minus its `files.watcherExclude` patterns set to true.
-    pub fn new(folders: &[(PathBuf, Vec<String>)], extensions: &[ScannedExtension], settings: Arc<Mutex<Settings>>) -> anyhow::Result<Self> {
+    pub fn new(folders: &[(PathBuf, Vec<String>)], extensions: &[ScannedExtension], settings: Arc<Mutex<Settings>>, waker: Waker) -> anyhow::Result<Self> {
         let (sender, receiver) = channel();
+        let sender = WakingSender::new(sender, waker);
         let workspace_sender = sender.clone();
         let mut watcher = Watcher::new(move |changes| {
             let _ = workspace_sender.send((None, "file", changes));
@@ -577,7 +579,7 @@ mod tests {
     #[test]
     fn user_data_watch_events_keep_their_scheme() {
         let settings = Arc::new(Mutex::new(Settings::load(Registry::with_extensions(&[]), PathBuf::from("/nonexistent/User"), None)));
-        let mut main_thread = MainThreadFiles::new(&[], &[], settings).unwrap();
+        let mut main_thread = MainThreadFiles::new(&[], &[], settings, crate::Inbox::default().waker()).unwrap();
         let path = PathBuf::from("/nonexistent/User/settings.json");
         main_thread.sender.send((Some(7), files::user_data::SCHEME, vec![Change { path: path.clone(), kind: ChangeType::Added }])).unwrap();
         main_thread.sender.send((None, "file", vec![Change { path: path.clone(), kind: ChangeType::Updated }])).unwrap();

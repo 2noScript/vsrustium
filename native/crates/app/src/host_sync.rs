@@ -5,7 +5,6 @@
 
 use std::collections::{HashMap, HashSet};
 use std::path::PathBuf;
-use std::sync::mpsc::Sender;
 
 use futures::FutureExt;
 use futures::channel::oneshot;
@@ -15,6 +14,7 @@ use config::model::Change;
 use config::service::Settings;
 use exthost::extension_management::Job;
 use exthost::main_thread_configuration::changed_args;
+use exthost::WakingSender;
 use exthost::scan::ScannedExtension;
 use files::operations::{self, FileEdit, FileUndo, WorkingCopyFiles};
 use serde_json::{Value, json};
@@ -90,7 +90,7 @@ impl FileWork {
 }
 
 pub struct HostSync {
-    sender: Sender<HostMessage>,
+    sender: WakingSender<HostMessage>,
     /// The documents the host has, in the order they were added: their URI string and `UriComponents`.
     documents: Vec<(String, Value)>,
     /// The snapshot ids of the visible editors the host has, one per group showing a text editor.
@@ -137,8 +137,8 @@ const TAB_MOVE: u8 = 3;
 const CODE_EDITOR_ID: &str = "vs.editor.ICodeEditor:1";
 
 impl HostSync {
-    pub fn new(sender: Sender<HostMessage>) -> Self {
-        HostSync { sender, documents: Vec::new(), editors: Vec::new(), editor_positions: serde_json::Map::new(), editor_options: HashMap::new(), active_editor: None, visible_lines: None, tabs: vec![(0, Vec::new())], active_group: 0, search_tabs: HashMap::new(), terminal_tabs: HashMap::new(), webview_tabs: HashMap::new(), activations: HashMap::new(), activation_events: HashSet::new(), installed_extensions_registered: false, configuration_scopes: false, untitled_names_from_content: true, notebooks: Default::default() }
+    pub fn new(sender: impl Into<WakingSender<HostMessage>>) -> Self {
+        HostSync { sender: sender.into(), documents: Vec::new(), editors: Vec::new(), editor_positions: serde_json::Map::new(), editor_options: HashMap::new(), active_editor: None, visible_lines: None, tabs: vec![(0, Vec::new())], active_group: 0, search_tabs: HashMap::new(), terminal_tabs: HashMap::new(), webview_tabs: HashMap::new(), activations: HashMap::new(), activation_events: HashSet::new(), installed_extensions_registered: false, configuration_scopes: false, untitled_names_from_content: true, notebooks: Default::default() }
     }
 
     pub fn editor_ids(&self) -> &[String] {
@@ -1012,7 +1012,7 @@ mod tests {
         let paths = SessionPaths { app_root: &app_root, user_data: &user_data, workspace: Some(&workspace) };
         let init = init_data(&paths, &extensions, "1.147.0");
         let entry = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../../out-exthost/bootstrap-exthost.js");
-        let host = ExtensionHost::start(HostOptions { runtime: Runtime::Bun, entry: &entry, extra_env: vec![], extra_args: vec![] }, &init).unwrap();
+        let host = ExtensionHost::start(HostOptions { runtime: Runtime::Bun, entry: &entry, extra_env: vec![], extra_args: vec![], inbox: Default::default() }, &init).unwrap();
         let mut session = Session::new(host);
         session.start(&extensions, Some(workspace_data(&init, &workspace))).unwrap();
 

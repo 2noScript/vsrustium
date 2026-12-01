@@ -6,6 +6,7 @@ use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
 
+use exthost::Waker;
 use exthost::extension_development::{ExtensionDevelopment, ExtensionHostDebug};
 use futures::channel::oneshot;
 use gpui::{App, Context, Window, WindowHandle};
@@ -85,8 +86,12 @@ impl Workbench {
 
     /// The window's extension host session ends once the workbench is released (its window closed); `ended` answers
     /// when the session thread is done with the window's storage.
-    pub fn watch_session_end(&mut self, closed: Arc<AtomicBool>, ended: oneshot::Receiver<()>, cx: &mut Context<Self>) {
-        cx.on_release(move |_, _| closed.store(true, Ordering::Relaxed)).detach();
+    pub fn watch_session_end(&mut self, closed: Arc<AtomicBool>, waker: Waker, ended: oneshot::Receiver<()>, cx: &mut Context<Self>) {
+        cx.on_release(move |_, _| {
+            closed.store(true, Ordering::Relaxed);
+            waker.wake();
+        })
+        .detach();
         self.lifecycle.session_ended = Some(ended);
     }
 
