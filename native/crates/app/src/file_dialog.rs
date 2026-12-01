@@ -1,6 +1,13 @@
 //! dialogMainService.ts `showOpenDialog` and `showSaveDialog`: Electron's macOS panels (`macos.rs`), the
-//! xdg-desktop-portal FileChooser on Linux (`linux.rs`); GPUI's path prompts in tests.
+//! xdg-desktop-portal FileChooser on Linux (`linux.rs`), the Win32 common item dialogs on Windows (`windows.rs`); GPUI's
+//! path prompts in tests.
 
+#[cfg(any(target_os = "macos", target_os = "windows"))]
+use std::cell::RefCell;
+#[cfg(any(target_os = "macos", target_os = "windows"))]
+use std::collections::HashSet;
+#[cfg(any(target_os = "macos", target_os = "windows"))]
+use std::hash::{DefaultHasher, Hash, Hasher};
 use std::path::{Path, PathBuf};
 
 use futures::channel::oneshot;
@@ -10,6 +17,8 @@ use gpui::{App, PathPromptOptions};
 mod linux;
 #[cfg(target_os = "macos")]
 mod macos;
+#[cfg(target_os = "windows")]
+mod windows;
 
 /// Options of both panels; the `files`, `folders` and `multiple` flags only count for the open panel.
 #[derive(Clone, Debug, Default, Hash, PartialEq)]
@@ -32,6 +41,10 @@ pub fn show_open_dialog(dialog: FileDialog, cx: &App) -> oneshot::Receiver<Vec<P
     if !cfg!(test) {
         return macos::show_open_dialog(dialog, cx);
     }
+    #[cfg(target_os = "windows")]
+    if !cfg!(test) {
+        return windows::show_open_dialog(dialog, cx);
+    }
     #[cfg(target_os = "linux")]
     if !cfg!(test) {
         return gpui_prompt(linux::prompt_for_paths(dialog, cx), cx, |picked| picked.unwrap_or_default());
@@ -47,6 +60,10 @@ pub fn show_save_dialog(dialog: FileDialog, cx: &App) -> oneshot::Receiver<Optio
     #[cfg(target_os = "macos")]
     if !cfg!(test) {
         return macos::show_save_dialog(dialog, cx);
+    }
+    #[cfg(target_os = "windows")]
+    if !cfg!(test) {
+        return windows::show_save_dialog(dialog, cx);
     }
     #[cfg(target_os = "linux")]
     if !cfg!(test) {
@@ -72,6 +89,42 @@ fn gpui_prompt<P: 'static, T: 'static>(picked: oneshot::Receiver<anyhow::Result<
     receiver
 }
 
+#[cfg(any(target_os = "macos", target_os = "windows"))]
+thread_local! {
+    /// `windowFileDialogLocks`: the window and options hash of every dialog showing.
+    static LOCKS: RefCell<HashSet<(usize, u64)>> = RefCell::default();
+}
+
+/// dialogMainService.ts `acquireFileDialogLock`, released when dropped.
+#[cfg(any(target_os = "macos", target_os = "windows"))]
+struct FileDialogLock(Option<(usize, u64)>);
+
+#[cfg(any(target_os = "macos", target_os = "windows"))]
+impl FileDialogLock {
+    /// `None` while a dialog of the same options shows for `window`.
+    fn acquire(window: Option<usize>, dialog: &FileDialog) -> Option<Self> {
+        // Without a window as many dialogs as needed may show, they are not modal to one.
+        let Some(window) = window else { return Some(FileDialogLock(None)) };
+        let mut hasher = DefaultHasher::new();
+        dialog.hash(&mut hasher);
+        let key = (window, hasher.finish());
+        if !LOCKS.with_borrow_mut(|locks| locks.insert(key)) {
+            eprintln!("[DialogMainService]: file open dialog is already or will be showing for the window with the same configuration");
+            return None;
+        }
+        Some(FileDialogLock(Some(key)))
+    }
+}
+
+#[cfg(any(target_os = "macos", target_os = "windows"))]
+impl Drop for FileDialogLock {
+    fn drop(&mut self) {
+        if let Some(key) = self.0 {
+            LOCKS.with_borrow_mut(|locks| locks.remove(&key));
+        }
+    }
+}
+
 /// A directory opens the panel in it; another path opens in its parent with its name filled in.
 fn default_location(path: Option<&Path>) -> (Option<PathBuf>, Option<String>) {
     let Some(path) = path else { return (None, None) };
@@ -88,6 +141,26 @@ pub fn strip_mnemonic(label: &str) -> String {
     label.replace("&&", "")
 }
 
+/// file_dialog_win.cc `ConvertFilters`: `(name, "*.ts;*.js")` per filter, `All Files (*.*)` when there is none.
+#[cfg(any(target_os = "windows", test))]
+fn filter_specs(filters: &[(String, Vec<String>)]) -> Vec<(String, String)> {
+    if filters.is_empty() {
+        return vec![("All Files (*.*)".to_owned(), "*.*".to_owned())];
+    }
+    let mut specs = Vec::new();
+    for (name, extensions) in filters {
+        let patterns: Vec<String> = extensions.iter().map(|extension| format!("*.{extension}")).collect();
+        specs.push((name.clone(), patterns.join(";")));
+    }
+    specs
+}
+
+/// `ApplySettings`: the first filter other than `*.*` is selected and its spec is the default extension.
+#[cfg(any(target_os = "windows", test))]
+fn default_filter(specs: &[(String, String)]) -> Option<usize> {
+    specs.iter().position(|(_, spec)| spec != "*.*")
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -98,5 +171,29 @@ mod tests {
         assert_eq!(default_location(Some(&folder)), (Some(folder.clone()), None));
         assert_eq!(default_location(Some(&folder.join("no-such-file.txt"))), (Some(folder), Some("no-such-file.txt".to_owned())));
         assert_eq!(default_location(Some(Path::new("name.txt"))), (None, Some("name.txt".to_owned())));
+    }
+
+    #[test]
+    fn windows_filters_become_semicolon_specs_and_the_first_specific_one_is_selected() {
+        let filters = vec![("All Files".to_owned(), vec!["*".to_owned()]), ("TypeScript".to_owned(), vec!["ts".to_owned(), "tsx".to_owned()])];
+        let specs = filter_specs(&filters);
+        assert_eq!(specs, vec![("All Files".to_owned(), "*.*".to_owned()), ("TypeScript".to_owned(), "*.ts;*.tsx".to_owned())]);
+        assert_eq!(default_filter(&specs), Some(1));
+        let none = filter_specs(&[]);
+        assert_eq!(none, vec![("All Files (*.*)".to_owned(), "*.*".to_owned())]);
+        assert_eq!(default_filter(&none), None);
+    }
+
+    #[cfg(any(target_os = "macos", target_os = "windows"))]
+    #[test]
+    fn one_dialog_of_the_same_options_per_window() {
+        let dialog = FileDialog { title: Some("Open".into()), ..FileDialog::default() };
+        let lock = FileDialogLock::acquire(Some(1), &dialog).unwrap();
+        assert!(FileDialogLock::acquire(Some(1), &dialog).is_none());
+        assert!(FileDialogLock::acquire(Some(2), &dialog).is_some());
+        assert!(FileDialogLock::acquire(Some(1), &FileDialog::default()).is_some());
+        assert!(FileDialogLock::acquire(None, &dialog).is_some() && FileDialogLock::acquire(None, &dialog).is_some());
+        drop(lock);
+        assert!(FileDialogLock::acquire(Some(1), &dialog).is_some());
     }
 }

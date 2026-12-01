@@ -1,9 +1,11 @@
 //! `nativeHostService.showMessageBox` with a checkbox: Electron's macOS message box is an NSAlert sheet whose
-//! suppression button carries `checkboxLabel`, its Linux one a GTK message dialog with a check button (linux.rs).
-//! GPUI's `Window::prompt` has neither.
+//! suppression button carries `checkboxLabel`, its Linux one a GTK message dialog with a check button (linux.rs), its
+//! Windows one a task dialog with verification text (windows.rs). GPUI's `Window::prompt` has neither.
 
 #[cfg(target_os = "linux")]
 mod linux;
+#[cfg(target_os = "windows")]
+mod windows;
 
 use std::cell::Cell;
 
@@ -75,6 +77,8 @@ pub fn show_message_box_with_checkbox(window: &Window, in_tests: InTests, level:
     let ns_window = app_kit_window(window);
     #[cfg(target_os = "linux")]
     let x_window = crate::webview::supported().then(|| crate::webview::gpui_x_window(window));
+    #[cfg(target_os = "windows")]
+    let owner = windows::owner(window);
     #[cfg(target_os = "linux")]
     let native_box = x_window.is_some();
     #[cfg(not(target_os = "linux"))]
@@ -109,9 +113,51 @@ pub fn show_message_box_with_checkbox(window: &Window, in_tests: InTests, level:
         if let Some(x_window) = x_window {
             linux::show(x_window, level, &message, detail.as_deref(), &buttons, checkbox, sender);
         }
+        #[cfg(target_os = "windows")]
+        if let Some(owner) = owner {
+            windows::show(owner, level, &message, detail.as_deref(), &buttons, checkbox, sender);
+        }
     })
     .detach();
     receiver
+}
+
+/// labels.ts `mnemonicButtonLabel` on Windows: `&&` marks the mnemonic as `&`, a lone `&` is escaped as `&&`.
+#[cfg(any(target_os = "windows", test))]
+pub(crate) fn windows_mnemonic(label: &str) -> String {
+    let parts: Vec<String> = label.split("&&").map(|part| part.replace('&', "&&")).collect();
+    parts.join("&")
+}
+
+/// message_box_win.cc `kIDStart`: the id of the first custom button.
+#[cfg(any(target_os = "windows", test))]
+const TASK_DIALOG_FIRST_ID: i32 = 100;
+
+/// The task dialog's custom buttons as `(id, label)`, in the caller's order: `massageMessageBoxOptions` on Windows only
+/// moves the cancel button last, where the caller's buttons already have it, and `noLink` keeps them buttons.
+#[cfg(any(target_os = "windows", test))]
+fn task_dialog_buttons(buttons: &[String]) -> Vec<(i32, String)> {
+    let mut shown = Vec::new();
+    for (index, label) in buttons.iter().enumerate() {
+        shown.push((TASK_DIALOG_FIRST_ID + index as i32, windows_mnemonic(label)));
+    }
+    shown
+}
+
+/// message_box_win.cc: a custom button answers its index; Esc, the close button or a failed dialog the cancel
+/// button, the last one.
+#[cfg(any(target_os = "windows", test))]
+fn task_dialog_answer(id: i32, count: usize) -> usize {
+    usize::try_from(id - TASK_DIALOG_FIRST_ID).ok().filter(|index| *index < count).unwrap_or(count.saturating_sub(1))
+}
+
+/// message_box_win.cc: with a detail the message is the main instruction above it, else the content alone.
+#[cfg(any(target_os = "windows", test))]
+fn task_dialog_texts<'a>(message: &'a str, detail: Option<&'a str>) -> (Option<&'a str>, &'a str) {
+    match detail.filter(|detail| !detail.is_empty()) {
+        Some(detail) => (Some(message), detail),
+        None => (None, message),
+    }
 }
 
 #[cfg(target_os = "macos")]
@@ -170,4 +216,36 @@ pub(crate) fn app_kit_window(window: &Window) -> Option<Retained<NSWindow>> {
     // SAFETY: GPUI's AppKit handle points at the window's content NSView, alive while the window is.
     let view: &NSView = unsafe { handle.ns_view.cast().as_ref() };
     view.window()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn windows_labels_take_ampersand_mnemonics() {
+        assert_eq!(windows_mnemonic("&&Save"), "&Save");
+        assert_eq!(windows_mnemonic("Save && Close"), "Save & Close");
+        assert_eq!(windows_mnemonic("Tom & Jerry"), "Tom && Jerry");
+        assert_eq!(windows_mnemonic("Don't Save"), "Don't Save");
+    }
+
+    #[test]
+    fn windows_task_dialog_keeps_the_callers_button_order_with_cancel_last() {
+        // The unsaved changes prompt: [Save, Don't Save, Cancel] shows as Save, Don't Save, Cancel.
+        let buttons = ["&&Save".to_owned(), "Do&&n't Save".to_owned(), "Cancel".to_owned()];
+        assert_eq!(task_dialog_buttons(&buttons), vec![(100, "&Save".to_owned()), (101, "Do&n't Save".to_owned()), (102, "Cancel".to_owned())]);
+        assert_eq!(task_dialog_answer(101, 3), 1);
+        // IDCANCEL (Esc, the close button) and 0 (TaskDialogIndirect failed) answer cancel.
+        assert_eq!(task_dialog_answer(2, 3), 2);
+        assert_eq!(task_dialog_answer(0, 3), 2);
+        assert_eq!(task_dialog_answer(0, 0), 0);
+    }
+
+    #[test]
+    fn windows_task_dialog_message_is_the_main_instruction_only_with_a_detail() {
+        assert_eq!(task_dialog_texts("Save changes?", Some("Your changes will be lost.")), (Some("Save changes?"), "Your changes will be lost."));
+        assert_eq!(task_dialog_texts("Saved.", None), (None, "Saved."));
+        assert_eq!(task_dialog_texts("Saved.", Some("")), (None, "Saved."));
+    }
 }

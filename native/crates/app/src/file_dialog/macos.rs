@@ -1,9 +1,7 @@
 //! Electron's file_dialog_mac.mm: an NSOpenPanel or NSSavePanel as a sheet on the window, with the filters, the
 //! default path, the button label and the title.
 
-use std::cell::{Cell, RefCell};
-use std::collections::HashSet;
-use std::hash::{DefaultHasher, Hash, Hasher};
+use std::cell::Cell;
 use std::path::PathBuf;
 
 use block2::RcBlock;
@@ -16,12 +14,7 @@ use objc2::{DefinedClass, MainThreadMarker, MainThreadOnly, Message, define_clas
 use objc2_app_kit::{NSApplication, NSModalResponse, NSModalResponseOK, NSOpenPanel, NSPopUpButton, NSSavePanel, NSTextField, NSView};
 use objc2_foundation::{NSArray, NSObject, NSPoint, NSRect, NSSize, NSString, NSURL};
 
-use super::{FileDialog, default_location, strip_mnemonic};
-
-thread_local! {
-    /// `windowFileDialogLocks`: the window and options hash of every panel showing.
-    static LOCKS: RefCell<HashSet<(usize, u64)>> = RefCell::default();
-}
+use super::{FileDialog, FileDialogLock, default_location, strip_mnemonic};
 
 pub(super) fn show_open_dialog(mut dialog: FileDialog, cx: &App) -> oneshot::Receiver<Vec<PathBuf>> {
     // "Ensure the path exists (if provided)".
@@ -61,21 +54,15 @@ fn show<T: 'static>(dialog: &FileDialog, panel: &NSSavePanel, format: Option<Ret
     let mtm = MainThreadMarker::new().expect("dialogs open on the main thread");
     let app = NSApplication::sharedApplication(mtm);
     let ns_window = app.keyWindow().or_else(|| app.mainWindow());
-    let mut hasher = DefaultHasher::new();
-    dialog.hash(&mut hasher);
-    let lock = (ns_window.as_ref().map_or(0, |window| Retained::as_ptr(window) as usize), hasher.finish());
-    // Without a window as many dialogs as needed may show, they are not modal to one.
-    if ns_window.is_some() && !LOCKS.with_borrow_mut(|locks| locks.insert(lock)) {
-        eprintln!("[DialogMainService]: file open dialog is already or will be showing for the window with the same configuration");
+    let Some(lock) = FileDialogLock::acquire(ns_window.as_ref().map(|window| Retained::as_ptr(window) as usize), dialog) else {
         let _ = sender.send(refused);
         return receiver;
-    }
-    let sender = Cell::new(Some((sender, crate::dialog::OpenDialog::new())));
+    };
+    let sender = Cell::new(Some((sender, crate::dialog::OpenDialog::new(), lock)));
     let handler = RcBlock::new(move |response: NSModalResponse| {
-        LOCKS.with_borrow_mut(|locks| locks.remove(&lock));
         // The Format pop-up's target lives as long as its sheet.
         let _target = &format;
-        if let Some((sender, _open)) = sender.take() {
+        if let Some((sender, _open, _lock)) = sender.take() {
             let _ = sender.send(read(response == NSModalResponseOK));
         }
     });
