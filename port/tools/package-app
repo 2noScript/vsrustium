@@ -101,7 +101,8 @@ const plist = {
 	CFBundleDocumentTypes: reference.CFBundleDocumentTypes,
 	CFBundleURLTypes: [{ CFBundleTypeRole: 'Viewer', CFBundleURLName: product.nameLong, CFBundleURLSchemes: [product.urlProtocol] }],
 	LSApplicationCategoryType: 'public.app-category.developer-tools',
-	LSMinimumSystemVersion: '12.0',
+	// libghostty-vt builds for macOS 13.0 at the least: Ghostty's Config.zig forces it on a macOS host.
+	LSMinimumSystemVersion: '13.0',
 	NSHighResolutionCapable: true,
 	NSSupportsAutomaticGraphicsSwitching: true,
 	NSPrincipalClass: 'NSApplication',
