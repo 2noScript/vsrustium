@@ -424,6 +424,12 @@ pub fn relative_luminance(color: Rgba) -> f64 {
     (luminance * 10_000.).round() / 10_000.
 }
 
+/// `Color.getContrastRatio`.
+pub fn contrast_ratio(a: Rgba, b: Rgba) -> f64 {
+    let (a, b) = (relative_luminance(a), relative_luminance(b));
+    (a.max(b) + 0.05) / (a.min(b) + 0.05)
+}
+
 /// colorUtils.ts `lessProminent`: `Color.getLighterColor` or `getDarkerColor` relative to the background, then
 /// `transparent`, through `Color`'s HSLA with its rounding (hue to an integer, the rest to 3 decimals).
 fn less_prominent(color: Rgba, background: Rgba, factor: f32, transparency: f32) -> Rgba {
@@ -1829,5 +1835,40 @@ mod tests {
         }
         assert_eq!(loaded, 19);
         assert_eq!(builtin_theme("Default High Contrast Light").kind, ThemeKind::HighContrastLight);
+    }
+
+    /// defaultThemeColors.test.ts "Light Modern Quick Pick focus is distinct from idle and hovered rows with readable content".
+    #[test]
+    fn light_modern_quick_pick_focus_is_distinct_from_idle_and_hovered_rows_with_readable_content() {
+        let theme = builtin_theme("Light Modern");
+        let background = theme.color("quickInput.background").unwrap();
+        let focused = make_opaque(theme.color("quickInputList.focusBackground").unwrap(), background);
+        let hovered = make_opaque(theme.color("list.hoverBackground").unwrap(), background);
+        assert!(contrast_ratio(focused, background) >= 3.);
+        assert!(contrast_ratio(focused, hovered) >= 3.);
+        for id in ["quickInputList.focusForeground", "quickInputList.focusIconForeground", "quickInputList.focusHighlightForeground"] {
+            assert!(contrast_ratio(make_opaque(theme.color(id).unwrap(), focused), focused) >= 4.5, "{id}");
+        }
+    }
+
+    /// defaultThemeColors.test.ts "Light 2026 connected tabs have a light strip, visible dividers, and readable labels".
+    #[test]
+    fn light_2026_connected_tabs_have_a_light_strip_visible_dividers_and_readable_labels() {
+        let mut theme = builtin_theme("Light 2026");
+        let strip = make_opaque(theme.color("editorGroupHeader.connectedTabsBackground").unwrap(), theme.color("editor.background").unwrap());
+        let divider = make_opaque(theme.color("tab.divider").unwrap(), strip);
+        assert!(relative_luminance(strip) >= 0.85);
+        assert!(relative_luminance(divider) < relative_luminance(strip));
+        assert!(contrast_ratio(divider, strip) >= 1.3);
+        for id in ["editor.background", "sideBar.background", "panel.background"] {
+            assert!(contrast_ratio(theme.color(id).unwrap(), strip) >= 1.08, "{id}");
+        }
+        for id in ["tab.inactiveForeground", "activityBarTop.inactiveForeground", "panelTitle.inactiveForeground"] {
+            assert!(contrast_ratio(make_opaque(theme.color(id).unwrap(), strip), strip) >= 4.5, "{id}");
+        }
+
+        theme.set_customizations(&json!({ "editorGroupHeader.connectedTabsBackground": "#123456", "tab.divider": "#abcdef" }), &json!({}));
+        assert_eq!(theme.color("editorGroupHeader.connectedTabsBackground").map(hex).as_deref(), Some("#123456ff"));
+        assert_eq!(theme.color("tab.divider").map(hex).as_deref(), Some("#abcdefff"));
     }
 }

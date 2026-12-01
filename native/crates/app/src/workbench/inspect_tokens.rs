@@ -18,7 +18,7 @@ use super::editor_message::horizontal_in_page;
 use crate::commands::Outcome;
 use crate::editor::{OpenEditor, Position, TextDocument, char_column, utf16_column};
 use crate::semantic_tokens::{RuleScope, SemanticTheme, SemanticTokensLegend, TokenStyle, TokenStyleDefinition};
-use crate::theme::{Theme, parse_hex, relative_luminance};
+use crate::theme::{Theme, contrast_ratio, parse_hex};
 
 const UI_FONT: &str = ".SystemUIFont";
 const MONOSPACE_FONT: &str = "Menlo";
@@ -567,12 +567,6 @@ fn make_opaque(color: gpui::Rgba, background: gpui::Rgba) -> gpui::Rgba {
         (under - alpha * (under - channel)).clamp(0., 255.).trunc() / 255.
     };
     gpui::Rgba { r: blend(color.r, background.r), g: blend(color.g, background.g), b: blend(color.b, background.b), a: 1. }
-}
-
-/// `Color.getContrastRatio`.
-fn contrast_ratio(a: gpui::Rgba, b: gpui::Rgba) -> f64 {
-    let (a, b) = (relative_luminance(a), relative_luminance(b));
-    (a.max(b) + 0.05) / (a.min(b) + 0.05)
 }
 
 /// TMHelper.ts `findMatchingThemeRule` with `onlyColorRules` false: from the innermost scope out, the most specific
