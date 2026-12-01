@@ -670,6 +670,53 @@ impl Workbench {
         Some(div().h(px(height)).relative().child(label))
     }
 
+    /// TerminalMessagePeek `update`: what its terminal shows for a task, a test's output or an output message: the
+    /// output, else once the run completed the notice that there is none.
+    pub(super) fn terminal_output(&self) -> Option<String> {
+        let (result_id, task, test) = match self.testing_view.results_subject.as_ref()? {
+            InspectSubject::Task { result, task } => (result, *task, None),
+            InspectSubject::Output { result, task, test } => (result, *task, Some(test)),
+            InspectSubject::Message { result, task, test, message } => {
+                let result = self.result_by_id(result)?;
+                (result.items[test].tasks[*task].messages[*message]["type"] == 1).then_some(())?;
+                (&result.id, *task, Some(test))
+            }
+        };
+        let result = self.result_by_id(result_id)?;
+        let (output, notice) = match test {
+            None => (result.tasks.get(task)?.output.clone(), "The test run did not record any output."),
+            Some(test) => {
+                let messages = &result.items.get(test)?.tasks[task].messages;
+                (messages.iter().filter(|message| message["type"] == 1).map(message_text).collect(), "The test case did not report any output.")
+            }
+        };
+        if output.is_empty() && result.completed_at.is_some() {
+            return Some(format!("\r\n{}", crate::terminal::format_message_for_terminal(notice)));
+        }
+        Some(output)
+    }
+
+    /// Writes `output` to the detached terminal: what it adds to the text written, else all of it after a reset
+    /// (`makeTerminal` reuses the terminal with `\x1bc`), the cursor hidden (`attachTerminalToDom`).
+    fn write_results_terminal(&mut self, output: String) -> u32 {
+        let (id, written) = match self.testing_view.results_terminal.take() {
+            Some((id, written)) => (id, Some(written)),
+            None => (self.terminal_view.create_detached(80, 10, self.terminal_config()), None),
+        };
+        let colors = crate::terminal::colors::TerminalColors::new(&self.theme);
+        let instance = self.terminal_view.instance_mut(id).expect("created above");
+        match written.as_deref().and_then(|written| output.strip_prefix(written)) {
+            Some(added) => {
+                instance.process(added.as_bytes(), &colors);
+            }
+            None => {
+                instance.process(format!("\x1bc\x1b[?25l{output}").as_bytes(), &colors);
+            }
+        }
+        self.testing_view.results_terminal = Some((id, output));
+        id
+    }
+
     /// MarkdownTestMessagePeek `update`: the opened message's markdown, when it is neither a string nor diffable.
     pub(super) fn markdown_message(&self) -> Option<MarkdownString<'_>> {
         let Some(InspectSubject::Message { result, task, test, message }) = &self.testing_view.results_subject else { return None };
@@ -825,6 +872,12 @@ impl Workbench {
             let floating = self.results_floating_button(window, cx);
             // callStackWidget.ts hosts the message in a list row, so the pane's list row inset applies.
             return div().id("test-results-output").flex_1().min_w_0().relative().px(px(self.pane_row_inset())).flex().flex_col().child(editor).children(floating);
+        }
+        if let Some(output) = self.terminal_output() {
+            let id = self.write_results_terminal(output);
+            let pane = self.terminal_pane(id, false, self.color("panel.border"), cx);
+            // callStackWidget.ts hosts the terminal in a list row, so the pane's list row inset applies.
+            return div().id("test-results-output").flex_1().min_w_0().relative().flex().px(px(self.pane_row_inset())).child(pane).children(self.results_floating_button(window, cx));
         }
         if let Some(markdown) = self.markdown_message() {
             let blocks = crate::markdown::parse(&markdown);

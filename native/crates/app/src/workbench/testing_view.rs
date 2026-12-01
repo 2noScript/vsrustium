@@ -37,6 +37,8 @@ pub struct TestingView {
     pub results_focused: Option<String>,
     pub results_toggled: HashSet<String>,
     pub results_focus: gpui::FocusHandle,
+    /// testResultsOutput.ts `TerminalMessagePeek`: its detached terminal and the text written to it.
+    pub results_terminal: Option<(u32, String)>,
     /// Where the continuous run dropdown's chevron last painted, to anchor its menu.
     pub continuous_dropdown_bounds: std::rc::Rc<std::cell::Cell<gpui::Bounds<gpui::Pixels>>>,
     /// Where the run and the debug group dropdowns' chevrons last painted.
@@ -60,6 +62,7 @@ impl TestingView {
             collapsed: HashSet::new(),
             expanded: HashSet::new(),
             results_subject: None,
+            results_terminal: None,
             results_selected: None,
             results_focused: None,
             results_toggled: HashSet::new(),

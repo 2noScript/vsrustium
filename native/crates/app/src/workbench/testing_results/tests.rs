@@ -60,6 +60,37 @@ fn an_opened_plain_text_message_shows_in_a_read_only_code_editor(cx: &mut TestAp
     });
 }
 
+/// testResultsOutput.ts `TerminalMessagePeek`: a task shows the run's output in a detached terminal, a test its own
+/// output, appended as it comes, and a test without output the notice once the run completed.
+#[gpui::test]
+fn task_and_test_output_show_in_a_detached_terminal(cx: &mut TestAppContext) {
+    let (workbench, cx, _host) = workbench_with_tests("test-results-terminal", TESTS, cx);
+    workbench.update_in(cx, |workbench, _, _| {
+        add_results(workbench);
+        workbench.testing.results[0].append_output("t1", "run start\r\n", None, None);
+        workbench.testing.results[0].append_output("t1", "adds out\r\n", None, Some("c\0f\0a"));
+        let shown = |workbench: &mut Workbench, subject: InspectSubject| {
+            workbench.testing_view.results_subject = Some(subject);
+            let output = workbench.terminal_output().expect("a terminal subject");
+            let id = workbench.write_results_terminal(output);
+            let instance = workbench.terminal_view.instance_mut(id).expect("the detached terminal");
+            instance.select_all();
+            let text = instance.selection_text().unwrap_or_default();
+            assert!(workbench.terminal_view.instances.is_empty(), "no terminal in the terminal list");
+            text.trim_end().to_owned()
+        };
+        assert_eq!(shown(workbench, InspectSubject::Task { result: "r1".into(), task: 0 }), "run start\nadds out");
+        workbench.testing.results[0].append_output("t1", "more\r\n", None, None);
+        assert_eq!(shown(workbench, InspectSubject::Task { result: "r1".into(), task: 0 }), "run start\nadds out\nmore");
+        assert_eq!(shown(workbench, InspectSubject::Message { result: "r1".into(), task: 0, test: "c\0f\0a".into(), message: 0 }), "adds out");
+        assert_eq!(shown(workbench, InspectSubject::Output { result: "r1".into(), task: 0, test: "c\0f\0b".into() }), "\n *  The test case did not report any output.");
+        let id = workbench.testing_view.results_terminal.as_ref().expect("the results terminal").0;
+        let (normal_weight, bold_weight) = (gpui::FontWeight::NORMAL, gpui::FontWeight::BOLD);
+        workbench.terminal_view.metrics = Some(super::super::terminal_view::grid::CellMetrics { family: "Menlo".into(), font_size: 12., bold_weight, normal_weight, line_height: 1., letter_spacing: 0., cell_width: 7., dom_cell_width: 7.2, cell_height: 16., descent: 3.3, scale: 2. });
+        assert_eq!(workbench.terminal_view.pane_metrics(id).map(|metrics| metrics.cell_width), Some(7.2), "`enableGpu: false` lays out on the DOM cell");
+    });
+}
+
 /// testResultsOutput.ts `MarkdownTestMessagePeek`: an opened markdown message renders its markdown, without an editor.
 #[gpui::test]
 fn an_opened_markdown_message_renders_its_markdown(cx: &mut TestAppContext) {

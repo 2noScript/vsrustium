@@ -34,6 +34,8 @@ pub struct CellMetrics {
     pub letter_spacing: f32,
     /// The rendered cell in px: whole device pixels.
     pub cell_width: f32,
+    /// DomRenderer's cell width (`enableGpu: false`): the unrounded advance plus the letter spacing.
+    pub dom_cell_width: f32,
     pub cell_height: f32,
     pub descent: f32,
     pub scale: f32,
@@ -60,6 +62,7 @@ impl CellMetrics {
             line_height,
             letter_spacing,
             cell_width: device_cell_width / scale,
+            dom_cell_width: char_width + letter_spacing,
             cell_height: device_cell_height / scale,
             descent,
             scale,
