@@ -1371,7 +1371,6 @@ impl Workbench {
                     workbench.coverage_mouse_moved(false, None, cx);
                 }
             }))
-            .child(self.scrollbars_mouse_over_listener((group, model_id), cx).absolute().inset_0())
             // The line's row sets `row_target` first: moves bubble from the row up to the text area.
             .on_mouse_move(cx.listener(|workbench, event: &MouseMoveEvent, window, cx| {
                 let row_target = workbench.content_hover.row_target.take();
@@ -1563,6 +1562,8 @@ impl Workbench {
                     .children(self.exception_widget_element(editor, metrics.content_left(), cx))
             })
             .children(self.editor_inset_elements(editor, metrics.content_left()))
+            // Last: its hitbox is over the editor's own children, under a workbench overlay.
+            .child(self.scrollbars_mouse_over_listener((group, model_id), cx).absolute().inset_0())
     }
 
     /// wordHighlighter.ts: `onDidBlurEditorWidget` stops the highlights once no code editor has the focus,
@@ -1774,15 +1775,15 @@ impl Workbench {
 
     /// editorScrollbar.ts `listenOnDomNode: viewDomNode`: mouseover and mouseleave of the whole editor, minimap, sticky
     /// scroll and scrollbars included; their hitboxes block the text area's `on_hover`.
-    fn scrollbars_mouse_over_listener(&self, editor: (u32, u32), cx: &mut Context<Self>) -> gpui::Canvas<()> {
+    fn scrollbars_mouse_over_listener(&self, editor: (u32, u32), cx: &mut Context<Self>) -> gpui::Canvas<gpui::Hitbox> {
         let workbench = cx.entity();
         canvas(
-            |_, _, _| {},
-            move |bounds, _, window, _| {
+            |bounds, window, _| window.insert_hitbox(bounds, gpui::HitboxBehavior::Normal),
+            move |_, hitbox, window, _| {
                 let moved = workbench.clone();
-                window.on_mouse_event(move |event: &MouseMoveEvent, phase, _, cx| {
+                window.on_mouse_event(move |_: &MouseMoveEvent, phase, window, cx| {
                     if phase == DispatchPhase::Bubble {
-                        moved.update(cx, |workbench, cx| workbench.set_scrollbars_mouse_over(editor, bounds.contains(&event.position), cx));
+                        moved.update(cx, |workbench, cx| workbench.set_scrollbars_mouse_over(editor, hitbox.should_handle_scroll(window), cx));
                     }
                 });
                 window.on_mouse_event(move |_: &gpui::MouseExitEvent, phase, _, cx| {

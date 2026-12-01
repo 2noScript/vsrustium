@@ -574,5 +574,11 @@ fn the_scrollbars_stay_shown_over_the_minimap_and_the_track(cx: &mut TestAppCont
     assert!(shown(cx), "no timeout hides them while the pointer is over the editor");
     cx.simulate_mouse_move(point(px(bounds.left() - 20.), y), None, gpui::Modifiers::none());
     assert!(!shown(cx), "leaving the editor hides them");
+    workbench.update_in(cx, |workbench, window, cx| drop(workbench.execute_command("workbench.action.showCommands", Vec::new(), window, cx)));
+    cx.run_until_parked();
+    let palette = workbench.read_with(cx, |workbench, _| workbench.list_scroller(crate::workbench::list_scroll::ListId::QuickInput).bounds());
+    assert!(bounds.contains(&palette.center().map(f32::from)), "the palette covers the editor: {palette:?}");
+    cx.simulate_mouse_move(palette.center(), None, gpui::Modifiers::none());
+    assert!(!shown(cx), "the palette over the editor hides them");
     std::fs::remove_dir_all(dir).unwrap();
 }
