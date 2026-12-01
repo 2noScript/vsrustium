@@ -3,7 +3,7 @@ use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
 use exthost::scan::scan_extension;
-use gpui::{Bounds, Modifiers, MouseButton, TestAppContext, point, px, size};
+use gpui::{Bounds, Modifiers, MouseButton, Pixels, TestAppContext, point, px, size};
 
 use super::{HoverLayout, HoverOptions, HoverPosition, layout_hover, pointer_shape};
 use crate::host_sync::HostSync;
@@ -160,6 +160,17 @@ fn open_workbench<'a>(name: &str, cx: &'a mut TestAppContext) -> (gpui::Entity<W
     (workbench, cx)
 }
 
+/// On Windows the title bar ends at the window controls, three 46px buttons.
+fn title_bar_end(width: Pixels) -> Pixels {
+    width - px(if cfg!(windows) { 138. } else { 0. })
+}
+
+const TOGGLE_PANEL: &str = if cfg!(target_os = "macos") { "Toggle Panel (⌘J)" } else { "Toggle Panel (Ctrl+J)" };
+const TOGGLE_SECONDARY_SIDE_BAR: &str = if cfg!(target_os = "macos") { "Toggle Secondary Side Bar (⌥⌘B)" } else { "Toggle Secondary Side Bar (Ctrl+Alt+B)" };
+
+/// toggleTabFocusMode.ts: Ctrl+Shift+M on macOS, Ctrl+M elsewhere.
+const TOGGLE_TAB_FOCUS: &str = if cfg!(target_os = "macos") { "ctrl-shift-m" } else { "ctrl-m" };
+
 fn wait(cx: &mut gpui::VisualTestContext, ms: u64) {
     cx.executor().advance_clock(Duration::from_millis(ms));
     cx.run_until_parked();
@@ -176,7 +187,7 @@ fn shown(workbench: &gpui::Entity<Workbench>, cx: &mut gpui::VisualTestContext) 
 fn clicks_cancel_pending_hovers_and_alt_locks_a_shown_one(cx: &mut TestAppContext) {
     let (workbench, cx) = open_workbench("hover-lock", cx);
     let width = cx.update(|window, _| window.viewport_size().width);
-    let panel = point(width - px(49.), px(18.5));
+    let panel = point(title_bar_end(width) - px(49.), px(18.5));
     let outside = point(width / 2., px(300.));
 
     cx.simulate_mouse_move(panel, None, Modifiers::none());
@@ -306,8 +317,8 @@ fn a_hover_shows_after_the_delay_and_hides_when_the_pointer_leaves(cx: &mut Test
     let (workbench, cx) = open_workbench("hover", cx);
     let width = cx.update(|window, _| window.viewport_size().width);
     // Title bar right: 12px inset, 22px items 4px apart; Toggle Secondary Side Bar is last, Toggle Panel before it.
-    let secondary = point(width - px(23.), px(18.5));
-    let panel = point(width - px(49.), px(18.5));
+    let secondary = point(title_bar_end(width) - px(23.), px(18.5));
+    let panel = point(title_bar_end(width) - px(49.), px(18.5));
     let outside = point(width / 2., px(300.));
     let shown = |cx: &mut gpui::VisualTestContext| shown(&workbench, cx);
 
@@ -315,12 +326,12 @@ fn a_hover_shows_after_the_delay_and_hides_when_the_pointer_leaves(cx: &mut Test
     wait(cx, 1499);
     assert_eq!(shown(cx), None);
     wait(cx, 1);
-    assert_eq!(shown(cx).as_deref(), Some("Toggle Secondary Side Bar (⌥⌘B)"));
+    assert_eq!(shown(cx).as_deref(), Some(TOGGLE_SECONDARY_SIDE_BAR));
 
     // Instant hover: the neighbour within 200ms of the hide shows at once.
     cx.simulate_mouse_move(panel, None, Modifiers::none());
     cx.run_until_parked();
-    assert_eq!(shown(cx).as_deref(), Some("Toggle Panel (⌘J)"));
+    assert_eq!(shown(cx).as_deref(), Some(TOGGLE_PANEL));
 
     // Leaving hides it once the mouse tracker's 200ms pass.
     cx.simulate_mouse_move(outside, None, Modifiers::none());
@@ -357,7 +368,7 @@ fn a_hover_shows_after_the_delay_and_hides_when_the_pointer_leaves(cx: &mut Test
 fn a_sticky_hover_stays_until_a_press_outside_it(cx: &mut TestAppContext) {
     let (workbench, cx) = open_workbench("hover-sticky", cx);
     let width = cx.update(|window, _| window.viewport_size().width);
-    let panel = point(width - px(49.), px(18.5));
+    let panel = point(title_bar_end(width) - px(49.), px(18.5));
     let outside = point(width / 2., px(300.));
     workbench.update_in(cx, |workbench, window, cx| {
         window.focus(&workbench.status_bar_focus, cx);
@@ -385,7 +396,7 @@ fn a_sticky_hover_stays_until_a_press_outside_it(cx: &mut TestAppContext) {
 fn a_target_under_a_closing_context_menu_gets_its_hover(cx: &mut TestAppContext) {
     let (workbench, cx) = open_workbench("hover-menu", cx);
     let width = cx.update(|window, _| window.viewport_size().width);
-    let panel = point(width - px(49.), px(18.5));
+    let panel = point(title_bar_end(width) - px(49.), px(18.5));
     workbench.update_in(cx, |workbench, window, cx| {
         let actions = vec![crate::menus::MenuAction::Command { id: "workbench.action.closeAllEditors".into(), title: "Close All".into(), enabled: true, checked: false, alt: None }];
         workbench.show_context_menu_actions(actions, &Default::default(), Bounds::new(point(px(400.), px(300.)), size(px(0.), px(0.))), Vec::new(), window, cx);
@@ -402,7 +413,7 @@ fn a_target_under_a_closing_context_menu_gets_its_hover(cx: &mut TestAppContext)
         });
     }
     wait(cx, 1500);
-    assert_eq!(shown(&workbench, cx).as_deref(), Some("Toggle Panel (⌘J)"));
+    assert_eq!(shown(&workbench, cx).as_deref(), Some(TOGGLE_PANEL));
 }
 
 /// The tab's Unpin Editor after its context menu closes by Escape: the right click hid the hover, the menu left
@@ -411,7 +422,7 @@ fn a_target_under_a_closing_context_menu_gets_its_hover(cx: &mut TestAppContext)
 fn a_right_clicked_target_gets_its_hover_after_the_menu_closes(cx: &mut TestAppContext) {
     let (workbench, cx) = open_workbench("hover-right-click", cx);
     let width = cx.update(|window, _| window.viewport_size().width);
-    let panel = point(width - px(49.), px(18.5));
+    let panel = point(title_bar_end(width) - px(49.), px(18.5));
     cx.simulate_mouse_move(panel, None, Modifiers::none());
     wait(cx, 500);
     cx.simulate_mouse_down(panel, MouseButton::Right, Modifiers::none());
@@ -429,7 +440,7 @@ fn a_right_clicked_target_gets_its_hover_after_the_menu_closes(cx: &mut TestAppC
         });
     }
     wait(cx, 1500);
-    assert_eq!(shown(&workbench, cx).as_deref(), Some("Toggle Panel (⌘J)"));
+    assert_eq!(shown(&workbench, cx).as_deref(), Some(TOGGLE_PANEL));
 }
 
 /// Shows `markdown` as a managed hover on `target` and draws the measuring frame and the one after it.
@@ -735,7 +746,7 @@ fn the_active_editor_tab_takes_the_keyboard_focus_with_its_hover(cx: &mut TestAp
     let state_of = |name: &str, tab: bool, editor: bool| (name.to_string(), tab, editor);
 
     // Past the editor actions toolbar and c.txt's close action.
-    cx.simulate_keystrokes("ctrl-shift-m shift-tab shift-tab shift-tab");
+    cx.simulate_keystrokes(&format!("{TOGGLE_TAB_FOCUS} shift-tab shift-tab shift-tab"));
     assert_eq!(state(cx), state_of("c.txt", true, false), "Shift+Tab from the editor");
     cx.simulate_keystrokes("left");
     assert_eq!(state(cx), state_of("b.txt", true, false));
@@ -811,7 +822,7 @@ fn the_tab_close_actions_and_the_editor_actions_toolbar_are_tab_stops(cx: &mut T
         })
     };
 
-    cx.simulate_keystrokes("ctrl-shift-m");
+    cx.simulate_keystrokes(TOGGLE_TAB_FOCUS);
     let mut backwards = Vec::new();
     for _ in 0..6 {
         cx.simulate_keystrokes("shift-tab");

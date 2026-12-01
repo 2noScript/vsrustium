@@ -87,7 +87,8 @@ fn command_palette_runs_an_extension_command_and_remembers_it(cx: &mut TestAppCo
         let item = &input.rows[input.order[0]].item;
         (item.label.clone(), item.keybinding.clone())
     });
-    assert_eq!(row, ("Preferences: Color Theme".to_string(), vec![vec!["⌘".to_string(), "K".to_string()], vec!["⌘".to_string(), "T".to_string()]]));
+    let primary = if cfg!(target_os = "macos") { "⌘" } else { "Ctrl" };
+    assert_eq!(row, ("Preferences: Color Theme".to_string(), vec![vec![primary.to_string(), "K".to_string()], vec![primary.to_string(), "T".to_string()]]));
 
     cx.simulate_keystrokes("secondary-a backspace");
     cx.simulate_input(">zzzz");
@@ -170,20 +171,25 @@ fn help_lists_the_providers_and_shows_the_picked_one(cx: &mut TestAppContext) {
     cx.simulate_input("?");
     let (value, placeholder, rows) = picker(cx);
     assert_eq!((value.as_str(), placeholder.as_str()), ("?", "Type '?' to get help on the actions you can take from here."));
+    let keys = if cfg!(target_os = "macos") {
+        [r#"[["⌘", "P"]]"#, r#"[["⌃", "G"]]"#, r#"[["⇧", "⌘", "O"]]"#, r#"[["⌘", "T"]]"#, r#"[["⇧", "⌘", "P"]]"#, r#"[["⌥", "⌘", "Tab"]]"#]
+    } else {
+        [r#"[["Ctrl", "P"]]"#, r#"[["Ctrl", "G"]]"#, r#"[["Ctrl", "Shift", "O"]]"#, r#"[["Ctrl", "T"]]"#, r#"[["Ctrl", "Shift", "P"]]"#, r#"[["Ctrl", "K"], ["Ctrl", "P"]]"#]
+    };
     assert_eq!(rows, [
-        r#"…|Go to File|[["⌘", "P"]]"#,
-        r#":|Go to Line/Column|[["⌃", "G"]]"#,
-        "::|Go to Offset|[]",
-        r#"@|Go to Symbol in Editor|[["⇧", "⌘", "O"]]"#,
-        "@:|Go to Symbol in Editor by Category|[]",
-        r#"#|Go to Symbol in Workspace|[["⌘", "T"]]"#,
-        r#">|Show and Run Commands|[["⇧", "⌘", "P"]]"#,
-        "debug |Start Debugging|[]",
-        r#"edt |Show All Opened Editors By Appearance|[["⌥", "⌘", "Tab"]]"#,
-        "edt active |Show Editors in Active Group by Most Recently Used|[]",
-        "edt mru |Show All Opened Editors By Most Recently Used|[]",
-        "term |Show All Opened Terminals|[]",
-        "view |Open View|[]",
+        format!("…|Go to File|{}", keys[0]),
+        format!(":|Go to Line/Column|{}", keys[1]),
+        "::|Go to Offset|[]".into(),
+        format!("@|Go to Symbol in Editor|{}", keys[2]),
+        "@:|Go to Symbol in Editor by Category|[]".into(),
+        format!("#|Go to Symbol in Workspace|{}", keys[3]),
+        format!(">|Show and Run Commands|{}", keys[4]),
+        "debug |Start Debugging|[]".into(),
+        format!("edt |Show All Opened Editors By Appearance|{}", keys[5]),
+        "edt active |Show Editors in Active Group by Most Recently Used|[]".into(),
+        "edt mru |Show All Opened Editors By Most Recently Used|[]".into(),
+        "term |Show All Opened Terminals|[]".into(),
+        "view |Open View|[]".into(),
     ]);
     cx.simulate_keystrokes("down enter");
     assert_eq!(picker(cx).0, ":", "accept shows the picked provider");

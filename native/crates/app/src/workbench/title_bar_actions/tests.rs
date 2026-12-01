@@ -79,7 +79,12 @@ fn the_title_bar_menus_toggle_the_command_center_and_the_layout_controls(cx: &mu
         let rows = input.order.iter().map(|row| &input.rows[*row]);
         (input.input_box.value.clone(), rows.map(|row| format!("{}|{}|{:?}", row.item.label, row.item.description.clone().unwrap_or_default(), row.item.keybinding)).collect::<Vec<_>>())
     });
-    assert_eq!(picker, (String::new(), vec![r#"Go to File||[["⌘", "P"]]"#.to_string(), r#"Show and Run Commands|>|[["⇧", "⌘", "P"]]"#.into(), r#"Go to Symbol in Editor|@|[["⇧", "⌘", "O"]]"#.into(), "Start Debugging|debug |[]".into(), "More|?|[]".into(), format!("notes.txt|{}|[]", dir.display())]));
+    let (go_to_file, commands, symbols) = if cfg!(target_os = "macos") {
+        (r#"[["⌘", "P"]]"#, r#"[["⇧", "⌘", "P"]]"#, r#"[["⇧", "⌘", "O"]]"#)
+    } else {
+        (r#"[["Ctrl", "P"]]"#, r#"[["Ctrl", "Shift", "P"]]"#, r#"[["Ctrl", "Shift", "O"]]"#)
+    };
+    assert_eq!(picker, (String::new(), vec![format!("Go to File||{go_to_file}"), format!("Show and Run Commands|>|{commands}"), format!("Go to Symbol in Editor|@|{symbols}"), "Start Debugging|debug |[]".into(), "More|?|[]".into(), format!("notes.txt|{}|[]", dir.display())]));
     cx.simulate_click(point(px(width / 2.), px(20.)), Modifiers::default());
     assert!(workbench.read_with(cx, |workbench, _| workbench.quick_inputs.current().is_some()), "a press in the quick input over the bar keeps it");
     cx.simulate_keystrokes("down enter");

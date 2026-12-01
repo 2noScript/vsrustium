@@ -599,7 +599,8 @@ mod tests {
         let item = |title: &str, checked: bool, keybinding: Option<&str>| (title.to_owned(), true, checked, keybinding.map(str::to_owned));
         let separator = ("---".to_owned(), false, false, None);
         let rest = [separator.clone(), item("Accounts", false, None), separator, item("Activity Bar Position >", false, None), item("Activity Bar Size >", false, None), item("Move Primary Side Bar Right", false, None)];
-        let containers = [item("Explorer", true, Some("⇧⌘E")), item("Search", true, Some("⇧⌘F")), item("Source Control", true, Some("⌃⇧G")), item("Run and Debug", true, Some("⇧⌘D")), item("Extensions", true, Some("⇧⌘X"))];
+        let keys = if cfg!(target_os = "macos") { ["⇧⌘E", "⇧⌘F", "⌃⇧G", "⇧⌘D", "⇧⌘X"] } else { ["Ctrl+Shift+E", "Ctrl+Shift+F", "Ctrl+Shift+G", "Ctrl+Shift+D", "Ctrl+Shift+X"] };
+        let containers = [item("Explorer", true, Some(keys[0])), item("Search", true, Some(keys[1])), item("Source Control", true, Some(keys[2])), item("Run and Debug", true, Some(keys[3])), item("Extensions", true, Some(keys[4]))];
         assert_eq!(right_click_activity_bar(&workbench, cx), [containers.as_slice(), rest.as_slice()].concat());
 
         workbench.update_in(cx, |workbench, window, cx| {

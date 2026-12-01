@@ -65,7 +65,9 @@ fn the_row_menu_enables_what_the_keybinding_allows() {
 
 #[test]
 fn copy_writes_the_user_settings_form_with_the_when_only_when_set() {
-    assert_eq!(copied_entry(&entry("cmd+k cmd+s", "", true, "Save")), "{\n  \"key\": \"cmd+k cmd+s\",\n  \"command\": \"workbench.action.files.save\"\n}");
+    // usLayoutResolvedKeybinding.ts `_getUserSettingsLabel`: the Meta key is `cmd`, `win` or `meta` by OS.
+    let meta = if cfg!(target_os = "macos") { "cmd" } else if cfg!(windows) { "win" } else { "meta" };
+    assert_eq!(copied_entry(&entry("cmd+k cmd+s", "", true, "Save")), format!("{{\n  \"key\": \"{meta}+k {meta}+s\",\n  \"command\": \"workbench.action.files.save\"\n}}"));
     assert!(copied_entry(&entry("cmd+s", "editorFocus", true, "Save")).ends_with("\"when\": \"editorFocus\"\n}"));
 }
 

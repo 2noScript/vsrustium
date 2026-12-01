@@ -131,7 +131,7 @@ fn the_sashes_resize_the_hover_until_its_next_result(cx: &mut TestAppContext) {
         (bounds.size.width + 2., bounds.size.height + 2.)
     };
     let drag = |cx: &mut gpui::VisualTestContext, sash: &'static str, by: gpui::Point<gpui::Pixels>| {
-        let from = cx.debug_bounds(sash).expect("the sash draws").center();
+        let from = cx.debug_bounds(sash).unwrap_or_else(|| panic!("{sash} draws")).center();
         cx.simulate_mouse_down(from, MouseButton::Left, Modifiers::none());
         cx.simulate_mouse_move(from + by, Some(MouseButton::Left), Modifiers::none());
         cx.simulate_mouse_up(from + by, MouseButton::Left, Modifiers::none());

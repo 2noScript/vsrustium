@@ -1115,9 +1115,10 @@ mod tests {
         assert!(help && view_focused);
         assert_eq!(lines[0], "The application is configured to never be optimized for usage with a Screen Reader.");
         assert_eq!(lines[2], "You are in a code editor.");
-        assert!(lines.iter().any(|line| line == "Go to Symbol (Shift+Command+O) to quickly navigate between symbols in the current file."), "{lines:#?}");
+        let (go_to_symbol, alt) = if cfg!(target_os = "macos") { ("Shift+Command+O", "Option") } else { ("Control+Shift+O", "Alt") };
+        assert!(lines.iter().any(|line| *line == format!("Go to Symbol ({go_to_symbol}) to quickly navigate between symbols in the current file.")), "{lines:#?}");
         assert!(lines.iter().any(|line| line.contains("(unassigned keybinding)")));
-        assert_eq!(lines.last().unwrap(), "Configure keybindings for commands that already have assignments (Option+A).");
+        assert_eq!(*lines.last().unwrap(), format!("Configure keybindings for commands that already have assignments ({alt}+A)."));
         cx.simulate_keystrokes("down down end");
         assert_eq!(state(cx).0.unwrap().2, Position::new(2, "You are in a code editor.".chars().count()));
         cx.simulate_keystrokes("escape");

@@ -69,7 +69,8 @@ fn a_notebook_shown_as_repl_executes_its_last_cell(cx: &mut TestAppContext) {
     workbench.update(cx, |workbench, _| workbench.load_keybindings(crate::keybindings::default_keybindings(&[]), dir.join("User/keybindings.json")));
     assert_eq!(hint(cx), Some(vec!["Enter".to_owned()]));
     workbench.update(cx, |workbench, _| workbench.update_setting("interactiveWindow.executeWithShiftEnter", json!(true)));
-    assert_eq!(hint(cx), Some(vec!["⇧".to_owned(), "Enter".to_owned()]));
+    let shift = if cfg!(target_os = "macos") { "⇧" } else { "Shift" };
+    assert_eq!(hint(cx), Some(vec![shift.to_owned(), "Enter".to_owned()]));
     workbench.update(cx, |workbench, _| workbench.update_setting("interactiveWindow.executeWithShiftEnter", json!(false)));
 
     run(&workbench, "type", vec![json!({ "text": "1+1" })], cx);
