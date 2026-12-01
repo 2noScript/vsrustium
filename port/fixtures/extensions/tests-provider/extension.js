@@ -1,5 +1,6 @@
 // Each `test('name', ...)` line of a *.test.js file is one test; a test whose line says `fail` fails, with a
-// diffable message when the line also has `expected "..." actual "..."` (JSON strings).
+// diffable message when the line also has `expected "..." actual "..."` (JSON strings), a markdown one when it has
+// `markdown "..."`.
 const vscode = require('vscode');
 
 exports.activate = async function (context) {
@@ -25,9 +26,10 @@ exports.activate = async function (context) {
 				test.range = new vscode.Range(index, 0, index, line.length);
 				if (line.includes('fail')) {
 					const diff = /expected (".*") actual (".*")/.exec(line);
+					const markdown = /markdown (".*")/.exec(line);
 					failing.set(test.id, diff
 						? vscode.TestMessage.diff('Expected values to be strictly equal', JSON.parse(diff[1]), JSON.parse(diff[2]))
-						: new vscode.TestMessage(`${match[1]} failed`));
+						: new vscode.TestMessage(markdown ? new vscode.MarkdownString(JSON.parse(markdown[1])) : `${match[1]} failed`));
 				}
 				item.children.add(test);
 			}

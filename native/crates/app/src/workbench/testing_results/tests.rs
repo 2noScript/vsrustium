@@ -60,6 +60,22 @@ fn an_opened_plain_text_message_shows_in_a_read_only_code_editor(cx: &mut TestAp
     });
 }
 
+/// testResultsOutput.ts `MarkdownTestMessagePeek`: an opened markdown message renders its markdown, without an editor.
+#[gpui::test]
+fn an_opened_markdown_message_renders_its_markdown(cx: &mut TestAppContext) {
+    let (workbench, cx, _host) = workbench_with_tests("test-results-markdown", TESTS, cx);
+    workbench.update_in(cx, |workbench, _, _| {
+        add_results(workbench);
+        workbench.testing.results[0].append_message("c\0f\0b", "t1", json!({ "type": 0, "message": { "value": "The **sum**", "isTrusted": false }, "expected": null, "actual": null, "contextValue": null, "location": null }));
+        workbench.open_results_element(&ResultsElement::Message { result: "r1".into(), task: 0, test: "c\0f\0b".into(), message: 1 });
+        assert_eq!(workbench.markdown_message().map(|markdown| markdown.value), Some("The **sum**"));
+        assert!(workbench.message_editor().is_none());
+        let label = workbench.results_label(&ResultsElement::Message { result: "r1".into(), task: 0, test: "c\0f\0b".into(), message: 1 }).0;
+        assert_eq!(label, "The sum", "the row shows the rendered text");
+        workbench.open_results_element(&ResultsElement::Message { result: "r1".into(), task: 0, test: "c\0f\0b".into(), message: 0 });
+        assert!(workbench.markdown_message().is_none());
+    });
+}
 /// testResultsOutput.ts `DiffContentProvider`: an opened diffable message shows its expected and actual models side by
 /// side in an embedded diff editor, with line numbers when a side is multiline; a plain text message replaces it.
 #[gpui::test]

@@ -10,11 +10,13 @@ use serde_json::{Value, json};
 
 use super::Workbench;
 use super::hover::{HoverContent, HoverOptions};
+use super::markdown_view::MarkdownStyle;
 use super::testing_item_menu::result_state_context;
 use super::testing_view::state_icon;
 use crate::commands::Outcome;
 use crate::diff_editor::{DIFF_EDITOR_SCHEME, DiffInput, Side};
 use crate::editor::{TEST_RESULTS_GROUP, TextDocument};
+use crate::markdown::MarkdownString;
 use crate::menus::{MenuAction, MenuId, menu_actions, menu_group_actions};
 use crate::testing::{GROUP_DEBUG, GROUP_RUN, ResultState, TEST_DATA_SCHEME, TestResult, parent_id};
 
@@ -331,7 +333,12 @@ impl Workbench {
             }
             ResultsElement::Message { result, task, test, message } => {
                 let result = self.result_by_id(result).expect("rows come from the results");
-                let text = message_text(&result.items[test].tasks[*task].messages[*message]);
+                // testTypes.ts `renderTestMessageAsText`: a markdown message by `renderAsPlaintext`.
+                let message = &result.items[test].tasks[*task].messages[*message];
+                let text = match message["message"].is_object() {
+                    true => crate::markdown::plain_text(&crate::markdown::parse(&MarkdownString::from_value(&message["message"]))),
+                    false => message_text(message).to_owned(),
+                };
                 let lines = text.trim_end().matches('\n').count();
                 let description = match lines {
                     0 => None,
@@ -663,6 +670,13 @@ impl Workbench {
         Some(div().h(px(height)).relative().child(label))
     }
 
+    /// MarkdownTestMessagePeek `update`: the opened message's markdown, when it is neither a string nor diffable.
+    pub(super) fn markdown_message(&self) -> Option<MarkdownString<'_>> {
+        let Some(InspectSubject::Message { result, task, test, message }) = &self.testing_view.results_subject else { return None };
+        let message = &self.result_by_id(result)?.items[test].tasks[*task].messages[*message];
+        (message["message"].is_object() && !is_diffable(message)).then(|| MarkdownString::from_value(&message["message"]))
+    }
+
     /// The tab of the opened message's code or diff editor, while it shows that message.
     fn message_editor(&self) -> Option<&crate::editor::OpenEditor> {
         let Some(InspectSubject::Message { result, task, test, message }) = &self.testing_view.results_subject else { return None };
@@ -811,6 +825,14 @@ impl Workbench {
             let floating = self.results_floating_button(window, cx);
             // callStackWidget.ts hosts the message in a list row, so the pane's list row inset applies.
             return div().id("test-results-output").flex_1().min_w_0().relative().px(px(self.pane_row_inset())).flex().flex_col().child(editor).children(floating);
+        }
+        if let Some(markdown) = self.markdown_message() {
+            let blocks = crate::markdown::parse(&markdown);
+            // `line-height: normal` of the 13px system font.
+            let style = MarkdownStyle { font_size: 13., line_height: 15., foreground: self.color("foreground"), action_handler: None, code_foreground: None, code_background: None };
+            // testing.css `.preview-text`: 8px 12px 8px 20px of padding; paragraphs 1em apart, none at the ends.
+            let text = self.markdown_blocks("test-results-markdown", &blocks, style, "", cx).gap(px(13.)).pt(px(8.)).pr(px(12.)).pb(px(8.)).pl(px(20.));
+            return div().id("test-results-output").flex_1().min_w_0().relative().overflow_y_scroll().px(px(self.pane_row_inset())).child(text).children(self.results_floating_button(window, cx));
         }
         let content = div().id("test-results-output").flex_1().min_w_0().relative().overflow_y_scroll().p(px(8.)).font_family("Menlo").text_size(px(12.)).flex().flex_col();
         let text = self.testing_view.results_subject.as_ref().and_then(|subject| self.subject_text(subject));
