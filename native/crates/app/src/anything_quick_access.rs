@@ -204,7 +204,7 @@ pub fn absolute_path_result(query: &PreparedQuery, home: &str) -> Option<PathBuf
         return None;
     }
     let path = PathBuf::from(untildify(&query.piece.original, home));
-    (path.is_absolute() && path.is_file()).then(|| match_filename_casing(&path))
+    (path.is_absolute() && files::unc::is_unc_access_allowed(&path) && path.is_file()).then(|| match_filename_casing(&path))
 }
 
 /// `getRelativePathFileResults`: a query naming an existing file relative to a workspace folder finds it even

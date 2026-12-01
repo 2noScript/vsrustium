@@ -63,6 +63,23 @@ fn a_trailing_separator_opens_the_file_at_its_start() {
     assert_eq!(extract_range_from_filter("main.ts:", &[]), Some(("main.ts".into(), range(1, 1, 1, 1))));
 }
 
+/// `//var/...` is `/var/...` on macOS and Linux, and a path on UNC host `var` to the check.
+#[cfg(unix)]
+#[test]
+fn an_absolute_path_on_a_refused_unc_host_is_not_probed() {
+    let dir = std::env::temp_dir().join(format!("quick-access-unc-{}", std::process::id()));
+    std::fs::create_dir_all(&dir).unwrap();
+    std::fs::write(dir.join("a.ts"), "").unwrap();
+    let query = prepare_query(&format!("/{}", dir.join("a.ts").display()));
+    let host = dir.components().nth(1).unwrap().as_os_str().to_str().unwrap().to_owned();
+    files::unc::restrict_unc_access_on_this_thread(Some(&[]));
+    assert_eq!(absolute_path_result(&query, "/home"), None);
+    files::unc::restrict_unc_access_on_this_thread(Some(&[&host]));
+    assert!(absolute_path_result(&query, "/home").is_some());
+    files::unc::restrict_unc_access_on_this_thread(None);
+    std::fs::remove_dir_all(&dir).unwrap();
+}
+
 fn entries(root: &str, relative: &[&str]) -> Vec<FileEntry> {
     relative.iter().map(|path| FileEntry { relative_path: path.to_string(), path: Path::new(root).join(path) }).collect()
 }

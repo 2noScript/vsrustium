@@ -27,7 +27,8 @@ pub enum Openable {
 
 impl Openable {
     pub(super) fn of(path: PathBuf) -> Openable {
-        match path.is_dir() || path.extension().is_some_and(|extension| extension == "code-workspace") {
+        let folder = files::unc::is_unc_access_allowed(&path) && path.is_dir();
+        match folder || path.extension().is_some_and(|extension| extension == "code-workspace") {
             true => Openable::Workspace(path),
             false => Openable::File(path),
         }
@@ -117,6 +118,10 @@ impl Workbench {
         let mut files = FilesToOpen::default();
         let mut workspaces = Vec::new();
         for openable in openables {
+            if !files::unc::is_unc_access_allowed(openable.path()) {
+                self.confirm_unc_host(openable.path().to_path_buf(), at, force_new_window, window, cx);
+                continue;
+            }
             if !openable.path().exists() {
                 let detail = format!("The path '{}' does not exist on this computer.", path_label(openable.path(), None));
                 let _ = dialog::show_message_box(window, crate::dialog::InTests::Show, PromptLevel::Info, "Path does not exist", Some(&detail), &["OK"], None, cx);
@@ -160,6 +165,41 @@ impl Workbench {
         }
         cx.notify();
         opened
+    }
+
+    /// windowsMainService.ts `onUNCHostNotAllowed`: Allow opens the path with its host allowed for this session, and
+    /// with the checkbox in `security.allowedUNCHosts` too; Learn More shows the dialog again.
+    fn confirm_unc_host(&mut self, path: PathBuf, at: Option<(u32, u32)>, force_new_window: bool, window: &mut Window, cx: &mut Context<Self>) {
+        let host = files::unc::unc_host(&path.to_string_lossy().replace('/', "\\")).unwrap_or_default().to_owned();
+        let message = format!("The host '{host}' was not found in the list of allowed hosts. Do you want to allow it anyway?");
+        let detail = format!("The path '{}' uses a host that is not allowed. Unless you trust the host, you should press 'Cancel'", path_label(&path, None));
+        let checkbox = format!("Permanently allow host '{host}'");
+        cx.spawn_in(window, async move |workbench, cx| {
+            loop {
+                let Ok(answer) = workbench.update_in(cx, |_, window, cx| dialog::show_message_box(window, crate::dialog::InTests::Show, PromptLevel::Warning, &message, Some(&detail), &["Allow", "Learn More", "Cancel"], Some(&checkbox), cx)) else { return };
+                let Ok((button, permanently)) = answer.await else { return };
+                match button {
+                    0 => break drop(workbench.update_in(cx, |workbench, window, cx| workbench.allow_unc_host(&host, permanently, Openable::of(path), at, force_new_window, window, cx))),
+                    1 => drop(cx.update(|_, cx| cx.open_url("https://aka.ms/vscode-windows-unc"))),
+                    _ => break,
+                }
+            }
+        })
+        .detach();
+    }
+
+    /// window.ts `vscode:configureAllowedUNCHost` for the permanent allow, Windows only.
+    #[allow(clippy::too_many_arguments)]
+    fn allow_unc_host(&mut self, host: &str, permanently: bool, openable: Openable, at: Option<(u32, u32)>, force_new_window: bool, window: &mut Window, cx: &mut Context<Self>) {
+        files::unc::add_unc_host_to_allowlist(host);
+        if permanently && cfg!(windows) {
+            let mut hosts: Vec<Value> = self.setting("security.allowedUNCHosts").as_array().cloned().unwrap_or_default();
+            if !hosts.iter().any(|allowed| allowed == host) {
+                hosts.push(host.into());
+                self.update_user_setting("security.allowedUNCHosts", Value::Array(hosts));
+            }
+        }
+        self.open_window(vec![openable], at, force_new_window, window, cx);
     }
 
     /// windowActions.ts `OpenRecentAction`: the recent folders and workspaces, then the recent files.

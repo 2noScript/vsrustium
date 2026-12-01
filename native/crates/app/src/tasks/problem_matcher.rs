@@ -672,7 +672,7 @@ pub fn resource(file: &str, matcher: &ProblemMatcher) -> PathBuf {
     let path = match matcher.file_location {
         FileLocation::Absolute => PathBuf::from(file),
         FileLocation::Relative => relative().unwrap_or_else(|| PathBuf::from(file)),
-        FileLocation::AutoDetect => relative().filter(|path| path.exists()).unwrap_or_else(|| PathBuf::from(file)),
+        FileLocation::AutoDetect => relative().filter(|path| files::unc::is_unc_access_allowed(path) && path.exists()).unwrap_or_else(|| PathBuf::from(file)),
         FileLocation::Search => matcher.search_include.iter().find_map(|dir| search(Path::new(dir), file, &matcher.search_exclude)).unwrap_or_else(|| PathBuf::from(file)),
     };
     normalize(&Path::new("/").join(path))
@@ -680,7 +680,7 @@ pub fn resource(file: &str, matcher: &ProblemMatcher) -> PathBuf {
 
 /// `searchForFileLocation`: the first file under `dir` whose path ends with `file`, files before subfolders.
 fn search(dir: &Path, file: &str, exclude: &[String]) -> Option<PathBuf> {
-    if exclude.iter().any(|excluded| Path::new(excluded) == dir) {
+    if exclude.iter().any(|excluded| Path::new(excluded) == dir) || !files::unc::is_unc_access_allowed(dir) {
         return None;
     }
     let mut subdirs = Vec::new();
@@ -782,6 +782,28 @@ mod tests {
         assert_eq!(found[0].resource, PathBuf::from("/c.txt"));
         assert_eq!(found[0].marker["endColumn"], json!((1u64 << 31) - 1));
         assert_eq!(found[0].marker["message"], "bad");
+    }
+
+    /// `//var/...` is `/var/...` on macOS and Linux, and a folder on UNC host `var` to the check.
+    #[cfg(unix)]
+    #[test]
+    fn a_search_or_autodetect_folder_on_a_refused_unc_host_is_not_probed() {
+        let dir = std::env::temp_dir().join(format!("problem-matcher-unc-{}", std::process::id()));
+        std::fs::create_dir_all(dir.join("src")).unwrap();
+        std::fs::write(dir.join("src/a.ts"), "").unwrap();
+        let unc = format!("/{}", dir.display());
+        let host = dir.components().nth(1).unwrap().as_os_str().to_str().unwrap().to_owned();
+        let registry = Registry::new(&[]);
+        let search = registry.parse(&json!({ "owner": "x", "fileLocation": ["search", { "include": [unc] }], "pattern": { "regexp": "^(.*):(\\d+): (.*)$", "message": 3 } }), &mut Messages::new()).unwrap();
+        let auto = registry.parse(&json!({ "owner": "x", "fileLocation": ["autoDetect", unc], "pattern": { "regexp": "^(.*):(\\d+): (.*)$", "message": 3 } }), &mut Messages::new()).unwrap();
+        files::unc::restrict_unc_access_on_this_thread(Some(&[]));
+        assert_eq!(run(&search, &["a.ts:1: bad"])[0].resource, PathBuf::from("/a.ts"));
+        assert_eq!(run(&auto, &["src/a.ts:1: bad"])[0].resource, PathBuf::from("/src/a.ts"));
+        files::unc::restrict_unc_access_on_this_thread(Some(&[&host]));
+        assert_eq!(run(&search, &["a.ts:1: bad"])[0].resource, dir.join("src/a.ts"));
+        assert_eq!(run(&auto, &["src/a.ts:1: bad"])[0].resource, dir.join("src/a.ts"));
+        files::unc::restrict_unc_access_on_this_thread(None);
+        std::fs::remove_dir_all(&dir).unwrap();
     }
 
     /// problemMatcher.test.ts ProblemPatternParser cases, and the registries' extension messages.

@@ -70,6 +70,10 @@ impl CommandLine {
                 false => (arg.clone(), None, None),
             };
             let path = cwd.join(path);
+            if let Err(error) = files::unc::check_unc_access(&path) {
+                eprintln!("[windows] Invalid path provided: {}, {error}", path.display());
+                continue;
+            }
             let openable = if path.exists() { Openable::of(path) } else { Openable::File(path) };
             match openable {
                 Openable::Workspace(path) if args.flag("add") && path.is_dir() => command_line.folders_to_add.push(path),

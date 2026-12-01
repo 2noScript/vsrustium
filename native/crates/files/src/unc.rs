@@ -16,10 +16,11 @@ pub fn unc_host_allowlist() -> Vec<String> {
 
 /// `addUNCHostToAllowlist`: Windows only, lowercased (UNC hosts are case-insensitive).
 pub fn add_unc_host_to_allowlist(host: &str) {
-    if !cfg!(windows) {
+    let host = host.to_lowercase();
+    let added_on_this_thread = THREAD_ALLOWLIST.with_borrow_mut(|allowlist| allowlist.as_mut().map(|allowlist| allowlist.push(host.clone())).is_some());
+    if added_on_this_thread || !cfg!(windows) {
         return;
     }
-    let host = host.to_lowercase();
     let mut allowlist = ALLOWLIST.lock().unwrap();
     if !allowlist.contains(&host) {
         allowlist.push(host);
@@ -79,19 +80,28 @@ pub fn is_path_allowed_by_unc_host_allowlist(path: &str, allowed_hosts: &[String
 }
 
 /// `isUNCAccessAllowed`.
-pub fn is_unc_access_allowed(path: &str) -> bool {
-    is_unc_access_restrictions_disabled() || unc_access_error(path, &unc_host_allowlist()).is_none()
+pub fn is_unc_access_allowed(path: &Path) -> bool {
+    check_unc_access(path).is_ok()
 }
 
 /// The error Electron's `fs` throws for a path `is_unc_access_allowed` refuses.
 pub fn check_unc_access(path: &Path) -> std::io::Result<()> {
-    if is_unc_access_restrictions_disabled() {
+    let Some(allowlist) = THREAD_ALLOWLIST.with_borrow(Clone::clone).or_else(|| (!is_unc_access_restrictions_disabled()).then(unc_host_allowlist)) else {
         return Ok(());
-    }
-    match unc_access_error(&path.to_string_lossy(), &unc_host_allowlist()) {
+    };
+    match unc_access_error(&path.to_string_lossy(), &allowlist) {
         Some(message) => Err(std::io::Error::new(std::io::ErrorKind::PermissionDenied, message)),
         None => Ok(()),
     }
+}
+
+thread_local! {
+    static THREAD_ALLOWLIST: std::cell::RefCell<Option<Vec<String>>> = const { std::cell::RefCell::new(None) };
+}
+
+/// For tests on any OS: Windows' restrictions with `allowlist` on this thread, `None` back to the process's.
+pub fn restrict_unc_access_on_this_thread(allowlist: Option<&[&str]>) {
+    THREAD_ALLOWLIST.set(allowlist.map(|hosts| hosts.iter().map(|host| host.to_lowercase()).collect()));
 }
 
 /// diskFileSystemProvider.ts `toFileSystemProviderError` of `ERR_UNC_HOST_NOT_ALLOWED`.

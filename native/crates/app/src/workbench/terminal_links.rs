@@ -335,7 +335,7 @@ fn link_at(text: &str, index: usize, cwd: &Path, home: Option<&Path>) -> Option<
             (Some(rest), Some(home)) => home.join(rest),
             _ => cwd.join(raw),
         };
-        if !path.is_file() {
+        if !files::unc::is_unc_access_allowed(&path) || !path.is_file() {
             return None;
         }
         let (line, column) = parsed.suffix.map_or((None, None), |suffix| (suffix.row, suffix.col));
@@ -358,6 +358,23 @@ mod tests {
         assert_eq!(link_at(text, 32, &dir, None), Some((TerminalLink::File { path: dir.join("src/main.rs"), line: Some(12), column: Some(5) }, 30..46)));
         assert_eq!(link_at(text, 52, &dir, None), None);
         assert_eq!(link_at(text, 0, &dir, None), None);
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
+
+    /// `//var/...` is `/var/...` on macOS and Linux, and a path on UNC host `var` to the check.
+    #[cfg(unix)]
+    #[test]
+    fn a_file_on_a_refused_unc_host_is_not_probed() {
+        let dir = std::env::temp_dir().join(format!("terminal-links-unc-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        std::fs::write(dir.join("main.rs"), "fn main() {}\n").unwrap();
+        let text = format!("/{}", dir.join("main.rs").display());
+        let host = dir.components().nth(1).unwrap().as_os_str().to_str().unwrap().to_owned();
+        files::unc::restrict_unc_access_on_this_thread(Some(&[]));
+        assert_eq!(link_at(&text, 3, Path::new("/"), None), None);
+        files::unc::restrict_unc_access_on_this_thread(Some(&[&host]));
+        assert!(link_at(&text, 3, Path::new("/"), None).is_some());
+        files::unc::restrict_unc_access_on_this_thread(None);
         std::fs::remove_dir_all(&dir).unwrap();
     }
 

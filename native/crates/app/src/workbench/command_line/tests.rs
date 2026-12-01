@@ -30,6 +30,60 @@ fn command_line(args: &[&str], cwd: &Path) -> CommandLine {
     CommandLine::from_args(&argv::parse_and_validate(&args).unwrap().0, cwd)
 }
 
+/// `//var/...` is `/var/...` on macOS and Linux, and a path on UNC host `var` to the check.
+#[cfg(unix)]
+fn on_unc_host(path: &Path) -> (PathBuf, String) {
+    (PathBuf::from(format!("/{}", path.display())), path.components().nth(1).unwrap().as_os_str().to_str().unwrap().to_owned())
+}
+
+#[cfg(unix)]
+#[test]
+fn a_command_line_path_on_a_refused_unc_host_is_left_out() {
+    let dir = std::env::temp_dir().join(format!("code-gpui-cli-unc-{}", std::process::id()));
+    std::fs::create_dir_all(&dir).unwrap();
+    std::fs::write(dir.join("a.txt"), "").unwrap();
+    let (unc, host) = on_unc_host(&dir.join("a.txt"));
+    files::unc::restrict_unc_access_on_this_thread(Some(&[]));
+    assert!(command_line(&[unc.to_str().unwrap()], &dir).files.open.is_empty());
+    files::unc::restrict_unc_access_on_this_thread(Some(&[&host]));
+    assert_eq!(command_line(&[unc.to_str().unwrap()], &dir).files.open.len(), 1);
+    files::unc::restrict_unc_access_on_this_thread(None);
+    std::fs::remove_dir_all(&dir).unwrap();
+}
+
+/// windowsMainService.ts `onUNCHostNotAllowed`: Cancel opens nothing, Learn More asks again, Allow opens the path.
+#[cfg(unix)]
+#[gpui::test]
+fn a_path_on_a_refused_unc_host_asks_before_it_opens(cx: &mut TestAppContext) {
+    let (dir, workbench, cx) = workbench_in("unc", cx);
+    let (unc, host) = on_unc_host(&dir.join("a.txt"));
+    files::unc::restrict_unc_access_on_this_thread(Some(&[]));
+    workbench.update_in(cx, |workbench, window, cx| {
+        workbench.update_user_setting("window.dialogStyle", "custom".into());
+        workbench.open_window(vec![super::super::workspace_actions::Openable::of(unc.clone())], None, false, window, cx)
+    });
+    cx.run_until_parked();
+    let shown = |cx: &mut VisualTestContext| workbench.read_with(cx, |workbench, _| workbench.dialogs.iter().map(|shown| shown.dialog.message.clone()).collect::<Vec<_>>());
+    assert_eq!(shown(cx), [format!("The host '{host}' was not found in the list of allowed hosts. Do you want to allow it anyway?")]);
+    workbench.update(cx, |workbench, cx| workbench.close_custom_dialog(2, cx));
+    cx.run_until_parked();
+    assert!(shown(cx).is_empty());
+    assert!(workbench.read_with(cx, |workbench, _| workbench.editors.active().is_none()));
+
+    workbench.update_in(cx, |workbench, window, cx| workbench.open_window(vec![super::super::workspace_actions::Openable::of(unc.clone())], None, false, window, cx));
+    cx.run_until_parked();
+    workbench.update(cx, |workbench, cx| workbench.close_custom_dialog(1, cx));
+    cx.run_until_parked();
+    assert_eq!(shown(cx).len(), 1, "Learn More shows the dialog again");
+    workbench.update(cx, |workbench, cx| workbench.close_custom_dialog(0, cx));
+    cx.run_until_parked();
+    assert!(shown(cx).is_empty());
+    assert_eq!(workbench.read_with(cx, |workbench, _| workbench.editors.active().unwrap().document().path.clone()), unc);
+    assert!(files::unc::is_unc_access_allowed(&unc));
+    files::unc::restrict_unc_access_on_this_thread(None);
+    std::fs::remove_dir_all(&dir).unwrap();
+}
+
 fn open(workbench: &gpui::Entity<Workbench>, cx: &mut VisualTestContext, command_line: CommandLine) {
     workbench.update_in(cx, |workbench, window, cx| workbench.open_command_line_files(command_line.files, None, window, cx));
     cx.run_until_parked();
