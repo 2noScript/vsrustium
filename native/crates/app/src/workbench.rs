@@ -1314,10 +1314,9 @@ impl Workbench {
     }
 
     /// The command center's Go Back and Go Forward (`MenuId.CommandCenter` orders 1 and 2): enabled by their
-    /// `canNavigateBack`/`canNavigateForward` precondition, pointer only then (actionbar.css `.disabled`). modernUI
-    /// commandCenter.css keeps both states in `commandCenter.foreground`.
+    /// `canNavigateBack`/`canNavigateForward` precondition, pointer only then (actionbar.css `.disabled`).
     fn navigation_button(&self, icon: &'static str, title: &'static str, command: &'static str, enabled: bool, cx: &mut Context<Self>) -> Stateful<Div> {
-        self.icon(icon, 22., 16., self.color("commandCenter.foreground"))
+        self.icon(icon, 22., 16., self.navigation_icon_color(enabled))
             .id(command)
             .rounded(px(4.))
             .when(enabled, |button| {
@@ -1327,6 +1326,12 @@ impl Workbench {
             })
             .on_mouse_down(MouseButton::Right, cx.listener(show_command_center_context_menu))
             .child(self.action_hover(title, command, HoverOptions::instant()))
+    }
+
+    /// The codicon is the label's `::before`: modernUI commandCenter.css colors the label in
+    /// `commandCenter.foreground`, but actionbar.css's `.disabled .action-label:not(.icon)::before` wins on the glyph.
+    fn navigation_icon_color(&self, enabled: bool) -> Rgba {
+        self.color(if enabled { "commandCenter.foreground" } else { "disabledForeground" })
     }
 
     /// The window's title bar; an editor window's has its compact mode and always on top toggles in place of the
