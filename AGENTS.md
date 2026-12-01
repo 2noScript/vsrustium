@@ -7,6 +7,13 @@ The port's state, about 1 MB: search it with `rg`, never read it whole.
 - `port/ledger.md`, the one source of truth. Work table: decisions, milestones with their "done when" checks and status. Units table: one row per upstream unit with its milestone, status, open gaps and the narrowest check that proves it (`rg -n '^\| workbench/contrib/scm ' port/ledger.md`). A gap leaves its cell and an item turns `done` in the commit that closes it; `bun port/tools/ledger-check.ts` checks the two tables agree.
 - `port/notes.md`: decisions, traps and findings per milestone, reached from the ledger rows (`rg -n '^## ' port/notes.md` lists its sections).
 
+How the code is built, read before the first edit in an area:
+
+- `ARCHITECTURE.md`: the crates, the processes, the path of a key and of a frame, the invariants. Read it before a change that crosses a module or adds one.
+- `docs/README.md`: the index of the area documents (workbench, editor, extension host, testing) and the list of areas that have none.
+- `docs/memory-safety.md`: read before a change to `unsafe` code, FFI, a raw pointer or a `Send`/`Sync` impl.
+- `docs/performance.md`: read before a change to a `render`, `key_context`, a list row, tokenization or startup.
+
 Rules:
 
 - Port 1:1: match upstream 1.148.0's behavior, look and tests, citing the upstream file. A difference is a decision in `port/notes.md` or a ledger row that is not `verified`.
@@ -15,3 +22,7 @@ Rules:
 - UI labels use title-style capitalization, as upstream's.
 - The repository is public: no credentials, personal data or internal links in code, commits or docs.
 - Remove temporary files and scripts made while working.
+- `unsafe` only in `app` and `exthost`, each block under a `// SAFETY:` comment that names the fact it relies on, its file a row of the inventory in `docs/memory-safety.md`. The check: `cargo clippy -p app -p exthost --all-targets -- -A clippy::all`.
+- No I/O and no work in proportion to the whole document or tree on the main thread in a hot path. A change to a hot path reports the numbers of its gate (`docs/performance.md`) from before and after.
+- Before writing a piece that is new to the project from scratch, read how 2 or 3 open-source projects do it, and name them with the choice in `port/notes.md`.
+- Documents cite code as a path plus a symbol, never a line number. After a rename, a move or a deleted symbol: `bun port/tools/docs-check.ts`.

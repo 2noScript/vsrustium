@@ -16,6 +16,13 @@ native/target/release/vsrustium
 
 `port/tools/package-app` (macOS) and `port/tools/package-linux` make the release app; their headers list the options. Run `port/tools/build-exthost` again after a change to `port/patches/` or `port/product.json`.
 
+## How the code is built
+
+- [ARCHITECTURE.md](ARCHITECTURE.md) is the map: the crates, the processes, the path of a key and of a frame, and the invariants. Read it first.
+- [docs/](docs/README.md) goes one level deeper per area: the [workbench](docs/workbench.md), the [editor](docs/editor.md), the [extension host](docs/extension-host.md) and [testing](docs/testing.md). Its index lists the areas that have no document yet.
+- [docs/memory-safety.md](docs/memory-safety.md) has the rules for `unsafe` code and the inventory of every file that has it.
+- [docs/performance.md](docs/performance.md) has the budgets, the rules for hot paths and the gates.
+
 ## How work is tracked
 
 - `port/ledger.md` is the one source of truth. The Work table holds decisions and milestones with their "done when" checks. The Units table has one row per upstream folder, with its status, open gaps and the narrowest check that proves it. Search it, it is large: `rg -n '^\| workbench/contrib/scm ' port/ledger.md`.
@@ -27,6 +34,8 @@ native/target/release/vsrustium
 - Match upstream 1.148.0: its behavior, look and tests. Cite the upstream file the change follows. A deliberate difference is a decision in `port/notes.md`.
 - A fix comes with a test that fails without it (`cargo test -p app <name>`).
 - A UI change comes with a side-by-side check against VS Code: `port/tools/pixel-check` for still windows, `port/tools/ui-pair` for states reached by clicks and keys.
+- An `unsafe` block has a `// SAFETY:` comment and its file a row in the inventory of [docs/memory-safety.md](docs/memory-safety.md). `cargo clippy -p app -p exthost --all-targets -- -A clippy::all` fails without the comment, `bun port/tools/docs-check.ts` without the row.
+- A change to a hot path comes with the numbers of its gate from before and after ([docs/performance.md](docs/performance.md)).
 - Commits follow [Conventional Commits](https://www.conventionalcommits.org): `fix(titlebar): draw disabled Go Back in disabledForeground`.
 - Markdown: one paragraph per source line, no hard wrapping. UI labels use title-style capitalization, as upstream's.
 
