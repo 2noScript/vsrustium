@@ -5836,14 +5836,14 @@ mod tests {
                 _window: &mut Window,
                 _cx: &mut Context<Self>,
             ) -> impl IntoElement {
-                // 4.25px of padding snaps to 4px in layout, so a 42px child
+                // 4.2px of padding snaps to 4px in layout, so a 42px child
                 // fits the 50px box exactly.
                 div().size_full().child(
                     div()
                         .id("container")
                         .h(px(50.))
                         .w(px(100.))
-                        .py(px(4.25))
+                        .py(px(4.2))
                         .overflow_y_scroll()
                         .track_scroll(&self.scroll_handle)
                         .child(div().w_full().h(px(42.))),

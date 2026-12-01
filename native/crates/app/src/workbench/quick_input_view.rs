@@ -434,7 +434,8 @@ impl Workbench {
     /// is behind it, inside a 1px border with `radius` corners. Without glass the solid surface color.
     pub(super) fn frosted_glass(&self, surface: &str, radius: f32) -> impl IntoElement {
         let mut color = self.color(surface);
-        if self.frosted_glass_enabled() {
+        let glass = self.frosted_glass_enabled();
+        if glass {
             color.a *= self.frosted_glass_opacity();
         }
         canvas(
@@ -442,9 +443,10 @@ impl Workbench {
             move |bounds, _, window, _| {
                 // Inside the 1px border, so the corners follow the padding box.
                 let radii = gpui::Corners::all(px(radius - 1.));
-                // shortcut: gpui-fast has no backdrop blur (Wu's `paint_backdrop_blur`), so the glass tint paints over an
-                // unblurred backdrop; port the blur to restore it (port/notes.md "GPUI on gpui-fast").
-                window.paint_quad(gpui::fill(bounds, color).corner_radii(radii));
+                match glass {
+                    true => window.paint_backdrop_blur(bounds, radii, px(12.), color),
+                    false => window.paint_quad(gpui::fill(bounds, color).corner_radii(radii)),
+                }
             },
         )
         .absolute()

@@ -5187,6 +5187,32 @@ impl Window {
         )
     }
 
+    /// Blur everything already painted beneath `bounds`, then paint `tint` over it; both take the rounded clip together.
+    /// Content painted afterwards stays sharp. Only Metal reads the backdrop: elsewhere, and inside a layer, whose
+    /// tiles do not hold what is under it, the tint is painted as a plain quad.
+    pub fn paint_backdrop_blur(
+        &mut self,
+        bounds: Bounds<Pixels>,
+        corner_radii: Corners<Pixels>,
+        blur_radius: Pixels,
+        tint: impl Into<Hsla>,
+    ) {
+        self.invalidator.debug_assert_paint();
+        if !cfg!(target_os = "macos") || !self.next_frame.scene.fast_top_level() {
+            self.paint_quad(fill(bounds, tint.into()).corner_radii(corner_radii));
+            return;
+        }
+        let scale_factor = self.scale_factor();
+        let sprite = crate::fast::backdrop::sprite(
+            bounds.scale(scale_factor),
+            self.content_mask().scale(scale_factor),
+            corner_radii.scale(scale_factor),
+            blur_radius.scale(scale_factor),
+            tint.into(),
+        );
+        self.next_frame.scene.insert_primitive(sprite);
+    }
+
     /// Paint one or more quads into the scene for the next frame at the current stacking context.
     /// Quads are colored rectangular regions with an optional background, border, and corner radius.
     /// see [`fill`], [`outline`], and [`quad`] to construct this type.
@@ -5938,6 +5964,13 @@ impl Window {
         let snapped_offset = self.pixel_snap_point(self.element_offset());
         bounds.origin += snapped_offset;
         bounds
+    }
+
+    /// How far right of its snapped `layout_bounds` the node's LayoutUnit origin lies. Chromium paints text and
+    /// icon glyphs there, positioned horizontally at subpixels, while the boxes around them snap to device pixels.
+    pub fn layout_subpixel_x(&mut self, layout_id: LayoutId) -> Pixels {
+        let scale_factor = self.scale_factor();
+        self.layout_engine.as_mut().unwrap().subpixel_x(layout_id, scale_factor)
     }
 
     /// This method should be called during `prepaint`. You can use
@@ -10463,18 +10496,18 @@ mod tests {
                 3.0 => (3, 1),
                 scale => panic!("unexpected scale {scale}"),
             };
+            // Origins round half up (floor(x + 0.5)), strokes half toward zero.
+            let divisor = 4 * denominator;
             let snap = |quarters: i32| {
-                let scaled = quarters * numerator;
-                let divisor = 4 * denominator;
-                let rounded =
-                    scaled.abs() / divisor + i32::from(2 * (scaled.abs() % divisor) > divisor);
-                ScaledPixels((scaled.signum() * rounded) as f32)
+                ScaledPixels((2 * quarters * numerator + divisor).div_euclid(2 * divisor) as f32)
             };
-            let stroke = |quarters| {
+            let stroke = |quarters: i32| {
+                let scaled = quarters * numerator;
+                let rounded = scaled / divisor + i32::from(2 * (scaled % divisor) > divisor);
                 if quarters == 0 {
                     ScaledPixels(0.)
                 } else {
-                    snap(quarters).max(ScaledPixels(1.))
+                    ScaledPixels(rounded as f32).max(ScaledPixels(1.))
                 }
             };
 

@@ -10,7 +10,7 @@ use anyhow::Context as _;
 use exthost::scan::ScannedExtension;
 use gpui::{
     AnyElement, App, Bounds, Div, Edges, ElementId, GlobalElementId, InspectorElementId, LayoutId, Pixels, Position, Rgba, Style, TransformationMatrix,
-    Window, div, img, prelude::*, px, size, svg,
+    Window, chromium_baseline, div, img, prelude::*, px, size, svg,
 };
 use serde_json::Value;
 
@@ -325,13 +325,11 @@ impl Element for Glyph {
 
     fn prepaint(&mut self, _: Option<&GlobalElementId>, _: Option<&InspectorElementId>, _: Bounds<Pixels>, _: &mut LayoutId, _: &mut Window, _: &mut App) {}
 
-    fn paint(&mut self, _: Option<&GlobalElementId>, _: Option<&InspectorElementId>, bounds: Bounds<Pixels>, _: &mut LayoutId, _: &mut (), window: &mut Window, cx: &mut App) {
+    fn paint(&mut self, _: Option<&GlobalElementId>, _: Option<&InspectorElementId>, bounds: Bounds<Pixels>, layout_id: &mut LayoutId, _: &mut (), window: &mut Window, cx: &mut App) {
         let Glyph { outline, scale, glyph_size, line_height, width, color } = &*self;
-        // shortcut: gpui-fast has no `layout_subpixel_x` (our Wu patch 189efc4c454), so the glyph sits on the snapped origin, up to
-        // half a device pixel left of Chromium's; port it with the Chromium layout patches.
-        let x = 0.;
+        let x = window.layout_subpixel_x(*layout_id).as_f32();
         // An icon font's ascent is 1em, its descent 0.
-        let baseline = chromium_baseline(*line_height, *glyph_size, window.scale_factor());
+        let baseline = chromium_baseline(px(*line_height), px(*glyph_size), px(0.), window.scale_factor()).as_f32();
         let svg_text = format!(
             r#"<svg xmlns="http://www.w3.org/2000/svg" width="{width}" height="{line_height}" viewBox="0 0 {width} {line_height}"><path transform="translate({x} {baseline}) scale({scale} -{scale})" d="{outline}"/></svg>"#
         );
@@ -342,12 +340,6 @@ impl Element for Glyph {
             eprintln!("file icon glyph: {error:#}");
         }
     }
-}
-
-/// Wu's `chromium_baseline` for a font with no descent: the ascent on a device-px baseline centered in the line.
-fn chromium_baseline(line_height: f32, ascent: f32, scale_factor: f32) -> f32 {
-    let ascent = (ascent * scale_factor).round();
-    (((line_height * scale_factor - ascent) / 2.).floor() + ascent) / scale_factor
 }
 
 pub(crate) fn glyph_outline(face: &ttf_parser::Face, character: char) -> Option<(String, f32)> {
@@ -409,10 +401,10 @@ mod tests {
     /// the half leading floored in device px (rounding in px put it 1 device px low in 22px and 24px lines).
     #[test]
     fn a_glyph_s_baseline_is_laid_out_in_device_pixels() {
-        let baseline = |line_height, scale_factor| chromium_baseline(line_height, 19.5, scale_factor);
-        assert_eq!(baseline(22., 2.), 20.5);
-        assert_eq!(baseline(24., 2.), 21.5);
-        assert_eq!(baseline(22., 1.), 21.);
+        let baseline = |line_height, scale_factor| chromium_baseline(px(line_height), px(19.5), px(0.), scale_factor);
+        assert_eq!(baseline(22., 2.), px(20.5));
+        assert_eq!(baseline(24., 2.), px(21.5));
+        assert_eq!(baseline(22., 1.), px(21.));
     }
 
     #[test]
