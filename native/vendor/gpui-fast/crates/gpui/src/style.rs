@@ -732,9 +732,11 @@ impl Style {
                 None => Hsla::default(),
             };
             border_color.a = 0.;
+            let (background_bounds, background_radii) =
+                self.background_shape(bounds, corner_radii, rem_size);
             window.paint_quad(quad(
-                bounds,
-                corner_radii,
+                background_bounds,
+                background_radii,
                 background_color.unwrap_or_default(),
                 Edges::default(),
                 border_color,
@@ -764,6 +766,42 @@ impl Style {
         if self.debug_below {
             cx.remove_global::<DebugBelow>();
         }
+    }
+
+    /// Chromium's BackgroundBleedShrinkBackground: behind an opaque solid border on all four sides of a rounded box,
+    /// the background stops half the border widths inside, so the border's anti-aliased outer edge shows no background.
+    fn background_shape(
+        &self,
+        bounds: Bounds<Pixels>,
+        corner_radii: Corners<Pixels>,
+        rem_size: Pixels,
+    ) -> (Bounds<Pixels>, Corners<Pixels>) {
+        let widths = self.border_widths.to_pixels(rem_size);
+        let rounded = [
+            corner_radii.top_left,
+            corner_radii.top_right,
+            corner_radii.bottom_right,
+            corner_radii.bottom_left,
+        ]
+        .iter()
+        .any(|radius| *radius > Pixels::ZERO);
+        let obscured = self.border_style == BorderStyle::Solid
+            && self.border_color.is_some_and(|color| color.is_opaque())
+            && !widths.any(|width| *width <= Pixels::ZERO);
+        if !rounded || !obscured {
+            return (bounds, corner_radii);
+        }
+        let inset = widths.map(|width| *width / 2.);
+        let shrink = |radius: Pixels, x: Pixels, y: Pixels| (radius - x.max(y)).max(Pixels::ZERO);
+        (
+            bounds.extend(inset.map(|width| -*width)),
+            Corners {
+                top_left: shrink(corner_radii.top_left, inset.left, inset.top),
+                top_right: shrink(corner_radii.top_right, inset.right, inset.top),
+                bottom_right: shrink(corner_radii.bottom_right, inset.right, inset.bottom),
+                bottom_left: shrink(corner_radii.bottom_left, inset.left, inset.bottom),
+            },
+        )
     }
 
     fn is_border_visible(&self) -> bool {
