@@ -87,7 +87,7 @@ fn os_properties() -> (String, String, String) {
 // @github/copilot lines (AI removed).
 fn about_details((os_type, arch, release): &(String, String, String)) -> String {
     let product = |key: &str| crate::product::get(key).as_str().filter(|value| !value.is_empty()).map(str::to_owned);
-    let version = product("version").unwrap_or_default();
+    let version = crate::product::display_version();
     let version = match product("darwinUniversalAssetId") {
         Some(_) => format!("{version} (Universal)"),
         None => version,
@@ -106,7 +106,8 @@ mod tests {
         crate::product::load(std::path::Path::new(env!("VSCODE_SRC")), false);
         let details = about_details(&("Test OS".into(), "test-arch".into(), "1.0".into()));
         let lines: Vec<&str> = details.lines().collect();
-        assert!(lines[0].starts_with("Version: 1.148"));
+        let release = crate::product::get("release").as_u64().unwrap();
+        assert_eq!(lines[0], format!("Version: 1.148.0.{release}"));
         assert_eq!(&lines[1..], ["Commit: Unknown", "Date: Unknown", "OS: Test OS test-arch 1.0"]);
     }
 

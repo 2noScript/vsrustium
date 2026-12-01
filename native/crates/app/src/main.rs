@@ -213,7 +213,7 @@ fn main() -> anyhow::Result<()> {
         std::process::exit(cli::main(args, &user_data, &working_dir, &app_root));
     }
     if args.iter().any(|arg| arg == "--version" || arg == "-v") {
-        println!("{}", argv::build_version_message(product::get("version").as_str(), product::get("commit").as_str()));
+        println!("{}", cli::version_message());
         return Ok(());
     }
     let socket = launch::socket_path(&user_data);
@@ -841,10 +841,14 @@ fn run_extension_host(
 }
 
 /// package.json `version`, with `-<quality>` on a build that is not stable (`insider`), as gulpfile.vscode.ts writes it.
-static VERSION: std::sync::LazyLock<String> = std::sync::LazyLock::new(|| match product::quality() {
-    Some(quality) if quality != "stable" => format!("1.148.0-{quality}"),
-    _ => "1.148.0".to_owned(),
-});
+static VERSION: std::sync::LazyLock<String> = std::sync::LazyLock::new(|| version_for_quality(product::quality()));
+
+fn version_for_quality(quality: Option<&str>) -> String {
+    match quality {
+        Some(quality) if quality != "stable" => format!("1.148.0-{quality}"),
+        _ => "1.148.0".to_owned(),
+    }
+}
 
 const ACTIVATED_PREFIX: &str = "eager extensions activated: ";
 const HANDSHAKE_PREFIX: &str = "handshake done, pid ";
@@ -872,7 +876,7 @@ fn save_screenshot(window: &Window, path: &std::path::Path) -> anyhow::Result<()
 
 #[cfg(not(feature = "screenshot"))]
 fn save_screenshot(_window: &Window, _path: &std::path::Path) -> anyhow::Result<()> {
-    anyhow::bail!("built without the screenshot feature: cargo build --features screenshot")
+    anyhow::bail!("built without the screenshot feature: cargo gc build --features screenshot")
 }
 
 /// The color theme setting for the host scheme (`getColorThemeSettingId`); a theme no extension contributes falls back to the default, as ThemeService does.

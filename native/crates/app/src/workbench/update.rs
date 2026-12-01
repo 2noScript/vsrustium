@@ -95,9 +95,9 @@ impl Workbench {
     /// `update.showPostInstallInfo` off and no `--skip-release-notes`, the release notes editor; notes that cannot be
     /// shown become a prompt that opens product.json `releaseNotesUrl`.
     pub(crate) fn show_release_notes_after_update(&mut self, skip: bool, window: &mut Window, cx: &mut Context<Self>) {
-        let current = crate::product::get("version").as_str().unwrap_or_default();
+        let current = crate::product::display_version();
         let url = crate::product::get("releaseNotesUrl").as_str().filter(|_| !skip);
-        self.offer_release_notes(current, url, window, cx);
+        self.offer_release_notes(&current, url, window, cx);
     }
 
     fn offer_release_notes(&mut self, current: &str, url: Option<&str>, window: &mut Window, cx: &mut Context<Self>) {
@@ -300,6 +300,8 @@ mod tests {
         assert!(is_major_minor_update("1.147.0", "1.148.0"));
         assert!(is_major_minor_update("1.147.3", "2.0.0"));
         assert!(!is_major_minor_update("1.147.0", "1.147.1"));
+        assert!(!is_major_minor_update("1.148.0.1", "1.148.0.2-insider"));
+        assert!(is_major_minor_update("1.148.0.9", "1.149.0.1"));
         assert!(!is_major_minor_update("1.147.0", "1.147.0"));
         assert!(!is_major_minor_update("", "1.148.0"));
         // isMajorMinorUpdate compares each part on its own, as upstream does.

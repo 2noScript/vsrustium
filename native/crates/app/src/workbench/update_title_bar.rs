@@ -217,7 +217,7 @@ impl Workbench {
 
     /// The button bar: Release Notes for the update's version, else the running one's, then the state's action.
     fn update_tooltip_buttons(&self) -> Vec<(&'static str, &'static str, Vec<Value>)> {
-        let version = update_of(&self.update_state).map_or_else(|| crate::product::get("version").as_str().unwrap_or_default().to_owned(), |update| update.product_version.clone());
+        let version = update_of(&self.update_state).map_or_else(crate::product::display_version, |update| update.product_version.clone());
         let mut buttons = Vec::new();
         if !version.is_empty() {
             buttons.push(("Release Notes", "update.showCurrentReleaseNotes", vec![json!(version)]));
@@ -256,7 +256,7 @@ impl Workbench {
             .whitespace_normal()
             .child(div().font_weight(gpui::FontWeight::SEMIBOLD).text_size(px(13.)).text_color(foreground).child(content.title));
 
-        let product = crate::product::get("version").as_str().unwrap_or_default().to_owned();
+        let product = crate::product::display_version();
         let commit = crate::product::get("commit").as_str().unwrap_or_default().to_owned();
         let update = update_of(&self.update_state);
         let mut details = div().flex().flex_col().justify_center().child(div().mb(px(4.)).font_weight(gpui::FontWeight::SEMIBOLD).text_color(foreground).child(crate::product::name_long().to_owned()));
