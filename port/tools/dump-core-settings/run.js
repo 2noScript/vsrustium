@@ -8,15 +8,19 @@ exports.activate = () => { };
 
 exports.run = async () => {
 	const read = async uri => new TextDecoder().decode(await vscode.workspace.fs.readFile(vscode.Uri.parse(uri)));
-	// The workbench registers the schema once it has restored; until then the file does not exist.
+	// The schema exists once the workbench has restored, contributions keep registering after that, and the terminal's
+	// font snippets wait for queryLocalFonts: read until two reads 2 s apart agree and carry them.
+	let previous;
 	let schema;
 	for (let attempt = 0; !schema; attempt++) {
-		schema = await read('vscode://schemas/settings/default').then(JSON.parse, error => {
-			if (attempt === 120) {
-				throw error;
-			}
-			return new Promise(resolve => setTimeout(resolve, 500));
-		});
+		const text = await read('vscode://schemas/settings/default').catch(() => undefined);
+		if (text !== undefined && text === previous && JSON.parse(text).properties['terminal.integrated.fontFamily'].defaultSnippets) {
+			schema = JSON.parse(text);
+		} else if (attempt === 60) {
+			throw new Error('the settings schema did not settle with font snippets (queryLocalFonts can return nothing)');
+		}
+		previous = text;
+		await new Promise(resolve => setTimeout(resolve, text === undefined ? 500 : 2000));
 	}
 	const resolve = node => {
 		if (Array.isArray(node)) {

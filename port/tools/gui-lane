@@ -24,7 +24,8 @@ take() {
 
 waiting=
 until [[ -n $lane_lock ]]; do
-  for lane in host $(tart list --format json | jq -r '.[] | select(.Running) | .Name | select(startswith("gui-vm"))'); do
+  # GUI_LANE=host: the VMs share only ~/Developer/vscode-ref, so a run against another reference needs the host.
+  for lane in ${GUI_LANE:-host $(tart list --format json | jq -r '.[] | select(.Running) | .Name | select(startswith("gui-vm"))')}; do
     lock=/tmp/port-gui.lock
     [[ $lane == host ]] || lock=/tmp/port-gui-$lane.lock
     if take "$lock"; then

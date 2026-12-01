@@ -13,9 +13,14 @@ source port/tools/gui-lock.sh
 
 dump() {
   mkdir -p "$1"
-  DUMP_OUT=$1 VSCODE_DEV=1 NODE_ENV=development timeout 300 "$electron" "$REF" --user-data-dir "$(mktemp -d)" --disable-extensions \
-    --extensionDevelopmentPath="$PWD/port/tools/dump-core-settings" --extensionTestsPath="$PWD/port/tools/dump-core-settings/run.js" >"$1/electron.log" 2>&1 \
-    || { tail -20 "$1/electron.log"; exit 1; }
+  # queryLocalFonts in a fresh window sometimes returns nothing (run.js then fails): try again.
+  for attempt in 1 2 3; do
+    DUMP_OUT=$1 VSCODE_DEV=1 NODE_ENV=development timeout 300 "$electron" "$REF" --user-data-dir "$(mktemp -d)" --disable-extensions \
+      --extensionDevelopmentPath="$PWD/port/tools/dump-core-settings" --extensionTestsPath="$PWD/port/tools/dump-core-settings/run.js" >"$1/electron.log" 2>&1 \
+      && return
+  done
+  tail -20 "$1/electron.log"
+  exit 1
 }
 
 dump "$out/oss"
