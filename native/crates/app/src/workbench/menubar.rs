@@ -342,9 +342,7 @@ fn native_menus(menubar: &Menubar, cx: &App) -> (Vec<Menu>, Vec<KeyBinding>) {
         native_command("workbench.action.quit", &main_label("miQuit", "Quit {0}").replace("{0}", name), true, false, menubar, &mut key_equivalents, cx),
     ]);
     let mut menus = vec![Menu::new(name).items(app_items)];
-    // menubar.ts `setMacWindowMenu`: fix_up_app_kit_menus adds the AppKit role items around these.
-    // shortcut: gpui-fast's gpui_macos makes the menu titled "Window" the windows menu (Wu took `Menu::window_menu`), so a
-    // translated title loses the open-window list; flag it in gpui_macos when a language pack is verified.
+    // menubar.ts `setMacWindowMenu`: fix_up_app_kit_menus makes it the windows menu and adds the AppKit role items.
     let window_menu = |key_equivalents: &mut Vec<KeyBinding>| {
         Menu::new(main_label("mWindow", "Window")).items([
             native_command("workbench.action.toggleWindowAlwaysOnTop", &main_label("mAlwaysOnTop", "Always on Top"), true, menubar.always_on_top, menubar, key_equivalents, cx),
@@ -477,8 +475,19 @@ fn fix_up_app_kit_menus() {
     {
         item.setTitle(&NSString::from_str(&native_label(&main_label("miPreferences", "&&Preferences"))));
     }
+    // Electron's `role: 'window'`; gpui_macos makes only a menu titled "Window" the windows menu.
+    let title = NSString::from_str(&main_label("mWindow", "Window"));
+    let Some(window_menu) = app.mainMenu().and_then(|menu| menu.itemWithTitle(&title)).and_then(|item| item.submenu()) else { return };
+    if app.windowsMenu().as_ref() != Some(&window_menu) {
+        app.setWindowsMenu(Some(&window_menu));
+        // Set once the menu is in the menu bar, AppKit lists only the windows ordered in after it.
+        for window in app.windows() {
+            if window.isVisible() && !window.isExcludedFromWindowsMenu() {
+                app.addWindowsItem_title_filename(&window, &window.title(), false);
+            }
+        }
+    }
     // menubar.ts `setMacWindowMenu` roles. AppKit adds its Move & Resize and tiling items after `performZoom:`.
-    let Some(window_menu) = app.windowsMenu() else { return };
     // SAFETY: each `action` is a selector NSWindow or NSApplication answers; `mtm` proves the main thread.
     let item = |title: &str, action, key: &str| unsafe {
         NSMenuItem::initWithTitle_action_keyEquivalent(mtm.alloc(), &NSString::from_str(title), Some(action), &NSString::from_str(key))
