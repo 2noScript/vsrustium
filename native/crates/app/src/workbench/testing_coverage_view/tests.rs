@@ -177,3 +177,21 @@ fn the_gutter_marks_covered_and_missed_lines(cx: &mut TestAppContext) {
     });
     assert_eq!(lines, vec![(0, true, false), (2, false, true)]);
 }
+
+/// testing.css `.hc-black .coverage-deco-gutter::before`: in high contrast a covered or missed line number is outlined
+/// 3px above and below and 5px on the left, without a fill.
+#[gpui::test]
+fn the_high_contrast_gutter_draws_borders_instead_of_fills(cx: &mut TestAppContext) {
+    use gpui::Styled;
+    let (workbench, cx, _host) = workbench_with_tests("coverage-gutter-hc", TESTS, cx);
+    workbench.update_in(cx, |workbench, _, _| {
+        let themes = exthost::scan::scan_extension(&workbench.app_root.join("extensions/theme-defaults"), true).unwrap();
+        workbench.theme = crate::theme::load_theme(&[themes], "Default High Contrast").unwrap();
+        let mut hit = workbench.coverage_gutter(crate::workbench::testing_coverage_view::LineCoverage { hit: true, miss: false }).expect("a covered line");
+        let style = hit.style();
+        let widths = &style.border_widths;
+        assert_eq!((widths.top, widths.bottom, widths.left, widths.right), (Some(gpui::px(3.).into()), Some(gpui::px(3.).into()), Some(gpui::px(5.).into()), None));
+        assert_eq!(style.border_color, Some(workbench.color("testing.coveredGutterBackground").into()));
+        assert!(style.background.is_none(), "no fill");
+    });
+}

@@ -436,13 +436,21 @@ impl Workbench {
     /// The `coverage-deco-gutter` background of a line number: covered, uncovered, or both striped (testing.css).
     pub(super) fn coverage_gutter(&self, line: LineCoverage) -> Option<Div> {
         let (hit, miss) = (self.color("testing.coveredGutterBackground"), self.color("testing.uncoveredGutterBackground"));
+        let high_contrast = self.theme.kind.is_high_contrast();
         let fill = div().absolute().inset_0();
-        match (line.hit, line.miss) {
-            (true, true) => Some(fill.child(super::editor_view::quick_diff::stripes(hit, miss, 6., true))),
-            (true, false) => Some(fill.bg(hit)),
-            (false, true) => Some(fill.bg(miss)),
-            (false, false) => None,
-        }
+        let fill = match (line.hit, line.miss) {
+            (false, false) => return None,
+            (true, true) => fill.child(super::editor_view::quick_diff::stripes(hit, miss, 6., true)),
+            _ if high_contrast => fill,
+            (true, false) => fill.bg(hit),
+            (false, true) => fill.bg(miss),
+        };
+        // testing.css `.hc-black .coverage-deco-gutter::before`: borders and no fill, though the striped rule outranks
+        // it; a line both hit and missed takes the miss rule's border color, declared last.
+        Some(match high_contrast {
+            true => fill.border_t(px(3.)).border_b(px(3.)).border_l(px(5.)).border_color(if line.miss { miss } else { hit }),
+            false => fill,
+        })
     }
 }
 
