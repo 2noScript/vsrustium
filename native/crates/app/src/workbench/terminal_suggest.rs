@@ -564,8 +564,8 @@ impl Workbench {
         let bounds = *self.terminal_view.pane_bounds.get(&id)?;
         let metrics = self.terminal_view.metrics.clone()?;
         let instance = self.terminal_view.instance(id)?;
-        let cursor = instance.term.grid().cursor.point;
-        let row = cursor.line.0 + instance.term.grid().display_offset() as i32;
+        let cursor = instance.term.cursor().point;
+        let row = cursor.line.0 + instance.term.display_offset() as i32;
         let origin = grid::grid_origin(bounds, instance);
         let cursor_left = f32::from(origin.x) + cursor.column.0 as f32 * metrics.cell_width;
         let cursor_top = f32::from(origin.y) + row as f32 * metrics.cell_height;

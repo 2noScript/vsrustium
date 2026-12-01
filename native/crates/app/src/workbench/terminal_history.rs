@@ -3,7 +3,7 @@
 
 use std::path::PathBuf;
 
-use alacritty_terminal::grid::{Dimensions, Scroll};
+use ghostty_vt::Scroll;
 use gpui::{Context, Window};
 use serde_json::{Value, json};
 
@@ -342,10 +342,10 @@ impl Workbench {
         let Some(line) = command.prompt_line.or(command.command_line) else { return };
         let saved = &mut self.terminal_view.history.saved_scroll;
         let terminal = self.terminal_view.instances.iter_mut().find(|terminal| terminal.id == instance).expect("found above");
-        saved.get_or_insert((instance, terminal.term.grid().display_offset()));
+        saved.get_or_insert((instance, terminal.term.display_offset()));
         let history_size = terminal.term.history_size() as i64;
         let offset = (history_size - line).clamp(0, history_size);
-        let delta = offset - terminal.term.grid().display_offset() as i64;
+        let delta = offset - terminal.term.display_offset() as i64;
         terminal.term.scroll_display(Scroll::Delta(delta as i32));
         cx.notify();
     }
@@ -353,7 +353,7 @@ impl Workbench {
     fn restore_recent_scroll(&mut self, cx: &mut Context<Self>) {
         let Some((instance, offset)) = self.terminal_view.history.saved_scroll.take() else { return };
         if let Some(terminal) = self.terminal_view.instance_mut(instance) {
-            let delta = offset as i64 - terminal.term.grid().display_offset() as i64;
+            let delta = offset as i64 - terminal.term.display_offset() as i64;
             terminal.term.scroll_display(Scroll::Delta(delta as i32));
         }
         cx.notify();

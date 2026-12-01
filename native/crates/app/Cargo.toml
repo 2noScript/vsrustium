@@ -12,7 +12,7 @@ path = "src/main.rs"
 workspace = true
 
 [dependencies]
-alacritty_terminal = "0.25"
+ghostty_vt = { path = "../ghostty_vt" }
 libc = "0.2"
 anyhow.workspace = true
 base64 = "0.22"

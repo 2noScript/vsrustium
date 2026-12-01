@@ -1,7 +1,7 @@
 //! Mouse reports to the process (xterm.js CoreMouseService with its DEFAULT and SGR encodings): the buttons,
 //! wheel and motion a program asked for with DECSET 1000, 1002, 1003 and 1006.
 
-use alacritty_terminal::term::TermMode;
+use ghostty_vt::TermMode;
 
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub enum MouseButton {

@@ -1,5 +1,5 @@
 //! The integrated terminal's model: one `TerminalInstance` per terminal (terminalInstance.ts), its shell in a
-//! PTY (terminalProcess.ts over node-pty) and its screen in alacritty_terminal standing in for xterm.js.
+//! PTY (terminalProcess.ts over node-pty) and its screen in libghostty-vt standing in for xterm.js.
 
 pub mod accessible_buffer;
 pub mod auto_replies;
@@ -34,36 +34,13 @@ use std::path::PathBuf;
 use std::rc::Rc;
 use std::time::{Duration, Instant};
 
-use alacritty_terminal::event::{Event, EventListener, WindowSize};
-use alacritty_terminal::grid::{Dimensions, Scroll};
-use alacritty_terminal::index::{Column, Line, Point, Side};
-use alacritty_terminal::selection::{Selection, SelectionType};
-use alacritty_terminal::term::{Config, Term, TermMode};
-use alacritty_terminal::vte::ansi::{ClearMode, Handler, Processor, Rgb};
+use base64::Engine;
 use futures::channel::mpsc::{UnboundedReceiver, unbounded};
+use ghostty_vt::{Column, Config, DefaultColors, Line, Point, Rgb, Scroll, SelectionType, Side, Term, TermMode};
 use serde_json::json;
 
 use self::pty::{Pty, PtyEvent};
 use self::shell_integration::{BufferPoint, ShellEvent, ShellIntegration};
-
-struct GridSize {
-    cols: u16,
-    rows: u16,
-}
-
-impl Dimensions for GridSize {
-    fn total_lines(&self) -> usize {
-        self.rows as usize
-    }
-
-    fn screen_lines(&self) -> usize {
-        self.rows as usize
-    }
-
-    fn columns(&self) -> usize {
-        self.cols as usize
-    }
-}
 
 /// What a terminal launches (terminal.ts `IShellLaunchConfig`, resolved).
 #[derive(Clone, Debug, Default, PartialEq)]
@@ -87,23 +64,11 @@ pub struct ShellLaunchConfig {
     pub nonce: String,
 }
 
-/// The events alacritty_terminal raises while it parses, handled after each chunk.
-#[derive(Clone, Default)]
-pub struct Listener(Rc<RefCell<Vec<Event>>>);
-
-impl EventListener for Listener {
-    fn send_event(&self, event: Event) {
-        self.0.borrow_mut().push(event);
-    }
-}
-
 pub struct TerminalInstance {
     /// `instanceId`, unique in the window, counting from 1.
     pub id: u32,
     pub launch: ShellLaunchConfig,
-    pub term: Term<Listener>,
-    parser: Processor,
-    events: Listener,
+    pub term: Term,
     pty: Option<Pty>,
     pub pid: Option<i32>,
     /// When the instance was created; the resize overlay waits a second after it.
@@ -136,8 +101,8 @@ pub struct TerminalInstance {
     /// OSC 99 notification sequences, the data after `99;`, for the workbench's handler.
     pub osc99_sequences: Vec<String>,
     pub osc99: osc99::Osc99,
-    /// OSC 52 `?` queries, each formatting the clipboard text into its reply.
-    pub clipboard_loads: Vec<std::sync::Arc<dyn Fn(&str) -> String + Sync + Send>>,
+    /// The selection parameter (`c`, `p`, ...) of each OSC 52 `?` query, answered with the clipboard's text.
+    pub clipboard_loads: Vec<String>,
     /// The bell rang since it was last read.
     pub bell: bool,
     /// `terminal.integrated.autoReplies` as last read, and its responders.
@@ -146,8 +111,6 @@ pub struct TerminalInstance {
     launched: Instant,
     /// `ProcessState.KilledByUser`: the kill command ended the process.
     pub killed_by_user: bool,
-    /// What `Term` was last configured with: `set_options` resets its history size and damage, so it runs on change only.
-    config: Config,
     pub shell_integration: ShellIntegration,
     /// The bytes of a UTF-8 character the last chunk cut off.
     utf8_tail: Vec<u8>,
@@ -224,16 +187,13 @@ const ERROR_LAUNCH_THRESHOLD: Duration = Duration::from_millis(500);
 
 impl TerminalInstance {
     pub fn new(id: u32, launch: ShellLaunchConfig, cols: u16, rows: u16, config: Config) -> (Self, Option<UnboundedReceiver<PtyEvent>>) {
-        let events = Listener::default();
-        let term = Term::new(config.clone(), &GridSize { cols, rows }, events.clone());
+        let term = Term::new(cols, rows, config);
         let process_title = launch.executable.file_name().map(|name| name.to_string_lossy().into_owned()).unwrap_or_default();
         let nonce = launch.nonce.clone();
         let mut instance = TerminalInstance {
             id,
             launch,
             term,
-            parser: Processor::new(),
-            events,
             pty: None,
             pid: None,
             user_title: None,
@@ -258,7 +218,6 @@ impl TerminalInstance {
             auto_responders: Vec::new(),
             launched: Instant::now(),
             killed_by_user: false,
-            config,
             shell_integration: ShellIntegration::new(nonce),
             utf8_tail: Vec::new(),
             process_input: None,
@@ -370,6 +329,9 @@ impl TerminalInstance {
             if let Some(data) = sequence.payload.strip_prefix("99;") {
                 self.osc99_sequences.push(data.to_owned());
             }
+            if let Some(data) = sequence.payload.strip_prefix("52;") {
+                self.clipboard_sequence(data);
+            }
             let cursor = self.buffer_cursor();
             let command_start = self.shell_integration.command_start_point();
             input_changed |= self.prompt_sequence(&sequence.payload, cursor);
@@ -469,35 +431,37 @@ impl TerminalInstance {
         }
     }
 
+    /// The OSC 4, 10, 11 and 12 queries answer with the theme's colors and `CSI 14 t` with the cell size, so both
+    /// are set before the text is parsed.
     fn feed(&mut self, text: &str, colors: &colors::TerminalColors) {
-        self.parser.advance(&mut self.term, text.as_bytes());
-        let events = std::mem::take(&mut *self.events.0.borrow_mut());
-        for event in events {
-            match event {
-                Event::PtyWrite(text) => self.write_to_pty(text.as_bytes()),
-                Event::Title(title) => self.sequence_title = Some(title),
-                Event::ResetTitle => self.sequence_title = None,
-                Event::Bell => self.bell = true,
-                Event::ClipboardStore(_, text) => self.clipboard_requests.push(text),
-                Event::ClipboardLoad(_, format) => self.clipboard_loads.push(format),
-                Event::ColorRequest(index, format) => {
-                    let color = match index {
-                        0..256 => colors.palette[index],
-                        256 => colors.foreground,
-                        257 => colors.background,
-                        _ => colors.cursor,
-                    };
-                    let byte = |channel: f32| (channel * 255.).round() as u8;
-                    let reply = format(Rgb { r: byte(color.r), g: byte(color.g), b: byte(color.b) });
-                    self.write_to_pty(reply.as_bytes());
-                }
-                Event::TextAreaSizeRequest(format) => {
-                    let size = WindowSize { num_lines: self.term.screen_lines() as u16, num_cols: self.term.columns() as u16, cell_width: self.cell_size.0 as u16, cell_height: self.cell_size.1 as u16 };
-                    self.write_to_pty(format(size).as_bytes());
-                }
-                _ => {}
-            }
+        let rgb = |color: gpui::Rgba| {
+            let byte = |channel: f32| (channel * 255.).round() as u8;
+            Rgb { r: byte(color.r), g: byte(color.g), b: byte(color.b) }
+        };
+        self.term.set_default_colors(DefaultColors { palette: colors.palette.map(rgb), foreground: rgb(colors.foreground), background: rgb(colors.background), cursor: rgb(colors.cursor) });
+        self.term.set_cell_size(self.cell_size.0 as u32, self.cell_size.1 as u32);
+        self.term.advance(text.as_bytes());
+        let effects = self.term.take_effects();
+        if !effects.pty_write.is_empty() {
+            self.write_to_pty(&effects.pty_write);
         }
+        if let Some(title) = effects.title {
+            self.sequence_title = Some(title).filter(|title| !title.is_empty());
+        }
+        self.bell |= effects.bell;
+    }
+
+    /// ClipboardAddon's `_setOrReportClipboard`: `?` queries the clipboard, anything else is base64 text for it.
+    fn clipboard_sequence(&mut self, data: &str) {
+        let mut args = data.split(';');
+        let (Some(selection), Some(payload)) = (args.next(), args.next()) else { return };
+        if payload == "?" {
+            self.clipboard_loads.push(selection.to_owned());
+            return;
+        }
+        // `decodeText` failing leaves the text empty.
+        let decoded = base64::engine::general_purpose::STANDARD.decode(payload).ok().and_then(|bytes| String::from_utf8(bytes).ok());
+        self.clipboard_requests.push(decoded.unwrap_or_default());
     }
 
     /// The chunk as text; a character cut at its end waits for the next chunk (the PTY reads in 64 KiB pieces).
@@ -515,7 +479,7 @@ impl TerminalInstance {
     }
 
     fn buffer_cursor(&self) -> BufferPoint {
-        let cursor = self.term.grid().cursor.point;
+        let cursor = self.term.cursor().point;
         BufferPoint { line: self.term.history_size() as i64 + cursor.line.0 as i64, column: cursor.column.0 }
     }
 
@@ -589,7 +553,7 @@ impl TerminalInstance {
 
     fn write_input(&mut self, data: &str) {
         self.term.scroll_display(Scroll::Bottom);
-        self.term.selection = None;
+        self.term.clear_selection();
         self.prompt_input.user_input(data);
         self.write_to_pty(data.as_bytes());
         if let Some(on_input) = &mut self.on_input {
@@ -616,8 +580,9 @@ impl TerminalInstance {
 
     /// Answers the OSC 52 queries with the clipboard's text.
     pub fn answer_clipboard_loads(&mut self, text: &str) {
-        for format in std::mem::take(&mut self.clipboard_loads) {
-            self.write_to_pty(format(text).as_bytes());
+        let encoded = base64::engine::general_purpose::STANDARD.encode(text);
+        for selection in std::mem::take(&mut self.clipboard_loads) {
+            self.write_to_pty(format!("\x1b]52;{selection};{encoded}\x07").as_bytes());
         }
     }
 
@@ -634,7 +599,7 @@ impl TerminalInstance {
         if self.term.columns() == cols as usize && self.term.screen_lines() == rows as usize {
             return false;
         }
-        self.term.resize(GridSize { cols, rows });
+        self.term.resize(cols, rows);
         if let Some(pty) = &self.pty {
             pty.resize(cols, rows);
         }
@@ -690,20 +655,18 @@ impl TerminalInstance {
 
     /// xterm.js `clear`: the cursor's line becomes the buffer's first and the scrollback goes.
     pub fn clear(&mut self) {
-        let cursor = self.term.grid().cursor.point;
+        let cursor = self.term.cursor().point;
         self.term.scroll_display(Scroll::Bottom);
-        self.term.scroll_up(cursor.line.0.max(0) as usize);
-        self.term.clear_screen(ClearMode::Saved);
-        self.term.goto(0, cursor.column.0);
-        self.term.selection = None;
+        // SU (no scrollback in a full scroll region), ED 3 and CUP, as xterm.js `clear` moves the lines.
+        let lines = cursor.line.0;
+        let sequences = format!("{}\x1b[3J\x1b[1;{}H", if lines > 0 { format!("\x1b[{lines}S") } else { String::new() }, cursor.column.0 + 1);
+        self.term.advance(sequences.as_bytes());
+        self.term.clear_selection();
     }
 
     /// The settings xterm.js reads live (`scrollback`, `wordSeparators`, `cursorStyle`) changed.
     pub fn configure(&mut self, config: Config) {
-        if config != self.config {
-            self.term.set_options(config.clone());
-            self.config = config;
-        }
+        self.term.set_options(config);
     }
 
     pub fn scroll(&mut self, scroll: Scroll) {
@@ -713,22 +676,19 @@ impl TerminalInstance {
     /// Starts a selection at a cell of the viewport (line 0 is the viewport's first line).
     pub fn start_selection(&mut self, kind: SelectionType, line: i32, column: usize, side: Side) {
         let point = self.viewport_point(line, column);
-        self.term.selection = Some(Selection::new(kind, point, side));
+        self.term.start_selection(kind, point, side);
     }
 
     pub fn extend_selection(&mut self, line: i32, column: usize, side: Side) {
         let point = self.viewport_point(line, column);
-        if let Some(selection) = &mut self.term.selection {
-            selection.update(point, side);
-        }
+        self.term.update_selection(point, side);
     }
 
     pub fn select_all(&mut self) {
         let top = Point::new(Line(-(self.term.history_size() as i32)), Column(0));
         let bottom = Point::new(Line(self.term.screen_lines() as i32 - 1), Column(self.term.columns() - 1));
-        let mut selection = Selection::new(SelectionType::Simple, top, Side::Left);
-        selection.update(bottom, Side::Right);
-        self.term.selection = Some(selection);
+        self.term.start_selection(SelectionType::Simple, top, Side::Left);
+        self.term.update_selection(bottom, Side::Right);
     }
 
     pub fn selection_text(&self) -> Option<String> {
@@ -737,7 +697,7 @@ impl TerminalInstance {
 
     /// `serializeAsHTML({ onlySelection: true })`.
     pub fn selection_html(&self, colors: &colors::TerminalColors, font_family: &str, font_size: f32) -> Option<String> {
-        let range = self.term.selection.as_ref()?.to_range(&self.term)?;
+        let range = self.term.selection_range()?;
         let history = self.term.history_size() as i64;
         let start = (range.start.line.0 as i64 + history, range.start.column.0);
         let end = (range.end.line.0 as i64 + history, range.end.column.0 + 1);
@@ -745,7 +705,7 @@ impl TerminalInstance {
     }
 
     fn viewport_point(&self, line: i32, column: usize) -> Point {
-        let offset = self.term.grid().display_offset() as i32;
+        let offset = self.term.display_offset() as i32;
         let last_line = self.term.screen_lines() as i32 - 1;
         Point::new(Line(line.clamp(0, last_line) - offset), Column(column.min(self.term.columns() - 1)))
     }

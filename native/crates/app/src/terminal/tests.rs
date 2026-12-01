@@ -1,7 +1,7 @@
 use std::collections::HashMap;
 use std::time::{Duration, Instant};
 
-use alacritty_terminal::index::{Column, Line, Point};
+use ghostty_vt::{Column, Line, Point};
 
 use super::pty::PtyEvent;
 use super::*;
@@ -24,7 +24,7 @@ fn shell(sh_script: &str, cmd_script: &str) -> ShellLaunchConfig {
 
 fn screen_line(instance: &TerminalInstance, line: i32) -> String {
     let columns = instance.term.columns();
-    (0..columns).map(|column| instance.term.grid()[Point::new(Line(line), Column(column))].c).collect::<String>().trim_end().to_owned()
+    (0..columns).map(|column| instance.term.cell(Point::new(Line(line), Column(column))).c).collect::<String>().trim_end().to_owned()
 }
 
 #[test]
@@ -55,8 +55,8 @@ fn a_shell_runs_in_a_pty_and_its_output_reaches_the_screen() {
     assert_eq!(instance.exit_code, Some(Some(3)));
     assert_eq!(screen_line(&instance, 0), "cols=40");
     assert_eq!(screen_line(&instance, 1), "red");
-    let red = &instance.term.grid()[Point::new(Line(1), Column(0))];
-    assert_eq!(red.fg, alacritty_terminal::vte::ansi::Color::Named(alacritty_terminal::vte::ansi::NamedColor::Red));
+    let red = &instance.term.cell(Point::new(Line(1), Column(0)));
+    assert_eq!(red.fg, ghostty_vt::Color::Indexed(1));
 }
 
 /// childProcessMonitor.ts `hasChildProcesses`: a background job of the shell counts, a shell alone does not.
@@ -165,7 +165,7 @@ fn a_recording_keeps_each_kind_of_event() {
 #[test]
 fn osc_52_stores_and_reads_the_clipboard() {
     let launch = ShellLaunchConfig { extension_pty: true, cwd: std::env::temp_dir(), ..Default::default() };
-    let (mut instance, _receiver) = TerminalInstance::new(1, launch, 20, 3, Config { osc52: alacritty_terminal::term::Osc52::CopyPaste, ..Config::default() });
+    let (mut instance, _receiver) = TerminalInstance::new(1, launch, 20, 3, Config::default());
     let written = Rc::new(RefCell::new(String::new()));
     let sink = written.clone();
     instance.process_input = Some(Box::new(move |data: &str| sink.borrow_mut().push_str(data)));
@@ -188,7 +188,7 @@ fn clear_keeps_the_cursor_line_as_the_first_line() {
     assert_eq!(instance.term.history_size(), 0);
     assert_eq!(screen_line(&instance, 0), "$ ab");
     assert_eq!(screen_line(&instance, 1), "");
-    assert_eq!(instance.term.grid().cursor.point, Point::new(Line(0), Column(4)));
+    assert_eq!(instance.term.cursor().point, Point::new(Line(0), Column(4)));
 }
 
 /// terminalInstance.ts `_onProcessExit`: after the launch, an exit alert shows with `showExitAlert` unless the last

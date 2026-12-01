@@ -2,8 +2,6 @@
 //! a `vscode-terminal` editor whose body is the instance's pane.
 
 use std::path::{Path, PathBuf};
-
-use alacritty_terminal::grid::Dimensions;
 use gpui::{Context, Div, Rgba, Window, div, prelude::*, px};
 use serde_json::{Value, json};
 

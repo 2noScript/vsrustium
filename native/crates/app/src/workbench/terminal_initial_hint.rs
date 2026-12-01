@@ -1,7 +1,5 @@
 //! terminal.initialHint.contribution.ts with AI features hidden: at a new terminal's empty prompt, "Show
 //! suggestions ⌃Space." and "Start typing to dismiss or don't show this again.", dismissed by any key or click.
-
-use alacritty_terminal::grid::Dimensions;
 use gpui::{AnyElement, Bounds, MouseButton, MouseDownEvent, div, prelude::*, px};
 use serde_json::{Value, json};
 
@@ -35,10 +33,10 @@ impl Workbench {
         if launch.extension_pty || launch.is_feature_terminal || launch.hide_from_user || instance.prompt_input.state() == crate::terminal::prompt_input::PromptInputState::Unknown {
             return None;
         }
-        if !instance.commands.is_empty() || !instance.prompt_input.value().is_empty() || instance.term.grid().display_offset() != 0 {
+        if !instance.commands.is_empty() || !instance.prompt_input.value().is_empty() || instance.term.display_offset() != 0 {
             return None;
         }
-        let cursor = instance.term.grid().cursor.point;
+        let cursor = instance.term.cursor().point;
         let cols = instance.term.columns();
         if cursor.column.0 == 0 {
             return None;

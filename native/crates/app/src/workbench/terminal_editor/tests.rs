@@ -314,10 +314,9 @@ fn a_terminal_editor_revives_with_its_history_after_a_restart(cx: &mut TestAppCo
         move |_: &mut gpui::Window, cx: &mut gpui::Context<Workbench>| Workbench::new(theme, app_root, None, Languages::new(&[]), settings, HostSync::new(std::sync::mpsc::channel().0), cx)
     };
     let screen = |workbench: &Workbench, id: u32| {
-        use alacritty_terminal::grid::Dimensions;
-        use alacritty_terminal::index::{Column, Line};
+        use ghostty_vt::{Column, Line, Point};
         let term = &workbench.terminal_view.instance(id).unwrap().term;
-        (0..term.screen_lines() as i32).map(|line| (0..term.columns()).map(|column| term.grid()[Line(line)][Column(column)].c).collect::<String>().trim_end().to_owned()).collect::<Vec<_>>()
+        (0..term.screen_lines() as i32).map(|line| (0..term.columns()).map(|column| term.cell(Point::new(Line(line), Column(column))).c).collect::<String>().trim_end().to_owned()).collect::<Vec<_>>()
     };
 
     // terminalService.ts `_onWillShutdown`: the editor's terminal and its buffer are stored on quit.
@@ -364,9 +363,9 @@ fn panel_terminals_revive_in_their_groups_after_a_restart(cx: &mut TestAppContex
         move |_: &mut gpui::Window, cx: &mut gpui::Context<Workbench>| Workbench::new(theme, app_root, None, Languages::new(&[]), settings, HostSync::new(std::sync::mpsc::channel().0), cx)
     };
     let first_line = |workbench: &Workbench, id: u32| {
-        use alacritty_terminal::index::{Column, Line};
+        use ghostty_vt::{Column, Line, Point};
         let term = &workbench.terminal_view.instance(id).unwrap().term;
-        (0..8).map(|column| term.grid()[Line(0)][Column(column)].c).collect::<String>()
+        (0..8).map(|column| term.cell(Point::new(Line(0), Column(column))).c).collect::<String>()
     };
 
     let (first, first_cx) = cx.add_window_view(new_workbench());

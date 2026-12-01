@@ -1,10 +1,7 @@
 //! quickFix.ts, the builtin actions of terminalQuickFixBuiltinActions.ts and the matching of quickFixAddon.ts
 //! `getQuickFixesForCommand` and terminalCommand.ts `getOutputMatch`: what a finished command's line and output
 //! offer as fixes. Extension providers get their lines from `lines_for_command` and match in the workbench.
-
-use alacritty_terminal::grid::Dimensions;
-use alacritty_terminal::index::{Column, Line};
-use alacritty_terminal::term::cell::Flags;
+use ghostty_vt::Line;
 use regex::Regex;
 
 use super::{FinishedCommand, TerminalInstance};
@@ -273,7 +270,7 @@ impl TerminalInstance {
         if previous < -history || previous >= self.term.screen_lines() as i64 {
             return false;
         }
-        self.term.grid()[Line(previous as i32)][Column(self.term.columns() - 1)].flags.contains(Flags::WRAPLINE)
+        self.term.wraps(Line(previous as i32))
     }
 
     /// `getXtermLineContent`: the rows' text, each trimmed at its end.
@@ -284,7 +281,7 @@ impl TerminalInstance {
 
 #[cfg(test)]
 mod tests {
-    use alacritty_terminal::term::Config;
+    use ghostty_vt::Config;
 
     use super::*;
     use crate::terminal::{ShellLaunchConfig, colors};

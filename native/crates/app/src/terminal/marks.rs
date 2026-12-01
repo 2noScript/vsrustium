@@ -3,7 +3,7 @@
 
 use std::time::{Duration, Instant};
 
-use alacritty_terminal::grid::{Dimensions, Scroll};
+use ghostty_vt::Scroll;
 
 use super::TerminalInstance;
 
@@ -117,7 +117,7 @@ impl TerminalInstance {
     }
 
     pub fn viewport_y(&self) -> i64 {
-        self.term.history_size() as i64 - self.term.grid().display_offset() as i64
+        self.term.history_size() as i64 - self.term.display_offset() as i64
     }
 }
 
@@ -142,7 +142,7 @@ pub const OUTLINE_DURATION: Duration = Duration::from_millis(350);
 
 #[cfg(test)]
 mod tests {
-    use alacritty_terminal::term::Config;
+    use ghostty_vt::Config;
 
     use super::super::{ShellLaunchConfig, TerminalInstance, colors};
 
@@ -172,7 +172,7 @@ mod tests {
         assert_eq!(viewport(&instance), 9);
         instance.scroll_to_next_mark();
         assert_eq!((viewport(&instance), highlighted(&instance)), (16, None), "past the last mark: the bottom");
-        instance.term.scroll_display(alacritty_terminal::grid::Scroll::Delta(5));
+        instance.term.scroll_display(ghostty_vt::Scroll::Delta(5));
         instance.scroll_to_previous_mark();
         assert_eq!(viewport(&instance), 9, "scrolled away: counted from the viewport top (11)");
         instance.input("x");

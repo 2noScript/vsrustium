@@ -2,8 +2,6 @@
 //! developer contribution's Write Data to Terminal and Record Terminal Session.
 
 use std::time::{Duration, Instant};
-
-use alacritty_terminal::grid::Dimensions;
 use gpui::{ClipboardItem, Context, ScrollDelta, Window};
 use serde_json::json;
 

@@ -1,6 +1,4 @@
-use alacritty_terminal::grid::Dimensions;
-use alacritty_terminal::index::{Column, Line};
-use alacritty_terminal::term::cell::Flags;
+use ghostty_vt::{Column, Line};
 
 use super::TerminalInstance;
 
@@ -26,15 +24,14 @@ impl TerminalInstance {
     /// xtermTerminal.ts `getLongestViewportWrappedLineLength`: each viewport line joined with the rows it wraps
     /// from, less the blanks ending its last row.
     fn longest_viewport_wrapped_line_length(&self) -> usize {
-        let grid = self.term.grid();
         let cols = self.term.columns();
-        let viewport_top = -(grid.display_offset() as i32);
+        let viewport_top = -(self.term.display_offset() as i32);
         let topmost = -(self.term.history_size() as i32);
-        let wraps = |line: i32| grid[Line(line)][Column(cols - 1)].flags.contains(Flags::WRAPLINE);
+        let wraps = |line: i32| self.term.wraps(Line(line));
         let mut longest = 0;
         let mut line = self.term.screen_lines() as i32 - 1;
         while line >= viewport_top {
-            let row = &grid[Line(line)];
+            let row = self.term.row(Line(line));
             let end_spaces = (0..cols).rev().take_while(|&column| matches!(row[Column(column)].c, ' ' | '\0')).count();
             let mut first = line;
             while first > topmost && wraps(first - 1) {
@@ -50,8 +47,7 @@ impl TerminalInstance {
 
 #[cfg(test)]
 mod tests {
-    use alacritty_terminal::grid::Dimensions;
-    use alacritty_terminal::term::Config;
+    use ghostty_vt::Config;
 
     use super::super::{ShellLaunchConfig, TerminalInstance, colors};
 

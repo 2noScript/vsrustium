@@ -1,8 +1,6 @@
 //! decorationAddon.ts and decorationStyles.ts, the gutter part: a circle left of each command's prompt line,
 //! filled in `terminalCommandDecoration.successBackground` for exit code 0, an error mark in `errorBackground`
 //! otherwise, and an outline in `defaultBackground` while the command runs or the prompt waits.
-
-use alacritty_terminal::grid::Dimensions;
 use gpui::{AnyElement, Bounds, ClipboardItem, MouseButton, MouseDownEvent, prelude::*, px};
 use serde_json::{Value, json};
 
@@ -236,7 +234,7 @@ impl Workbench {
         let (Some(instance), Some(pane), Some(metrics)) = (self.terminal_view.instance(id), self.terminal_view.pane_bounds.get(&id), self.terminal_view.metrics.as_ref()) else { return Vec::new() };
         let rows = instance.term.screen_lines() as i64;
         let origin = grid::grid_origin(*pane, instance) - pane.origin;
-        let viewport_y = instance.term.history_size() as i64 - instance.term.grid().display_offset() as i64;
+        let viewport_y = instance.term.history_size() as i64 - instance.term.display_offset() as i64;
         // `updateLayout`: smaller than the default font scales the decoration down, never up.
         let font_size = self.setting("terminal.integrated.fontSize").as_f64().unwrap_or(12.) as f32;
         let line_height = self.setting("terminal.integrated.lineHeight").as_f64().unwrap_or(1.) as f32;

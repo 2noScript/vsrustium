@@ -1,5 +1,4 @@
 use super::super::Workbench;
-use alacritty_terminal::grid::Dimensions;
 use gpui::{FontWeight, px, size};
 use std::path::Path;
 

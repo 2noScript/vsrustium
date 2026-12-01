@@ -1,10 +1,8 @@
 //! terminalFindWidget.ts over the search addon: the find input with its case, whole word and regex toggles, the
 //! result count, previous, next and close, drawn over the terminal's top right corner. The matches come from
 //! `terminal/search.rs`; the grid paints them.
-
-use alacritty_terminal::grid::Dimensions;
-use alacritty_terminal::index::{Column, Point};
-use alacritty_terminal::term::search::Match;
+use ghostty_vt::{Column, Point};
+use crate::terminal::search::Match;
 use gpui::{Context, Div, FocusHandle, MouseButton, MouseDownEvent, Window, div, prelude::*, px};
 
 use super::Workbench;

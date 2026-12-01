@@ -1,9 +1,7 @@
 //! terminalStickyScrollOverlay.ts `_refreshNow` and `_updateContent`: the prompt and command lines of the command
 //! at the top of the viewport, shown over it while its output scrolls by.
-
-use alacritty_terminal::grid::Dimensions;
-use alacritty_terminal::index::{Column, Line};
-use alacritty_terminal::term::TermMode;
+use ghostty_vt::{Column, Line};
+use ghostty_vt::TermMode;
 
 use super::{FinishedCommand, TerminalInstance};
 
@@ -31,7 +29,7 @@ impl TerminalInstance {
             return None;
         }
         let base_y = self.term.history_size() as i64;
-        let viewport_y = base_y - self.term.grid().display_offset() as i64;
+        let viewport_y = base_y - self.term.display_offset() as i64;
         let partial = self.current.prompt_line.is_some_and(|line| viewport_y >= line);
         let command = if partial { &self.current } else { self.command_for_line(viewport_y)? };
         let trimmed = command.command.trim().to_lowercase();
@@ -58,7 +56,7 @@ impl TerminalInstance {
             return None;
         }
 
-        let cursor = self.term.grid().cursor.point;
+        let cursor = self.term.cursor().point;
         if partial && viewport_y == base_y && cursor.line.0 == rows as i32 - 1 {
             let last_row = self.row_text(base_y + rows as i64 - 1);
             if (cursor.column.0 == 1 && last_row.starts_with(':')) || (cursor.column.0 == 5 && last_row.starts_with("(END)")) {
@@ -99,7 +97,7 @@ impl TerminalInstance {
         if line < -history || line >= self.term.screen_lines() as i64 {
             return String::new();
         }
-        let row = &self.term.grid()[Line(line as i32)];
+        let row = &self.term.row(Line(line as i32));
         let text: String = (0..self.term.columns()).map(|column| row[Column(column)].c).collect();
         text.trim_end_matches([' ', '\0']).to_owned()
     }

@@ -2,7 +2,7 @@
 //! installed and running: each frame is one 30px pixel wheel event, then the draw. Text is laid out by gpui's
 //! NoopTextSystem (CoreText needs the main thread, which libtest never gives) and nothing reaches the GPU. The gate
 //! is 8 ms at the median and p95, a 120 Hz frame. Run in release:
-//! `cargo test --release -p app -- --ignored scroll_frame_time --nocapture`.
+//! `cargo test --release -p app -- --ignored frame_time --nocapture`.
 
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex};
@@ -144,4 +144,32 @@ fn settings_scroll_frame_time() {
         .unwrap();
     fixture.cx.run_until_parked();
     fixture.measure("Settings, whole tree", point(px(900.), px(500.)), 100., |workbench| workbench.settings_editor.tree.logical_scroll_top().item_ix as f32);
+}
+
+/// A key typed in the terminal panel, echoed by the shell, then drawn: each frame is one byte of output through
+/// `terminal_data` and the draw, over a full 10000-line scrollback. The gate is 16 ms at p95, a 60 Hz frame.
+#[test]
+#[ignore]
+fn terminal_typing_frame_time() {
+    let mut fixture = fixture("terminal");
+    fixture.run("workbench.action.terminal.new", Vec::new());
+    let id = fixture.window.update(&mut fixture.cx, |workbench, _, _| workbench.terminal_view.active_instance_id().unwrap()).unwrap();
+    let output = |fixture: &mut Fixture, bytes: &[u8]| {
+        fixture.window.update(&mut fixture.cx, |workbench, window, cx| drop(workbench.terminal_data(id, bytes, window, cx))).unwrap();
+    };
+    let history: String = (0..12000).map(|line| format!("\x1b[32m-rw-r--r--\x1b[0m  1 user  staff  {line:>8} \x1b[1;34mfile_{line}.txt\x1b[0m\r\n")).collect();
+    output(&mut fixture, history.as_bytes());
+    output(&mut fixture, b"$ ");
+    fixture.frame(None);
+    let mut times = Vec::new();
+    for index in 0..FRAMES {
+        let start = Instant::now();
+        output(&mut fixture, if index % 80 == 79 { b"\r\n$ " } else { b"x" });
+        times.push(start.elapsed().as_secs_f64() * 1000. + fixture.frame(None));
+    }
+    std::fs::remove_dir_all(&fixture.dir).unwrap();
+    times.sort_by(f64::total_cmp);
+    let (median, p95, max) = (times[times.len() / 2], times[times.len() * 95 / 100], times[times.len() - 1]);
+    eprintln!("Terminal typing: median {median:.2} ms, p95 {p95:.2} ms, max {max:.2} ms");
+    assert!(p95 < 16., "terminal typing: p95 {p95:.2} ms, the gate is 16 ms");
 }

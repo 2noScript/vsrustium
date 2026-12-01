@@ -1,11 +1,9 @@
 //! The find model of the search addon (@xterm/addon-search): matches over the whole buffer, wrapped lines joined.
-use alacritty_terminal::event::EventListener;
-use alacritty_terminal::grid::Dimensions;
-use alacritty_terminal::index::{Column, Line, Point};
-use alacritty_terminal::term::Term;
-use alacritty_terminal::term::cell::Flags;
-use alacritty_terminal::term::search::Match;
+use ghostty_vt::{Column, Flags, Line, Point, Term};
 use regex::RegexBuilder;
+
+/// A match from its first cell to its last, both inclusive.
+pub type Match = std::ops::RangeInclusive<Point>;
 
 /// Ports `Constants.DEFAULT_HIGHLIGHT_LIMIT` (`XtermTerminalConstants.SearchHighlightLimit`).
 pub const HIGHLIGHT_LIMIT: usize = 1000;
@@ -28,7 +26,7 @@ pub enum Direction {
 }
 
 /// Ports `SearchAddon._highlightAllMatches`: every match in buffer order, scrollback included, capped at `HIGHLIGHT_LIMIT`.
-pub fn find_matches<T: EventListener>(term: &Term<T>, query: &str, options: SearchOptions) -> Vec<Match> {
+pub fn find_matches(term: &Term, query: &str, options: SearchOptions) -> Vec<Match> {
     if query.is_empty() {
         return Vec::new();
     }
@@ -95,14 +93,13 @@ impl LogicalLine {
     }
 }
 
-fn read_logical_line<T: EventListener>(term: &Term<T>, first: Line) -> LogicalLine {
-    let grid = term.grid();
+fn read_logical_line(term: &Term, first: Line) -> LogicalLine {
     let last_column = term.last_column();
     let mut text = String::new();
     let mut cells = Vec::new();
     let mut line = first;
     loop {
-        let row = &grid[line];
+        let row = term.row(line);
         for column in 0..=last_column.0 {
             let cell = &row[Column(column)];
             if cell.flags.intersects(Flags::WIDE_CHAR_SPACER | Flags::LEADING_WIDE_CHAR_SPACER) {
@@ -135,18 +132,14 @@ fn is_whole_word(text: &str, start: usize, end: usize) -> bool {
 
 #[cfg(test)]
 mod tests {
-    use alacritty_terminal::event::VoidListener;
-    use alacritty_terminal::term::Config;
-    use alacritty_terminal::term::test::TermSize;
-    use alacritty_terminal::vte::ansi::Processor;
+    use ghostty_vt::Config;
 
     use super::*;
 
-    fn terminal(columns: usize, rows: usize, data: &str) -> Term<VoidListener> {
+    fn terminal(columns: u16, rows: u16, data: &str) -> Term {
         let config = Config { scrolling_history: 1000, ..Config::default() };
-        let mut term = Term::new(config, &TermSize::new(columns, rows), VoidListener);
-        let mut parser: Processor = Processor::new();
-        parser.advance(&mut term, data.as_bytes());
+        let mut term = Term::new(columns, rows, config);
+        term.advance(data.as_bytes());
         term
     }
 
@@ -154,7 +147,7 @@ mod tests {
         Point::new(Line(line), Column(column))
     }
 
-    fn find(term: &Term<VoidListener>, query: &str, options: SearchOptions) -> Vec<Match> {
+    fn find(term: &Term, query: &str, options: SearchOptions) -> Vec<Match> {
         find_matches(term, query, options)
     }
 

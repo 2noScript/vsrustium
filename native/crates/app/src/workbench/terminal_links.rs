@@ -7,10 +7,7 @@
 
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
-
-use alacritty_terminal::grid::Dimensions;
-use alacritty_terminal::index::{Column, Line, Point};
-use alacritty_terminal::term::cell::Flags;
+use ghostty_vt::{Column, Flags, Line};
 use gpui::{Bounds, Context, Modifiers, Window, point, px, size};
 use serde_json::{Value, json};
 
@@ -86,7 +83,7 @@ impl Workbench {
         if !(0..instance.term.screen_lines() as i32).contains(&row) {
             return None;
         }
-        let line = row - instance.term.grid().display_offset() as i32;
+        let line = row - instance.term.display_offset() as i32;
         let (text, cells) = wrapped_line_text(instance, line);
         let index = cells.iter().position(|&(cell_line, cell_column)| cell_line == line && cell_column >= column)?;
         let line_text = extension_line_text(&text);
@@ -125,7 +122,7 @@ impl Workbench {
         if !(0..instance.term.screen_lines() as i32).contains(&row) {
             return;
         }
-        let (text, _) = wrapped_line_text(instance, row - instance.term.grid().display_offset() as i32);
+        let (text, _) = wrapped_line_text(instance, row - instance.term.display_offset() as i32);
         let line_text = extension_line_text(&text).to_owned();
         if line_text.is_empty() || line_text.encode_utf16().count() > MAX_EXTENSION_LINE_LENGTH {
             return;
@@ -169,7 +166,7 @@ impl Workbench {
         let (first, last) = (hovered.cells[0], *hovered.cells.last().expect("a link covers a cell"));
         let Some(instance) = self.terminal_view.instance(id) else { return };
         let origin = grid::grid_origin(pane, instance);
-        let offset = instance.term.grid().display_offset() as i32;
+        let offset = instance.term.display_offset() as i32;
         let cell = |(line, column): (i32, usize)| point(origin.x + px(column as f32 * metrics.cell_width), origin.y + px((line + offset) as f32 * metrics.cell_height));
         let top_left = cell(if first.0 == last.0 { first } else { (first.0, 0) });
         let bottom_right = cell((last.0, last.1 + 1)) + point(px(0.), px(metrics.cell_height));
@@ -246,11 +243,10 @@ impl Workbench {
 /// The characters of the wrapped line through `row` (the rows it continues and those continuing it) and the screen
 /// cell of each; a wide character's spacer cell adds none.
 fn wrapped_line_text(instance: &crate::terminal::TerminalInstance, row: i32) -> (String, Vec<(i32, usize)>) {
-    let grid = instance.term.grid();
     let columns = instance.term.columns();
     let top = -(instance.term.history_size() as i32);
     let bottom = instance.term.screen_lines() as i32 - 1;
-    let wraps = |row: i32| grid[Line(row)][Column(columns - 1)].flags.contains(Flags::WRAPLINE);
+    let wraps = |row: i32| instance.term.wraps(Line(row));
     let mut first = row;
     while first > top && wraps(first - 1) {
         first -= 1;
@@ -262,8 +258,9 @@ fn wrapped_line_text(instance: &crate::terminal::TerminalInstance, row: i32) -> 
     let mut text = String::new();
     let mut cells = Vec::new();
     for row in first..=last {
+        let cells_of_row = instance.term.row(Line(row));
         for column in 0..columns {
-            let cell = &grid[Point::new(Line(row), Column(column))];
+            let cell = &cells_of_row[Column(column)];
             if cell.flags.contains(Flags::WIDE_CHAR_SPACER) {
                 continue;
             }
@@ -384,7 +381,7 @@ mod tests {
         let themes = exthost::scan::scan_extension(&app_root.join("extensions/theme-defaults"), true).unwrap();
         let colors = crate::terminal::colors::TerminalColors::new(&crate::theme::load_theme(&[themes], "Dark Modern").unwrap());
         let launch = crate::terminal::ShellLaunchConfig { extension_pty: true, cwd: std::env::temp_dir(), ..Default::default() };
-        let (mut instance, _) = crate::terminal::TerminalInstance::new(1, launch, 20, 4, alacritty_terminal::term::Config::default());
+        let (mut instance, _) = crate::terminal::TerminalInstance::new(1, launch, 20, 4, ghostty_vt::Config::default());
         instance.process(b"go https://example.com/abc/def ok", &colors);
         let (text, cells) = wrapped_line_text(&instance, 1);
         assert!(text.starts_with("go https://example.com/abc/def ok"), "{text:?}");

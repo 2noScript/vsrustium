@@ -3,12 +3,7 @@
 // Nothing calls the model yet; the terminal instance and terminal-suggest will.
 #![allow(dead_code)]
 
-use alacritty_terminal::event::EventListener;
-use alacritty_terminal::grid::{Dimensions, Grid, Row};
-use alacritty_terminal::index::{Column, Line};
-use alacritty_terminal::term::Term;
-use alacritty_terminal::term::cell::{Cell, Flags};
-use alacritty_terminal::vte::ansi::Color;
+use ghostty_vt::{Cell, Color, Column, Flags, Line, Row, Term};
 
 use super::shell_integration::BufferPoint;
 
@@ -91,13 +86,13 @@ impl PromptInputModel {
     }
 
     /// promptInputModel.ts `setContinuationPrompt`. Returns whether the input changed.
-    pub fn set_continuation_prompt<T: EventListener>(&mut self, term: &Term<T>, value: &str) -> bool {
+    pub fn set_continuation_prompt(&mut self, term: &Term, value: &str) -> bool {
         self.continuation_prompt = Some(value.to_owned());
         self.sync(term)
     }
 
     /// promptInputModel.ts `setLastPromptLine`. Returns whether the input changed.
-    pub fn set_last_prompt_line<T: EventListener>(&mut self, term: &Term<T>, value: &str) -> bool {
+    pub fn set_last_prompt_line(&mut self, term: &Term, value: &str) -> bool {
         self.last_prompt_line = Some(value.to_owned());
         self.sync(term)
     }
@@ -140,7 +135,7 @@ impl PromptInputModel {
 
     /// promptInputModel.ts `_handleCommandStart`, with `start` where the command line begins (the B sequence's
     /// cursor). Returns whether input started (`onDidStartInput`).
-    pub fn command_start<T: EventListener>(&mut self, term: &Term<T>, start: BufferPoint) -> bool {
+    pub fn command_start(&mut self, term: &Term, start: BufferPoint) -> bool {
         if self.state == PromptInputState::Input {
             return false;
         }
@@ -162,7 +157,7 @@ impl PromptInputModel {
     }
 
     /// promptInputModel.ts `_handleCommandStartChanged`: the command now starts at the cursor's column.
-    pub fn command_start_changed<T: EventListener>(&mut self, term: &Term<T>) {
+    pub fn command_start_changed(&mut self, term: &Term) {
         if self.state != PromptInputState::Input {
             return;
         }
@@ -195,7 +190,7 @@ impl PromptInputModel {
 
     /// promptInputModel.ts `_sync`: reads the input from the command start to the cursor and below it. Call it
     /// after each parsed write, cursor move and user input. Returns whether the input changed (`onDidChangeInput`).
-    pub fn sync<T: EventListener>(&mut self, term: &Term<T>) -> bool {
+    pub fn sync(&mut self, term: &Term) -> bool {
         if self.state != PromptInputState::Input {
             return false;
         }
@@ -350,8 +345,8 @@ impl PromptInputModel {
             let Some(cell) = buffer.cell(y, x) else {
                 break;
             };
-            if !cell_text(cell).trim().is_empty() {
-                proceed_with_ghost_text_check = !is_styled_like_ghost_text(cell);
+            if !cell_text(&cell).trim().is_empty() {
+                proceed_with_ghost_text_check = !is_styled_like_ghost_text(&cell);
                 break;
             }
         }
@@ -363,11 +358,11 @@ impl PromptInputModel {
                 let Some(cell) = buffer.cell(y, x) else {
                     break;
                 };
-                if is_styled_like_ghost_text(cell) {
+                if is_styled_like_ghost_text(&cell) {
                     ghost_text_index = cursor_index + offset;
                     break;
                 }
-                offset += length(&cell_text(cell));
+                offset += length(&cell_text(&cell));
             }
         }
         if ghost_text_index == -1 {
@@ -390,25 +385,25 @@ impl PromptInputModel {
         let mut styles: Vec<(Style, Vec<usize>)> = Vec::new();
         let mut position = buffer.cursor_x;
         let mut last_non_whitespace_cell = buffer.cell(y, position);
-        let mut next_cell = last_non_whitespace_cell;
+        let mut next_cell = last_non_whitespace_cell.clone();
         while let Some(cell) = next_cell {
-            let style = Style::of(cell);
+            let style = Style::of(&cell);
             match styles.iter_mut().find(|(known, _)| *known == style) {
                 Some((_, positions)) => positions.push(position),
                 None => styles.push((style, vec![position])),
             }
             position += 1;
             next_cell = buffer.cell(y, position);
-            if next_cell.is_some_and(|cell| !cell_text(cell).trim().is_empty()) {
-                last_non_whitespace_cell = next_cell;
+            if next_cell.as_ref().is_some_and(|cell| !cell_text(cell).trim().is_empty()) {
+                last_non_whitespace_cell = next_cell.clone();
             }
         }
 
         let Some(last_cell) = last_non_whitespace_cell.filter(|cell| !cell_text(cell).trim().is_empty()) else {
             return -1;
         };
-        let last_style = Style::of(last_cell);
-        if buffer.cell(y, self.command_start_x).is_some_and(|cell| Style::of(cell) == last_style) {
+        let last_style = Style::of(&last_cell);
+        if buffer.cell(y, self.command_start_x).is_some_and(|cell| Style::of(&cell) == last_style) {
             return -1;
         }
         let Some((_, positions)) = styles.iter().find(|(style, _)| *style == last_style) else {
@@ -432,7 +427,7 @@ impl PromptInputModel {
     fn is_position_right_prompt(&self, buffer: &Buffer, y: i64, position: usize) -> bool {
         let mut count = 0;
         for x in (self.command_start_x..position).rev() {
-            let blank = buffer.cell(y, x).is_none_or(|cell| cell_text(cell).trim().is_empty());
+            let blank = buffer.cell(y, x).is_none_or(|cell| cell_text(&cell).trim().is_empty());
             if !blank {
                 count = 0;
                 continue;
@@ -474,7 +469,7 @@ impl PromptInputModel {
             let Some(cell) = cell else {
                 break;
             };
-            text.push_str(&cell_text(cell));
+            text.push_str(&cell_text(&cell));
         }
         x
     }
@@ -482,7 +477,7 @@ impl PromptInputModel {
 
 /// The xterm.js `IBuffer` reads the model makes, over absolute lines (scrollback line 0 is 0, as `BufferPoint`).
 struct Buffer<'a> {
-    grid: &'a Grid<Cell>,
+    term: &'a Term,
     history: i64,
     rows: i64,
     cursor_y: i64,
@@ -491,39 +486,39 @@ struct Buffer<'a> {
 }
 
 impl<'a> Buffer<'a> {
-    fn new<T>(term: &'a Term<T>) -> Self {
-        let grid = term.grid();
-        let history = grid.history_size() as i64;
-        let cursor = &grid.cursor;
+    fn new(term: &'a Term) -> Self {
+        let history = term.history_size() as i64;
+        let cursor = term.cursor();
         Buffer {
-            grid,
+            term,
             history,
-            rows: grid.screen_lines() as i64,
+            rows: term.screen_lines() as i64,
             cursor_y: history + cursor.point.line.0 as i64,
             cursor_x: cursor.point.column.0 + cursor.input_needs_wrap as usize,
         }
     }
 
     /// `buffer.getLine`.
-    fn row(&self, y: i64) -> Option<&'a Row<Cell>> {
+    fn row(&self, y: i64) -> Option<Row> {
+        self.line(y).map(|line| self.term.row(line))
+    }
+
+    fn line(&self, y: i64) -> Option<Line> {
         let line = y - self.history;
-        if y < 0 || line >= self.rows {
-            return None;
-        }
-        Some(&self.grid[Line(line as i32)])
+        (y >= 0 && line < self.rows).then_some(Line(line as i32))
     }
 
     /// `getLine(y).getCell(x)`.
-    fn cell(&self, y: i64, x: usize) -> Option<&'a Cell> {
-        self.row(y).filter(|row| x < row.len()).map(|row| &row[Column(x)])
+    fn cell(&self, y: i64, x: usize) -> Option<Cell> {
+        self.line(y).filter(|_| x < self.term.columns()).map(|line| self.term.cell(ghostty_vt::Point::new(line, Column(x))))
     }
 
-    /// `IBufferLine.isWrapped`: alacritty marks the wrap on the last cell of the line before.
+    /// `IBufferLine.isWrapped`: the line before continues on this one.
     fn is_wrapped(&self, y: i64) -> bool {
-        self.row(y - 1).is_some_and(|row| row[Column(row.len() - 1)].flags.contains(Flags::WRAPLINE))
+        self.line(y - 1).is_some_and(|line| self.term.wraps(line))
     }
 
-    /// The cell after the last one holding a character. xterm.js tells an erased cell from a typed space, alacritty
+    /// The cell after the last one holding a character. xterm.js tells an erased cell from a typed space, Ghostty
     /// does not, so on the cursor's line the cells before the cursor count as typed: `ls |` keeps its space.
     fn content_end(&self, y: i64) -> usize {
         let Some(row) = self.row(y) else {
@@ -560,7 +555,7 @@ impl<'a> Buffer<'a> {
     }
 }
 
-/// `_getCellStyleAsString` / `_cellStylesMatch`: colors and the attribute flags; alacritty has no blink or overline.
+/// `_getCellStyleAsString` / `_cellStylesMatch`: colors and the attribute flags; the cells carry no blink or overline.
 #[derive(Clone, Copy, PartialEq)]
 struct Style {
     fg: Color,
@@ -603,16 +598,12 @@ fn substring(text: &str, start: usize, end: usize) -> &str {
 
 #[cfg(test)]
 mod tests {
-    use alacritty_terminal::event::VoidListener;
-    use alacritty_terminal::term::Config;
-    use alacritty_terminal::term::test::TermSize;
-    use alacritty_terminal::vte::ansi::Processor;
+    use ghostty_vt::Config;
 
     use super::*;
 
     struct Session {
-        term: Term<VoidListener>,
-        parser: Processor,
+        term: Term,
         model: PromptInputModel,
     }
 
@@ -622,13 +613,13 @@ mod tests {
         }
 
         fn with_size(columns: usize, rows: usize) -> Self {
-            let term = Term::new(Config::default(), &TermSize::new(columns, rows), VoidListener);
-            Session { term, parser: Processor::new(), model: PromptInputModel::default() }
+            let term = Term::new(columns as u16, rows as u16, Config::default());
+            Session { term, model: PromptInputModel::default() }
         }
 
         /// `writePromise`: xterm.js syncs the model after each parsed write.
         fn write(&mut self, data: &str) {
-            self.parser.advance(&mut self.term, data.as_bytes());
+            self.term.advance(data.as_bytes());
             self.model.sync(&self.term);
         }
 

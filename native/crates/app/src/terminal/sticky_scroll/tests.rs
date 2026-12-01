@@ -1,5 +1,5 @@
-use alacritty_terminal::grid::{Dimensions, Scroll};
-use alacritty_terminal::term::Config;
+use ghostty_vt::Scroll;
+use ghostty_vt::Config;
 
 use super::super::{ShellLaunchConfig, TerminalInstance, colors};
 
@@ -69,6 +69,6 @@ fn reveal_scrolls_a_quarter_of_the_rows_above_the_command() {
     let (mut instance, colors) = terminal(8);
     instance.process(output(40).as_bytes(), &colors);
     instance.reveal_rows(20, 20);
-    let viewport_y = instance.term.history_size() as i64 - instance.term.grid().display_offset() as i64;
+    let viewport_y = instance.term.history_size() as i64 - instance.term.display_offset() as i64;
     assert_eq!(viewport_y, 18);
 }

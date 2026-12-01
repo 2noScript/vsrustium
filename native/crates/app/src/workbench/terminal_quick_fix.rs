@@ -68,7 +68,7 @@ impl Workbench {
         let Some(command) = instance.commands.last().cloned() else { return };
         let index = instance.commands.len() - 1;
         // `registerMarker()`: the light bulb goes on the cursor's line, the next prompt.
-        let line = instance.term.grid().cursor.point.line.0 as i64 + alacritty_terminal::grid::Dimensions::history_size(&instance.term) as i64;
+        let line = instance.term.cursor().point.line.0 as i64 + instance.term.history_size() as i64;
         let builtin = instance.builtin_quick_fixes(&command);
         let mut requests = Vec::new();
         for selector in selectors {

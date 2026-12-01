@@ -2,8 +2,6 @@
 //! from a second after it started (`terminal.integrated.resizeDimensionsOverlay.enabled`).
 
 use std::time::Duration;
-
-use alacritty_terminal::grid::Dimensions;
 use gpui::{BoxShadow, Context, div, point, prelude::*, px, rgba};
 
 use super::Workbench;

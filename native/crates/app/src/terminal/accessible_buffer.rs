@@ -1,9 +1,7 @@
 //! bufferContentTracker.ts and terminalAccessibleBufferProvider.ts: the buffer as the accessible view's lines, a
 //! wrapped row joined to the row it continues, blank lines left out, and the editor line of each command.
-
-use alacritty_terminal::grid::Dimensions;
-use alacritty_terminal::index::{Column, Line};
-use alacritty_terminal::term::cell::Flags;
+use ghostty_vt::{Column, Line};
+use ghostty_vt::Flags;
 
 use super::TerminalInstance;
 
@@ -25,7 +23,7 @@ impl TerminalInstance {
         let mut current = String::new();
         for line in 0..total {
             editor_line_of.push(lines.len());
-            let row = &self.term.grid()[Line((line - history) as i32)];
+            let row = &self.term.row(Line((line - history) as i32));
             let wrapped = line + 1 < total && row[Column(self.term.columns() - 1)].flags.contains(Flags::WRAPLINE);
             let text: String = (0..self.term.columns()).map(|column| row[Column(column)].c).collect();
             // `translateToString(!isWrapped)`: a row that continues keeps its trailing blanks.
@@ -50,7 +48,7 @@ impl TerminalInstance {
 
 #[cfg(test)]
 mod tests {
-    use alacritty_terminal::term::Config;
+    use ghostty_vt::Config;
 
     use super::super::{ShellLaunchConfig, TerminalInstance, colors};
 

@@ -9,13 +9,9 @@ use std::collections::HashMap;
 use std::path::PathBuf;
 use std::time::Duration;
 
-use alacritty_terminal::grid::{Dimensions, Scroll};
-use alacritty_terminal::index::Side;
-use alacritty_terminal::selection::SelectionType;
-use alacritty_terminal::term::{Config, TermMode};
-use alacritty_terminal::vte::ansi::{CursorShape, CursorStyle};
 use futures::StreamExt;
 use futures::channel::mpsc::UnboundedReceiver;
+use ghostty_vt::{Config, CursorShape, CursorStyle, Scroll, SelectionType, Side, TermMode};
 use gpui::{Bounds, ClipboardItem, Context, Div, FocusHandle, FontWeight, Keystroke, MouseButton, MouseDownEvent, MouseMoveEvent, MouseUpEvent, Pixels, Point, ScrollDelta, ScrollWheelEvent, SharedString, Size, Window, canvas, div, prelude::*, px};
 use config::configuration::Overrides;
 use config::service::Target;
@@ -483,7 +479,7 @@ impl Workbench {
         });
         self.commands.register("workbench.action.terminal.clearSelection", |workbench, _, _, cx| {
             if let Some(instance) = workbench.terminal_view.active_instance_mut() {
-                instance.term.selection = None;
+                instance.term.clear_selection();
             }
             workbench.sync_terminals_to_host();
             cx.notify();
@@ -1229,7 +1225,7 @@ impl Workbench {
         context.insert("terminalFindVisible".into(), json!(view.find.visible));
         context.insert("terminalFindFocused".into(), json!(find_focused));
         context.insert("terminalFindInputFocused".into(), json!(find_focused));
-        let selected = view.active_instance_id().and_then(|id| view.instance(id)).is_some_and(|instance| instance.term.selection.as_ref().is_some_and(|selection| !selection.is_empty()));
+        let selected = view.active_instance_id().and_then(|id| view.instance(id)).is_some_and(|instance| instance.term.has_nonempty_selection());
         context.insert("terminalFocus".into(), json!(focused));
         context.insert("terminalFocusInAny".into(), json!(focused || find_focused));
         context.insert("terminalHasBeenCreated".into(), json!(view.has_been_created));
@@ -1500,7 +1496,7 @@ impl Workbench {
         };
         let id = self.active_or_create_terminal(window, cx);
         let instance = self.terminal_view.instance_mut(id).expect("just made active");
-        let text = match instance.term.mode().contains(alacritty_terminal::term::TermMode::BRACKETED_PASTE) {
+        let text = match instance.term.mode().contains(ghostty_vt::TermMode::BRACKETED_PASTE) {
             true => format!("\x1b[200~{text}\x1b[201~"),
             false => text,
         };
@@ -1705,8 +1701,6 @@ impl Workbench {
             scrolling_history: self.setting("terminal.integrated.scrollback").as_u64().unwrap_or(1000) as usize,
             semantic_escape_chars: self.setting("terminal.integrated.wordSeparators").as_str().unwrap_or_default().to_owned(),
             default_cursor_style: CursorStyle { shape, blinking: self.setting("terminal.integrated.cursorBlinking") == true },
-            osc52: alacritty_terminal::term::Osc52::CopyPaste,
-            ..Config::default()
         }
     }
 
@@ -1746,7 +1740,7 @@ impl Workbench {
                 match selection.filter(|_| behavior == "copyPaste") {
                     Some(text) => {
                         cx.write_to_clipboard(ClipboardItem::new_string(text));
-                        instance.term.selection = None;
+                        instance.term.clear_selection();
                     }
                     None => {
                         if let Some(text) = cx.read_from_clipboard().and_then(|item| item.text()) {
@@ -1795,7 +1789,7 @@ impl Workbench {
             return;
         }
         let Some(instance) = self.terminal_view.instance_mut(id) else { return };
-        let mode = *instance.term.mode();
+        let mode = instance.term.mode();
         let button = match event.button {
             MouseButton::Left => mouse::MouseButton::Left,
             MouseButton::Middle => mouse::MouseButton::Middle,
@@ -1817,7 +1811,7 @@ impl Workbench {
             (MouseButton::Left, _) => SelectionType::Simple,
             _ => return,
         };
-        if event.button == MouseButton::Left && event.click_count == 1 && event.modifiers.shift && instance.term.selection.is_some() {
+        if event.button == MouseButton::Left && event.click_count == 1 && event.modifiers.shift && instance.term.has_selection() {
             instance.extend_selection(row, column, side);
         } else {
             instance.start_selection(kind, row, column, side);
@@ -1848,7 +1842,7 @@ impl Workbench {
             instance.extend_selection(row, column, side);
             return cx.notify();
         }
-        let mode = *instance.term.mode();
+        let mode = instance.term.mode();
         let button = match event.pressed_button {
             Some(MouseButton::Left) => mouse::MouseButton::Left,
             Some(MouseButton::Middle) => mouse::MouseButton::Middle,
@@ -1873,7 +1867,7 @@ impl Workbench {
             }
             return self.sync_terminals_to_host();
         }
-        let mode = *instance.term.mode();
+        let mode = instance.term.mode();
         let (row, column, _) = grid::cell_at(bounds, event.position, instance, &metrics);
         if mouse::wants(mode, mouse::MouseButton::Left, MouseAction::Up) && let Some(report) = mouse::report(mode, mouse::MouseButton::Left, MouseAction::Up, column, row.max(0) as usize, event.modifiers.shift, event.modifiers.alt, event.modifiers.control) {
             instance.input(&report);
@@ -1910,7 +1904,7 @@ impl Workbench {
         }
         let bounds = self.terminal_view.pane_bounds.get(&id).copied();
         let Some(instance) = self.terminal_view.instance_mut(id) else { return };
-        let mode = *instance.term.mode();
+        let mode = instance.term.mode();
         let up = whole > 0.;
         let count = whole.abs() as usize;
         if mode.intersects(TermMode::MOUSE_MODE) {

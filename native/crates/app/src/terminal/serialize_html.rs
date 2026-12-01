@@ -1,10 +1,6 @@
 //! @xterm/addon-serialize `HTMLSerializeHandler`: buffer cells as the HTML a copy puts beside the text, one
 //! `<div><span>` per row and a styled `<span>` wherever the cell attributes change.
-
-use alacritty_terminal::grid::Dimensions;
-use alacritty_terminal::index::{Column, Line};
-use alacritty_terminal::term::cell::{Cell, Flags};
-use alacritty_terminal::vte::ansi::{Color, NamedColor};
+use ghostty_vt::{Cell, Color, Column, Flags, Line};
 use gpui::Rgba;
 
 use super::TerminalInstance;
@@ -22,7 +18,7 @@ impl TerminalInstance {
             if screen_line < -history || screen_line >= self.term.screen_lines() as i64 {
                 continue;
             }
-            let row = &self.term.grid()[Line(screen_line as i32)];
+            let row = &self.term.row(Line(screen_line as i32));
             let first = if line == start.0 { start.1 } else { 0 };
             let last = if line == end.0 { end.1.min(columns) } else { columns };
             html.push_str("<div><span>");
@@ -111,9 +107,7 @@ fn hex(color: Color, palette: &[Rgba; 256]) -> Option<String> {
     let (r, g, b) = match color {
         Color::Spec(rgb) => (rgb.r, rgb.g, rgb.b),
         Color::Indexed(index) => to_bytes(palette[index as usize]),
-        Color::Named(named) if (named as usize) < 16 => to_bytes(palette[named as usize]),
-        Color::Named(named) if (NamedColor::DimBlack as usize..=NamedColor::DimWhite as usize).contains(&(named as usize)) => to_bytes(palette[named as usize - NamedColor::DimBlack as usize]),
-        Color::Named(_) => return None,
+        Color::Foreground | Color::Background => return None,
     };
     Some(format!("#{r:02x}{g:02x}{b:02x}"))
 }
@@ -136,7 +130,7 @@ fn escape(c: char, html: &mut String) {
 
 #[cfg(test)]
 mod tests {
-    use alacritty_terminal::term::Config;
+    use ghostty_vt::Config;
 
     use super::super::{ShellLaunchConfig, TerminalInstance, colors};
 

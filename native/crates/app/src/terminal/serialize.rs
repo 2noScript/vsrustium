@@ -1,10 +1,6 @@
 //! @xterm/addon-serialize `StringSerializeHandler`: the normal buffer as the escape sequences that redraw it, for
 //! ptyService.ts `serializeNormalBuffer` (`excludeModes`, `excludeAltBuffer`).
-
-use alacritty_terminal::grid::Dimensions;
-use alacritty_terminal::index::{Column, Line};
-use alacritty_terminal::term::cell::{Cell, Flags};
-use alacritty_terminal::vte::ansi::{Color, NamedColor};
+use ghostty_vt::{Cell, Color, Column, Flags, Line, Point};
 
 use super::TerminalInstance;
 
@@ -12,7 +8,7 @@ const UNDERLINES: Flags = Flags::ALL_UNDERLINES;
 
 impl TerminalInstance {
     /// `serialize({ scrollback })` of the normal buffer: the last `scrollback` lines over the screen, then the cursor.
-    // alacritty_terminal keeps `inactive_grid` private, so a terminal on the alternate screen serializes that one.
+    // Ghostty's points address the active screen only, so a terminal on the alternate screen serializes that one.
     pub fn serialize_buffer(&self, scrollback: usize) -> String {
         let history = self.term.history_size();
         let rows = self.term.screen_lines();
@@ -65,13 +61,13 @@ impl<'a> Handler<'a> {
     }
 
     /// Buffer row `row` counts from the top of the scrollback, as xterm's `buffer.getLine`.
-    fn cell(&self, row: usize, column: usize) -> &'a Cell {
+    fn cell(&self, row: usize, column: usize) -> Cell {
         let line = row as i32 - self.instance.term.history_size() as i32;
-        &self.instance.term.grid()[Line(line)][Column(column)]
+        self.instance.term.cell(Point::new(Line(line), Column(column)))
     }
 
     fn content_end(&self, row: usize) -> usize {
-        (0..self.instance.term.columns()).rev().find(|&column| !is_blank(self.cell(row, column))).map_or(0, |column| column + 1)
+        (0..self.instance.term.columns()).rev().find(|&column| !is_blank(&self.cell(row, column))).map_or(0, |column| column + 1)
     }
 
     fn next_cell(&mut self, row: usize, column: usize) {
@@ -80,7 +76,7 @@ impl<'a> Handler<'a> {
             return;
         }
         let empty = column >= self.content_end;
-        let sgr = diff_style(cell, &self.cursor_style);
+        let sgr = diff_style(&cell, &self.cursor_style);
         let style_changed = if empty { cell.bg != self.cursor_style.bg } else { !sgr.is_empty() };
         if style_changed {
             if self.null_cell_count > 0 {
@@ -167,11 +163,11 @@ impl<'a> Handler<'a> {
             return false;
         }
         let has_char = |cell: &Cell| !is_blank(cell) || cell.flags.contains(Flags::WIDE_CHAR_SPACER);
-        if has_char(last) && last.bg == next_first.bg {
+        if has_char(&last) && last.bg == next_first.bg {
             return true;
         }
         let second_last = self.cell(row, cols.saturating_sub(2));
-        next_wide && has_char(second_last) && last.bg == next_first.bg && second_last.bg == next_first.bg
+        next_wide && has_char(&second_last) && last.bg == next_first.bg && second_last.bg == next_first.bg
     }
 
     fn finish(mut self) -> String {
@@ -190,7 +186,7 @@ impl<'a> Handler<'a> {
                 content += &self.separators[index];
             }
         }
-        let cursor = term.grid().cursor.point;
+        let cursor = term.cursor().point;
         let real_row = (term.history_size() as i32 + cursor.line.0) as i64;
         let real_column = cursor.column.0 as i64;
         let down = real_row - self.last_cursor.0 as i64;
@@ -205,7 +201,7 @@ impl<'a> Handler<'a> {
         } else if right < 0 {
             content += &format!("\x1b[{}D", -right);
         }
-        let sgr = diff_style(&term.grid().cursor.template, &self.cursor_style);
+        let sgr = diff_style(&term.cursor_template(), &self.cursor_style);
         if !sgr.is_empty() {
             content += &format!("\x1b[{}m", sgr.join(";"));
         }
@@ -213,14 +209,14 @@ impl<'a> Handler<'a> {
     }
 }
 
-/// Alacritty stores an erased cell and a typed space alike, so a blank is xterm's empty cell only past the row's content.
+/// Ghostty stores an erased cell and a typed space alike, so a blank is xterm's empty cell only past the row's content.
 fn is_blank(cell: &Cell) -> bool {
     matches!(cell.c, ' ' | '\0') && cell.zerowidth().is_none()
 }
 
 fn is_default(cell: &Cell) -> bool {
     let style = cell.flags & !(Flags::WRAPLINE | Flags::WIDE_CHAR | Flags::WIDE_CHAR_SPACER | Flags::LEADING_WIDE_CHAR_SPACER);
-    cell.fg == Color::Named(NamedColor::Foreground) && cell.bg == Color::Named(NamedColor::Background) && style.is_empty() && cell.underline_color().is_none()
+    cell.fg == Color::Foreground && cell.bg == Color::Background && style.is_empty() && cell.underline_color().is_none()
 }
 
 /// `_diffStyle`: the SGR parameters that turn `old`'s attributes into `cell`'s.
@@ -260,8 +256,7 @@ fn diff_style(cell: &Cell, old: &Cell) -> Vec<String> {
                     match color {
                         Some(Color::Spec(rgb)) => sgr.push(format!("58:2::{}:{}:{}", rgb.r, rgb.g, rgb.b)),
                         Some(Color::Indexed(index)) => sgr.push(format!("58:5:{index}")),
-                        Some(Color::Named(named)) => sgr.push(format!("58:5:{}", named as usize)),
-                        None => {}
+                        Some(Color::Foreground | Color::Background) | None => {}
                     }
                 }
             }
@@ -287,8 +282,7 @@ fn color_sgr(color: Color, normal: u8, bright: u8, extended: u8, default: u8) ->
         Color::Spec(rgb) => format!("{extended};2;{};{};{}", rgb.r, rgb.g, rgb.b),
         Color::Indexed(index) if index >= 16 => format!("{extended};5;{index}"),
         Color::Indexed(index) => palette_sgr(index as usize, normal, bright),
-        Color::Named(named) if (named as usize) < 16 => palette_sgr(named as usize, normal, bright),
-        Color::Named(_) => default.to_string(),
+        Color::Foreground | Color::Background => default.to_string(),
     }
 }
 
@@ -315,7 +309,7 @@ fn underline_style(flags: Flags) -> u8 {
 
 #[cfg(test)]
 mod tests {
-    use alacritty_terminal::term::Config;
+    use ghostty_vt::Config;
 
     use super::super::{ShellLaunchConfig, TerminalInstance, colors};
 
@@ -328,9 +322,8 @@ mod tests {
     }
 
     fn screen(instance: &TerminalInstance) -> Vec<String> {
-        use alacritty_terminal::grid::Dimensions;
-        use alacritty_terminal::index::{Column, Line};
-        (0..instance.term.screen_lines() as i32).map(|line| (0..instance.term.columns()).map(|column| instance.term.grid()[Line(line)][Column(column)].c).collect::<String>().trim_end().to_owned()).collect()
+        use ghostty_vt::{Column, Line, Point};
+        (0..instance.term.screen_lines() as i32).map(|line| (0..instance.term.columns()).map(|column| instance.term.cell(Point::new(Line(line), Column(column))).c).collect::<String>().trim_end().to_owned()).collect()
     }
 
     #[test]
@@ -342,7 +335,7 @@ mod tests {
         let (mut revived, _) = instance(10);
         revived.process(serialized.as_bytes(), &colors);
         assert_eq!(screen(&revived), screen(&source));
-        assert_eq!(revived.term.grid().cursor.point, source.term.grid().cursor.point);
+        assert_eq!(revived.term.cursor().point, source.term.cursor().point);
     }
 
     #[test]

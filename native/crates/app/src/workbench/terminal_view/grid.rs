@@ -2,12 +2,7 @@
 //! decorations and cursor, and the overlay scrollbar of xterm's viewport.
 
 use std::collections::HashMap;
-
-use alacritty_terminal::grid::Dimensions;
-use alacritty_terminal::index::{Column, Line, Side};
-use alacritty_terminal::term::cell::{Cell, Flags};
-use alacritty_terminal::term::color::Colors;
-use alacritty_terminal::vte::ansi::{Color, CursorShape, NamedColor};
+use ghostty_vt::{Cell, Color, ColorOverrides, Column, CursorShape, Flags, Line, Point, Side};
 use gpui::{BoxShadow, Corners, Bounds, Font, FontStyle, FontWeight, Hsla, Pixels, Rgba, SharedString, StrikethroughStyle, TextRun, UnderlineStyle, Window, fill, font, outline, point, px, size};
 
 use crate::terminal::TerminalInstance;
@@ -113,7 +108,7 @@ pub struct Look<'a> {
     /// The hovered link's cells (grid line, column) while the link modifier is down: xterm's link underline.
     pub link_underline: &'a [(i32, usize)],
     /// The find widget's matches, the selected one, and their `terminal.findMatch*Background` colors.
-    pub find_matches: &'a [alacritty_terminal::term::search::Match],
+    pub find_matches: &'a [crate::terminal::search::Match],
     pub find_current: Option<usize>,
     pub find_match: Rgba,
     pub find_highlight: Rgba,
@@ -137,34 +132,37 @@ pub fn paint(bounds: Bounds<Pixels>, instance: &TerminalInstance, look: &Look, w
     let term = &instance.term;
     let (cols, rows) = (term.columns(), term.screen_lines());
     let origin = grid_origin(bounds, instance);
-    let content = term.renderable_content();
-    let offset = content.display_offset as i32;
+    let display_offset = term.display_offset();
+    let offset = display_offset as i32;
     let colors = look.colors;
-    let resolve = |color: Color, bold: bool| resolve_color(color, bold, content.colors, look);
-    let cursor = content.cursor;
-    let cursor_row = cursor.point.line.0 + offset;
-    let cursor_shown = look.cursor_initialized && cursor.shape != CursorShape::Hidden && !(look.focused && look.cursor_blink_off);
-    let block_cursor = look.focused && cursor_shown && cursor.shape == CursorShape::Block;
+    let overrides = term.color_overrides();
+    let resolve = |color: Color, bold: bool| resolve_color(color, bold, &overrides, look);
+    let cursor_point = term.cursor().point;
+    let cursor_shape = term.cursor_style().shape;
+    let selection = term.selection_range();
+    let cursor_row = cursor_point.line.0 + offset;
+    let cursor_shown = look.cursor_initialized && cursor_shape != CursorShape::Hidden && !(look.focused && look.cursor_blink_off);
+    let block_cursor = look.focused && cursor_shown && cursor_shape == CursorShape::Block;
     let mut contrast_cache: HashMap<([u32; 4], [u32; 4]), Option<Rgba>> = HashMap::new();
     let mut rows_text: Vec<RowText> = (0..rows).map(|_| RowText::default()).collect();
     let cell = |column: usize, row: usize| Bounds::new(origin + point(px(column as f32 * metrics.cell_width), px(row as f32 * metrics.cell_height)), size(px(metrics.cell_width), px(metrics.cell_height)));
 
     let (top, bottom) = (-offset, rows as i32 - 1 - offset);
-    let visible_matches: Vec<(usize, &alacritty_terminal::term::search::Match)> = look.find_matches.iter().enumerate().filter(|(_, found)| found.end().line.0 >= top && found.start().line.0 <= bottom).collect();
-    for indexed in content.display_iter {
-        let row = (indexed.point.line.0 + offset) as usize;
-        let column = indexed.point.column.0;
-        if row >= rows || column >= cols {
-            continue;
-        }
-        let flags = indexed.cell.flags;
+    let visible_matches: Vec<(usize, &crate::terminal::search::Match)> = look.find_matches.iter().enumerate().filter(|(_, found)| found.end().line.0 >= top && found.start().line.0 <= bottom).collect();
+    for (row, column, line_cells) in (0..rows).flat_map(|row| {
+        let line_cells = std::rc::Rc::new(term.row(Line(row as i32 - offset)));
+        (0..cols).map(move |column| (row, column, line_cells.clone()))
+    }) {
+        let point = Point::new(Line(row as i32 - offset), Column(column));
+        let content = &line_cells[Column(column)];
+        let flags = content.flags;
         if flags.intersects(Flags::WIDE_CHAR_SPACER | Flags::LEADING_WIDE_CHAR_SPACER) {
             continue;
         }
         let bold = flags.contains(Flags::BOLD);
-        let mut fg = resolve(indexed.cell.fg, bold);
-        let mut bg = match indexed.cell.bg {
-            Color::Named(NamedColor::Background) => None,
+        let mut fg = resolve(content.fg, bold);
+        let mut bg = match content.bg {
+            Color::Background => None,
             color => Some(resolve(color, false)),
         };
         if flags.contains(Flags::INVERSE) {
@@ -176,8 +174,8 @@ pub fn paint(bounds: Bounds<Pixels>, instance: &TerminalInstance, look: &Look, w
             fg.a *= 0.5;
         }
         let width = if flags.contains(Flags::WIDE_CHAR) { 2 } else { 1 };
-        let is_cursor = indexed.point == cursor.point && cursor.shape != CursorShape::Hidden;
-        let selected = content.selection.is_some_and(|selection| selection.contains(indexed.point));
+        let is_cursor = point == cursor_point && cursor_shape != CursorShape::Hidden;
+        let selected = selection.as_ref().is_some_and(|selection| selection.contains(point));
         if selected && let Some(selection_foreground) = colors.selection_foreground {
             fg = selection_foreground;
         }
@@ -196,14 +194,14 @@ pub fn paint(bounds: Bounds<Pixels>, instance: &TerminalInstance, look: &Look, w
         if let Some(bg) = bg {
             window.paint_quad(fill(cell_bounds, bg));
         }
-        if let Some((index, _)) = visible_matches.iter().find(|(_, found)| found.contains(&indexed.point)) {
+        if let Some((index, _)) = visible_matches.iter().find(|(_, found)| found.contains(&point)) {
             window.paint_quad(fill(cell_bounds, if look.find_current == Some(*index) { look.find_match } else { look.find_highlight }));
         }
         if selected && !(is_cursor && block_cursor) {
             let selection = if look.focused { colors.selection } else { colors.inactive_selection };
             window.paint_quad(fill(cell_bounds, selection));
         }
-        push_cell_text(indexed.cell, column, fg, cell_bounds, &mut rows_text[row], &resolve, metrics, window);
+        push_cell_text(content, column, fg, cell_bounds, &mut rows_text[row], &resolve, metrics, window);
     }
 
     let baseline = |row: usize| {
@@ -224,9 +222,9 @@ pub fn paint(bounds: Bounds<Pixels>, instance: &TerminalInstance, look: &Look, w
     }
 
     if cursor_shown && (0..rows as i32).contains(&cursor_row) {
-        let bounds = cell(cursor.point.column.0.min(cols - 1), cursor_row as usize);
+        let bounds = cell(cursor_point.column.0.min(cols - 1), cursor_row as usize);
         let thickness = px(look.cursor_width.max(1.));
-        let shape = if look.focused { Some(cursor.shape) } else { inactive_shape(look.cursor_inactive_style) };
+        let shape = if look.focused { Some(cursor_shape) } else { inactive_shape(look.cursor_inactive_style) };
         match shape {
             Some(CursorShape::Beam) => window.paint_quad(fill(Bounds::new(bounds.origin, size(thickness, bounds.size.height)), colors.cursor)),
             Some(CursorShape::Underline) => window.paint_quad(fill(Bounds::new(point(bounds.origin.x, bounds.bottom() - thickness), size(bounds.size.width, thickness)), colors.cursor)),
@@ -237,12 +235,12 @@ pub fn paint(bounds: Bounds<Pixels>, instance: &TerminalInstance, look: &Look, w
     }
 
     let history = term.history_size();
-    if let Some(ruler) = look.overview_ruler.as_ref().filter(|_| !term.mode().contains(alacritty_terminal::term::TermMode::ALT_SCREEN)) {
+    if let Some(ruler) = look.overview_ruler.as_ref().filter(|_| !term.mode().contains(ghostty_vt::TermMode::ALT_SCREEN)) {
         let canvas = Bounds::new(point(bounds.right() - px(look.scrollbar_width), origin.y), size(px(look.scrollbar_width), px(rows as f32 * metrics.cell_height)));
         paint_overview_ruler(canvas, history + rows, ruler, window);
     }
     if look.hovered && history > 0 {
-        paint_scrollbar(bounds, rows, history, content.display_offset, look, window);
+        paint_scrollbar(bounds, rows, history, display_offset, look, window);
     }
 }
 
@@ -277,22 +275,24 @@ pub fn paint_sticky_scroll(bounds: Bounds<Pixels>, instance: &TerminalInstance, 
     }
 
     let origin = point(overlay.origin.x + px(GUTTER), overlay.origin.y);
-    let resolve = |color: Color, bold: bool| resolve_color(color, bold, term.colors(), look);
+    let overrides = term.color_overrides();
+    let resolve = |color: Color, bold: bool| resolve_color(color, bold, &overrides, look);
     let mut contrast_cache: HashMap<([u32; 4], [u32; 4]), Option<Rgba>> = HashMap::new();
     for row in 0..sticky.count {
         let line = sticky.start + row as i64;
         let y = origin.y + px(row as f32 * metrics.cell_height);
         let mut text = RowText::default();
         let mut last_column = None;
+        let line_cells = term.row(Line((line - term.history_size() as i64) as i32));
         for column in 0..term.columns() {
-            let cell = &term.grid()[Line((line - term.history_size() as i64) as i32)][Column(column)];
+            let cell = &line_cells[Column(column)];
             if cell.flags.intersects(Flags::WIDE_CHAR_SPACER | Flags::LEADING_WIDE_CHAR_SPACER) {
                 continue;
             }
             let bold = cell.flags.contains(Flags::BOLD);
             let mut fg = resolve(cell.fg, bold);
             let mut bg = match cell.bg {
-                Color::Named(NamedColor::Background) => None,
+                Color::Background => None,
                 color => Some(resolve(color, false)),
             };
             if cell.flags.contains(Flags::INVERSE) {
@@ -360,27 +360,22 @@ fn push_cell_text(cell: &Cell, column: usize, fg: Rgba, cell_bounds: Bounds<Pixe
 
 /// xterm's color lookup: an OSC 4/10/11 override, else the theme palette, bold colors brightened when
 /// `drawBoldTextInBrightColors` is on.
-fn resolve_color(color: Color, bold: bool, overrides: &Colors, look: &Look) -> Rgba {
+fn resolve_color(color: Color, bold: bool, overrides: &ColorOverrides, look: &Look) -> Rgba {
     let colors = look.colors;
     let index = match color {
         Color::Spec(rgb) => return rgba(rgb.r, rgb.g, rgb.b),
         Color::Indexed(index) if bold && look.draw_bold_text_in_bright_colors && index < 8 => index as usize + 8,
         Color::Indexed(index) => index as usize,
-        Color::Named(named) if bold && look.draw_bold_text_in_bright_colors && (named as usize) < 8 => named as usize + 8,
-        Color::Named(named) => named as usize,
+        Color::Foreground => 256,
+        Color::Background => 257,
     };
     if let Some(rgb) = overrides[index] {
         return rgba(rgb.r, rgb.g, rgb.b);
     }
     match index {
         0..256 => colors.palette[index],
-        index if index == NamedColor::Background as usize => colors.background,
-        index if index == NamedColor::Cursor as usize => colors.cursor,
-        index if (NamedColor::DimBlack as usize..=NamedColor::DimWhite as usize).contains(&index) => {
-            let color = colors.palette[index - NamedColor::DimBlack as usize];
-            Rgba { a: color.a * 0.5, ..color }
-        }
-        _ => colors.foreground,
+        256 => colors.foreground,
+        _ => colors.background,
     }
 }
 
