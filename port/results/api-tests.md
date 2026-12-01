@@ -95,6 +95,20 @@ The target is met exactly, as in the first completion check: #49125 is pending, 
 
 Rerun at 2cb63eb702e (vsrustium/main after pill tabs, the settings import layout and the top bar's extension icons, which touch the extension host pipe), same build steps, `port/tools/api-tests` under `port/tools/gui-lock.sh` on the host desktop (the VM lane has no cargo): api-folder 322/45/35 (exit 1 after 66 s), the removed features and `env.remoteName` as above, the target's suites 319/27/0 with #49125 passing (the window had focus, as in the second completion check); api-workspace 4/0/0 (exit 0 after 1 s).
 
+### Against the 1.148.0 reference, milestone 21
+
+On the Studio at 6b7abc0a66c (the uplift rebased onto vsrustium/main f488ba6ac98), `port/tools/build-exthost && cargo gc build --release -p app` in a build slot with the mirror's `upstream` on `~/Developer/vscode-ref-1.148.0`, then `REF=~/Developer/vscode-ref-1.148.0 port/tools/api-tests` under `port/tools/gui-lock.sh` on the host desktop, no MOCHA_GREP.
+
+| suites | passing | pending | failing | not reached |
+|--------|---------|---------|---------|-------------|
+| api-folder, all (exit 1 after 132 s) | 321 | 46 | 41 | 0 |
+| removed features: chat 1/3/4, chat - browser tools 0/0/12, chat - run_in_terminal 0/12/3, lm 0/0/5, vscode API - browser 2/3/15, browser CDP 0/0/1 | 3 | 18 | 40 | 0 |
+| `env.remoteName` (asserts the removed `vscode.github-authentication`) | 0 | 0 | 1 | 0 |
+| the target's suites | 318 | 28 | 0 | 0 |
+| api-workspace (exit 0 after 1 s) | 4 | 0 | 0 | 0 |
+
+The target is met exactly. The 6 failing more than on 1.147.0 are 1.148.0's new `chat - browser tools` cases (port/results/api-tests-reference.md); #49125 is pending, the Studio window had no focus. The script's "not reached" printed -6: it still counts 402 folder tests, 1.148.0 has 408.
+
 ## Milestone 11: tree views and editor groups
 
 `MOCHA_GREP="vscode API - tree|vscode API - window" SUITE_TIMEOUT=600 port/tools/api-tests` on the Studio, the working tree after the panel commit d1e955ab4cf with tree views and decorations: api-folder 33 passing, 0 pending, 11 failing (exit 1 after 10s). All four tree.test.ts cases pass (`TreeView - element already registered`, `... after rapid root refresh`, `... during switch and update`, `... after refresh`). The 11 failing are window.test.ts cases that open editors in view columns, which `$tryShowTextDocument` ignored then, plus `Tabs - vscode.open & vscode.diff` (fake-fs, `_workbench.diff`) and `showWorkspaceFolderPick` (`_workbench.pickWorkspaceFolder` not found).
