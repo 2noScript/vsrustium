@@ -1,11 +1,11 @@
 //! The secrets in Windows Credential Manager with keytar's layout: a generic credential whose target is
 //! `<service>/<account>`, user name the account and blob the UTF-8 secret.
 
-use std::io::{Error, Result};
+use std::io::{Error, ErrorKind, Result};
 
 use windows_sys::Win32::Foundation::{ERROR_NOT_FOUND, FILETIME};
 use windows_sys::Win32::Security::Credentials::{
-    CRED_PERSIST_ENTERPRISE, CRED_TYPE_GENERIC, CREDENTIALW, CredDeleteW, CredEnumerateW, CredFree, CredReadW, CredWriteW,
+    CRED_MAX_CREDENTIAL_BLOB_SIZE, CRED_PERSIST_ENTERPRISE, CRED_TYPE_GENERIC, CREDENTIALW, CredDeleteW, CredEnumerateW, CredFree, CredReadW, CredWriteW,
 };
 
 pub fn get(service: &str, account: &str) -> Result<Option<String>> {
@@ -19,7 +19,11 @@ pub fn get(service: &str, account: &str) -> Result<Option<String>> {
     Ok(Some(secret))
 }
 
+/// Fails for a secret over 2560 bytes, Credential Manager's limit, as keytar does.
 pub fn set(service: &str, account: &str, value: &str) -> Result<()> {
+    if value.len() > CRED_MAX_CREDENTIAL_BLOB_SIZE as usize {
+        return Err(Error::new(ErrorKind::InvalidInput, format!("a secret of {} bytes is over Credential Manager's limit of {CRED_MAX_CREDENTIAL_BLOB_SIZE} bytes", value.len())));
+    }
     let mut target = wide(&format!("{service}/{account}"));
     let mut user_name = wide(account);
     let credential = CREDENTIALW {
@@ -51,9 +55,10 @@ pub fn delete(service: &str, account: &str) -> Result<bool> {
     }
 }
 
-/// keytar's `findCredentials`: the user name of every credential whose target starts with `<service>`.
+/// keytar's `findCredentials`: the user name of every credential whose target starts with `<service>/` (keytar's
+/// filter `<service>*` also matches services that start with this one).
 pub fn accounts(service: &str) -> Result<Vec<String>> {
-    let filter = wide(&format!("{service}*"));
+    let filter = wide(&format!("{service}/*"));
     let mut count = 0;
     let mut credentials = std::ptr::null_mut::<*mut CREDENTIALW>();
     if unsafe { CredEnumerateW(filter.as_ptr(), 0, &mut count, &mut credentials) } == 0 {

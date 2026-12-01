@@ -41,8 +41,9 @@ enum Secrets {
     Keychain(SecKeychain),
     #[cfg(target_os = "linux")]
     Keyring(oo7::Keyring),
+    /// The credentials whose targets start with `<service>/`.
     #[cfg(target_os = "windows")]
-    CredentialManager,
+    CredentialManager { service: String },
     /// Extension tests: application storage is in memory, and so are the secrets kept in it.
     Memory(BTreeMap<String, String>),
 }
@@ -63,7 +64,7 @@ impl MainThreadSecretState {
 
     #[cfg(target_os = "windows")]
     pub fn keychain() -> Result<Self, KeychainError> {
-        Ok(MainThreadSecretState { secrets: Secrets::CredentialManager })
+        Ok(MainThreadSecretState { secrets: Secrets::CredentialManager { service: SERVICE.to_owned() } })
     }
 
     pub fn in_memory() -> Self {
@@ -135,7 +136,7 @@ impl MainThreadSecretState {
                 Ok(Some(String::from_utf8_lossy(&block_on(item.secret())?).into_owned()))
             }
             #[cfg(target_os = "windows")]
-            Secrets::CredentialManager => windows::get(SERVICE, account),
+            Secrets::CredentialManager { service } => windows::get(service, account),
         }
     }
 
@@ -150,7 +151,7 @@ impl MainThreadSecretState {
             #[cfg(target_os = "linux")]
             Secrets::Keyring(keyring) => block_on(keyring.create_item(SERVICE, &[("service", SERVICE), ("account", account)], value, true)),
             #[cfg(target_os = "windows")]
-            Secrets::CredentialManager => windows::set(SERVICE, account, value),
+            Secrets::CredentialManager { service } => windows::set(service, account, value),
         }
     }
 
@@ -176,7 +177,7 @@ impl MainThreadSecretState {
                 Ok(!items.is_empty())
             }
             #[cfg(target_os = "windows")]
-            Secrets::CredentialManager => windows::delete(SERVICE, account),
+            Secrets::CredentialManager { service } => windows::delete(service, account),
         }
     }
 
@@ -199,7 +200,7 @@ impl MainThreadSecretState {
     fn accounts(&self) -> Result<Vec<String>, KeychainError> {
         match &self.secrets {
             Secrets::Memory(secrets) => Ok(secrets.keys().cloned().collect()),
-            Secrets::CredentialManager => windows::accounts(SERVICE),
+            Secrets::CredentialManager { service } => windows::accounts(service),
         }
     }
 
@@ -280,6 +281,17 @@ mod tests {
         let file = block_on(oo7::file::UnlockedKeyring::temporary(oo7::Secret::text("test"))).unwrap();
         let keyring = oo7::Keyring::File(std::sync::Arc::new(async_lock::RwLock::new(Some(oo7::file::Keyring::Unlocked(file)))));
         check_flow(&mut MainThreadSecretState { secrets: Secrets::Keyring(keyring) });
+    }
+
+    /// A service name of its own, so the user's secrets are never touched.
+    #[test]
+    #[cfg(target_os = "windows")]
+    fn secrets_in_credential_manager() {
+        let service = format!("VSRustium Test Secret Storage {}", std::process::id());
+        let mut state = MainThreadSecretState { secrets: Secrets::CredentialManager { service } };
+        check_flow(&mut state);
+        call(&mut state, "$deletePassword", &["pub.ext", "other"]);
+        call(&mut state, "$deletePassword", &["pub.another", "token"]);
     }
 
     #[test]
