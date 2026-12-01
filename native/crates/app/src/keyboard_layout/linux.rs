@@ -1,6 +1,8 @@
 //! native-keymap's `keyboard_x.cc` over x11rb and xkbcommon: the XKB rules names and group of the X server, and
 //! the character each key gives in the active group.
 
+use std::sync::OnceLock;
+
 use serde_json::{json, Value};
 use x11rb::connection::Connection;
 use x11rb::protocol::xkb::{self, ConnectionExt as _};
@@ -20,11 +22,11 @@ pub fn xkb_key_code(dom_code: &str) -> Option<u32> {
 
 /// `GetCurrentKeyboardLayoutImpl`: `XkbRF_GetNamesProp` and `XkbGetState`, null without an X display.
 pub fn current_layout_info() -> Value {
-    let Ok((connection, screen)) = XCBConnection::connect(None) else {
+    let Some((connection, screen)) = x_connection() else {
         return Value::Null;
     };
-    let root = connection.setup().roots[screen].root;
-    let (Some(group), Some(names)) = (xkb_group(&connection), rules_names(&connection, root)) else {
+    let root = connection.setup().roots[*screen].root;
+    let (Some(group), Some(names)) = (xkb_group(connection), rules_names(connection, root)) else {
         return Value::Null;
     };
     let name = |index: usize| names.get(index).cloned().unwrap_or_default();
@@ -42,17 +44,17 @@ pub fn current_layout_info() -> Value {
 /// Level5 and Level3 Level5, in the active group; `{}` without an X display.
 pub fn current_raw_mapping() -> Value {
     let mut result = serde_json::Map::new();
-    let Ok((connection, _)) = XCBConnection::connect(None) else {
+    let Some((connection, _)) = x_connection() else {
         return Value::Object(result);
     };
-    let Some(group) = xkb_group(&connection) else {
+    let Some(group) = xkb_group(connection) else {
         return Value::Object(result);
     };
     let context = xkbc::Context::new(xkbc::CONTEXT_NO_FLAGS);
-    let device = xkbc::x11::get_core_keyboard_device_id(&connection);
-    let keymap = xkbc::x11::keymap_new_from_device(&context, &connection, device, xkbc::KEYMAP_COMPILE_NO_FLAGS);
+    let device = xkbc::x11::get_core_keyboard_device_id(connection);
+    let keymap = xkbc::x11::keymap_new_from_device(&context, connection, device, xkbc::KEYMAP_COMPILE_NO_FLAGS);
     let mut state = xkbc::State::new(&keymap);
-    let (level3, level5) = level_modifiers(&connection, &keymap);
+    let (level3, level5) = level_modifiers(connection, &keymap);
     let shift = 1 << 0;
     for (code, keycode) in XKB_KEY_CODES {
         let mut character = |mods: u32| {
@@ -74,6 +76,12 @@ pub fn current_raw_mapping() -> Value {
         );
     }
     Value::Object(result)
+}
+
+/// One connection for the process: connects racing each other fail with `UnknownError` under Xvfb.
+fn x_connection() -> Option<&'static (XCBConnection, usize)> {
+    static CONNECTION: OnceLock<Option<(XCBConnection, usize)>> = OnceLock::new();
+    CONNECTION.get_or_init(|| XCBConnection::connect(None).ok()).as_ref()
 }
 
 fn xkb_group(connection: &XCBConnection) -> Option<u32> {
