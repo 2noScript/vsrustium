@@ -368,7 +368,14 @@ impl Workbench {
         let bounds = picker.bounds.clone();
         let measure = |index: usize| {
             let bounds = bounds.clone();
-            canvas(move |element_bounds, _, _| bounds[index].set(Some(element_bounds.map(f32::from))), |_, _, _, _| ()).absolute().inset_0()
+            // The standalone header is as wide as the saturation box measured here (`saturation_width`).
+            let measured = move |element_bounds: Bounds<gpui::Pixels>, window: &mut gpui::Window, cx: &mut gpui::App| {
+                let element_bounds = Some(element_bounds.map(f32::from));
+                if bounds[index].replace(element_bounds) != element_bounds {
+                    super::part_view::redraw_after_frame(window, cx);
+                }
+            };
+            canvas(measured, |_, _, _, _| ()).absolute().inset_0()
         };
         let saturated = PickerColor::from_hsva(hue, 1., 1., 1.).fill();
         let saturation_box = div()

@@ -823,7 +823,8 @@ impl Workbench {
             .size_full();
         // .monaco-list: rows show through the 7px bottom padding, but listView.ts renders only the rows that start
         // inside `renderHeight`: when a row starts right at its end, the padding stays empty (ref-dom, Customize Layout).
-        let render_bottom = scroll_top_px(&self.quick_inputs.list, &heights) + height;
+        let scroll_top = scroll_top_px(&self.quick_inputs.list, &heights);
+        let render_bottom = scroll_top + height;
         let mut row_top = 0.;
         let mut padding_empty = true;
         for row_height in &heights {
@@ -833,8 +834,15 @@ impl Workbench {
             row_top += row_height;
         }
         let cover = padding_empty.then(|| div().absolute().left_0().right_0().bottom_0().h(px(7.)).bg(self.color("quickInput.background")));
+        // The list clamps a reveal past its end as it lays out, after this render read the scroll.
+        let list_state = self.quick_inputs.list.clone();
+        let follow_scroll = canvas(|_, _, _| (), move |_, _, window, cx| {
+            if scroll_top_px(&list_state, &heights) != scroll_top {
+                super::part_view::redraw_after_frame(window, cx);
+            }
+        });
         // .monaco-scrollable-element: 6px on the sides.
-        let rows = div().relative().h(px(height + 7.)).px(px(6.)).child(rows).children(cover).child(self.list_scroll_layer(super::list_scroll::ListId::QuickInput, cx));
+        let rows = div().relative().h(px(height + 7.)).px(px(6.)).child(rows).children(cover).child(follow_scroll).child(self.list_scroll_layer(super::list_scroll::ListId::QuickInput, cx));
         // quickInput.css `.quick-input-list`: line-height 22px.
         div().line_height(px(22.)).when(input.hide_input, |list| list.mt(px(4.)).pb(px(4.))).child(rows)
     }

@@ -150,12 +150,21 @@ impl InputView {
         self.text = Rc::default();
     }
 
+    /// `x_of_char` as it reads later in the frame, once the input painted.
+    pub fn x_of_char_after_paint(&self) -> impl Fn(&str, usize) -> f32 + 'static {
+        let text = self.text.clone();
+        move |value, index| x_of_char(&text.borrow(), value, index)
+    }
+
     /// The x of the char at `index` of `value` from the input's left edge, as last painted.
     pub fn x_of_char(&self, value: &str, index: usize) -> f32 {
-        let text = self.text.borrow();
-        let Some((_, line, byte)) = text.line_of(index.min(value.chars().count())) else { return 0. };
-        f32::from(line.x_for_index(byte)) - text.scroll
+        x_of_char(&self.text.borrow(), value, index)
     }
+}
+
+fn x_of_char(text: &InputText, value: &str, index: usize) -> f32 {
+    let Some((_, line, byte)) = text.line_of(index.min(value.chars().count())) else { return 0. };
+    f32::from(line.x_for_index(byte)) - text.scroll
 }
 
 /// What the input element draws besides its value.

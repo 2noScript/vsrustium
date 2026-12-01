@@ -1,7 +1,7 @@
 //! The search box's suggest widget (suggestEnabledInput.ts with the `SettingsEditor2` provider): a typed
 //! `@` or `:` opens the completions of the word before the caret.
 
-use gpui::{Context, MouseButton, ScrollWheelEvent, Window, div, prelude::*, px};
+use gpui::{Context, MouseButton, ScrollWheelEvent, Window, canvas, div, prelude::*, px};
 use serde_json::{Value, json};
 use std::collections::HashMap;
 
@@ -128,7 +128,16 @@ impl Workbench {
         let editor = &self.settings_editor;
         let suggest = editor.suggest.as_ref().filter(|_| editor.search_focus.is_focused(window))?;
         // suggestWidget.ts showSuggestions: the widget sits at the caret, not at the word start.
-        let left = text_left + editor.search_view.x_of_char(&editor.search.value, editor.search.selection.1);
+        let caret_x = editor.search_view.x_of_char(&editor.search.value, editor.search.selection.1);
+        let left = text_left + caret_x;
+        // The input lays its text out as it paints, before this widget: a caret moved by the typed char draws again.
+        let painted_x = editor.search_view.x_of_char_after_paint();
+        let (value, caret) = (editor.search.value.clone(), editor.search.selection.1);
+        let follow_caret = canvas(|_, _, _| (), move |_, _, window, cx| {
+            if painted_x(&value, caret) != caret_x {
+                super::super::part_view::redraw_after_frame(window, cx);
+            }
+        });
         let visible = suggest.items.len().min(MAX_VISIBLE);
         let rows = suggest.items.iter().enumerate().skip(suggest.top).take(visible).map(|(index, (label, matches))| {
             let selected = index == suggest.selected;
@@ -179,7 +188,8 @@ impl Workbench {
                     suggest.top = suggest.top.saturating_add_signed(rows).min(suggest.items.len().saturating_sub(MAX_VISIBLE));
                     cx.notify();
                 }))
-                .children(rows),
+                .children(rows)
+                .child(follow_caret),
         )
     }
 }
