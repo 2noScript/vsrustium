@@ -811,7 +811,21 @@ impl Workbench {
         // The centered layout's margins beside the groups (centeredViewLayout.ts), measured out of the groups' room.
         let margins = self.centered_margins();
         let (left, right) = margins.unwrap_or_default();
-        let measure = canvas(move |bounds, _, _| part_bounds.set(bounds.map(f32::from)), |_, _, _, _| ()).absolute().top_0().bottom_0().left(px(left)).right(px(right));
+        // The grid and the watermark's shortcuts are laid out from the size measured on the frame before.
+        let measure = canvas(
+            move |bounds, window, cx| {
+                let bounds = bounds.map(f32::from);
+                if part_bounds.replace(bounds) != bounds {
+                    super::part_view::redraw_after_frame(window, cx);
+                }
+            },
+            |_, _, _, _| (),
+        )
+        .absolute()
+        .top_0()
+        .bottom_0()
+        .left(px(left))
+        .right(px(right));
         let centered_chrome = self.centered_layout_chrome(margins, cx);
         // floatingPanels.css floats the main window's parts; an editor window's part fills it.
         let floating = self.editor_groups.part == MAIN_PART;
