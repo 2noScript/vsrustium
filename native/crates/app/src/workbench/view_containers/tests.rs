@@ -90,7 +90,14 @@ fn the_top_activity_bar_shows_contributed_containers(cx: &mut TestAppContext) {
         assert_eq!(titles, [(containers_id, "Containers"), (todo_tree_id, "TODOs")]);
     });
 
-    let tab = cx.debug_bounds(containers_id).unwrap().center();
+    // paneCompositeBar.ts draws an extension's icon file as a 16px mask centered in its action label, as a codicon.
+    let codicon = cx.debug_bounds("codicon-explorer-view-icon").unwrap();
+    let explorer = cx.debug_bounds("workbench.view.explorer").unwrap();
+    let icon = cx.debug_bounds("uri-icon-workbench.view.extension.containersView").unwrap();
+    let tab = cx.debug_bounds(containers_id).unwrap();
+    assert_eq!((icon.origin - tab.origin, icon.size), (codicon.origin - explorer.origin, codicon.size));
+
+    let tab = tab.center();
     cx.simulate_click(tab, gpui::Modifiers::none());
     cx.run_until_parked();
     workbench.read_with(cx, |workbench, _| assert_eq!(workbench.side_bar_view, crate::workbench::search_view::SideBarView::Contributed(containers_id)));

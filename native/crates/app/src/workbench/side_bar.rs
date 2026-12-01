@@ -130,7 +130,7 @@ impl Workbench {
             SideBarView::Testing => self.styled_icon("beaker", 36., 16., style),
             SideBarView::Contributed(id) => match &self.tree_views.containers.iter().find(|contributed| contributed.id == id).expect("a contributed container").icon {
                 ContainerIcon::Codicon(name) => self.styled_icon(name, 36., 16., style),
-                ContainerIcon::File(path) => div().w(px(36.)).flex().items_center().justify_center().child(style(svg().external_path(path.to_string_lossy().into_owned()).size(px(16.)))),
+                ContainerIcon::File(path) => div().debug_selector(move || format!("uri-icon-{id}")).size(px(36.)).flex_none().flex().items_center().justify_center().child(style(svg().external_path(path.to_string_lossy().into_owned()).size(px(16.)))),
             },
             _ => self.styled_icon(self.generated_container_view(container).expect("a container with a view").icon, 36., 16., style),
         }
