@@ -18,6 +18,11 @@ use crate::argv::{self, OPTIONS};
 use crate::product;
 
 /// `main(argv)`: the process exit code. As cli.js the arguments start after the binary and code.sh's `$CLI`.
+/// `--version` of the app and its CLI: the display version, commit and arch.
+pub fn version_message() -> String {
+    argv::build_version_message(Some(&product::display_version()), product::get("commit").as_str())
+}
+
 pub fn main(process_args: Vec<String>, user_data: &Path, working_dir: &Path, app_root: &Path) -> i32 {
     let args = process_args.get(2..).unwrap_or_default();
     let (parsed, warnings) = match argv::parse_and_validate(args) {
@@ -38,11 +43,11 @@ pub fn main(process_args: Vec<String>, user_data: &Path, working_dir: &Path, app
         return 1;
     }
     if parsed.flag("help") {
-        println!("{}", argv::build_help_message(product::name_long(), executable, product("version").unwrap_or_default(), OPTIONS, false, terminal_columns()));
+        println!("{}", argv::build_help_message(product::name_long(), executable, &product::display_version(), OPTIONS, false, terminal_columns()));
         return 0;
     }
     if parsed.flag("version") {
-        println!("{}", argv::build_version_message(product("version"), product("commit")));
+        println!("{}", version_message());
         return 0;
     }
     if crate::cli_process::handles(&parsed) {
@@ -359,6 +364,13 @@ fn terminal_columns() -> usize {
 #[cfg(test)]
 mod tests {
     use std::path::Path;
+
+    #[test]
+    fn version_message_names_the_release() {
+        crate::product::load(Path::new(env!("VSCODE_SRC")), false);
+        let release = crate::product::get("release").as_u64().unwrap();
+        assert!(super::version_message().starts_with(&format!("1.148.0.{release}\n")));
+    }
 
     #[test]
     fn chcp_output_maps_to_the_windows_terminal_encoding() {

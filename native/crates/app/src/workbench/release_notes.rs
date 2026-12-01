@@ -28,7 +28,7 @@ const SANITIZER: Sanitizer = Sanitizer { link_protocols: Some(&["http", "https",
 impl Workbench {
     pub(super) fn register_release_notes_commands(&mut self) {
         self.commands.register("update.showCurrentReleaseNotes", |workbench, args, window, cx| {
-            let product_version = crate::product::get("version").as_str().unwrap_or_default().to_owned();
+            let product_version = crate::product::display_version();
             let version = args.first().and_then(Value::as_str).map_or(product_version, str::to_owned);
             let shown = workbench.show_release_notes(release_notes_url(), version, window, cx);
             // `ShowReleaseNotesAction.run`: the notes that cannot be shown open in the browser.
@@ -48,7 +48,7 @@ impl Workbench {
                 return Outcome::error("Cannot open the current file as Release Notes");
             };
             let text = file.find('#').map_or("", |start| &file[start..]).to_owned();
-            let version = crate::product::get("version").as_str().unwrap_or_default().to_owned();
+            let version = crate::product::display_version();
             let base = format!("https://file+.vscode-resource.vscode-cdn.net{}/", super::media_preview::encode_path(&folder));
             let roots = json!([{ "scheme": "file", "path": folder }]);
             workbench.open_release_notes(&version, &text, &base, roots, window, cx);

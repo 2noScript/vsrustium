@@ -89,6 +89,23 @@ pub mod test_quality {
     }
 }
 
+/// The port's version users see: VS Code's `version` with product.json `release` (port/product.json, the port's build
+/// of that VS Code version) as a fourth number, `1.148.0.1` or `1.148.0.1-insider`. Extensions see `crate::VERSION`.
+pub fn display_version() -> String {
+    with_release(get("version").as_str().unwrap_or_default(), get("release").as_u64().unwrap_or(0))
+}
+
+/// `version` with `release` after its patch number; release 0 (a build or feed entry from before releases) adds none.
+pub fn with_release(version: &str, release: u64) -> String {
+    if release == 0 || version.is_empty() {
+        return version.to_owned();
+    }
+    match version.split_once('-') {
+        Some((numbers, quality)) => format!("{numbers}.{release}-{quality}"),
+        None => format!("{version}.{release}"),
+    }
+}
+
 pub fn name_long() -> &'static str {
     get("nameLong").as_str().expect("port/product.json has nameLong")
 }
@@ -107,5 +124,25 @@ mod tests {
         assert_eq!(super::get("urlProtocol"), "vsrustium");
         assert_eq!(super::get("darwinBundleIdentifier"), "com.rokartur.vsrustium");
         assert!(super::get("version").as_str().is_some_and(|version| version.starts_with("1.148")));
+    }
+
+    #[test]
+    fn display_version_adds_the_release() {
+        assert_eq!(super::with_release("1.148.0", 1), "1.148.0.1");
+        assert_eq!(super::with_release("1.148.0-insider", 12), "1.148.0.12-insider");
+        assert_eq!(super::with_release("1.148.0", 0), "1.148.0");
+        super::load(std::path::Path::new(env!("VSCODE_SRC")), false);
+        let release = super::get("release").as_u64().expect("port/product.json has release");
+        assert!(release > 0);
+        assert_eq!(super::display_version(), format!("1.148.0.{release}"));
+    }
+
+    /// The release is the port's: extensions (init data, gallery and engines checks) keep VS Code's version.
+    #[test]
+    fn extensions_see_the_vscode_version_without_the_release() {
+        super::load(std::path::Path::new(env!("VSCODE_SRC")), false);
+        assert!(super::get("release").as_u64().is_some_and(|release| release > 0));
+        assert_eq!(crate::version_for_quality(Some("stable")), "1.148.0");
+        assert_eq!(crate::version_for_quality(Some("insider")), "1.148.0-insider");
     }
 }

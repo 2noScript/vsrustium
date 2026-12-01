@@ -200,7 +200,7 @@ fn format_environment(info: &MainDiagnostics, machine: &Machine) -> String {
     let gb = 1024. * 1024. * 1024.;
     let load: Vec<String> = machine.load_average.iter().map(|load| format!("{}", load.round())).collect();
     [
-        format!("Version:          {} {} ({}, {})", product("nameShort").unwrap_or_default(), product("version").unwrap_or_default(), product("commit").unwrap_or("Commit unknown".into()), product("date").unwrap_or("Date unknown".into())),
+        format!("Version:          {} {} ({}, {})", product("nameShort").unwrap_or_default(), crate::product::display_version(), product("commit").unwrap_or("Commit unknown".into()), product("date").unwrap_or("Date unknown".into())),
         format!("OS Version:       {} {} {}", machine.os_type, machine.arch, machine.release),
         format!("CPUs:             {} ({} x {})", machine.cpu_model, machine.cpu_count, machine.cpu_speed),
         format!("Memory (System):  {:.2}GB ({:.2}GB free)", machine.total_memory / gb, machine.free_memory / gb),

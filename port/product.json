@@ -9,6 +9,7 @@
 	"urlProtocol": "vsrustium",
 	"updateUrl": "https://github.com/rokartur/vsrustium/releases",
 	"releaseNotesUrl": "https://github.com/rokartur/vsrustium/releases",
+	"release": 1,
 	"extensionEnabledApiProposals": {
 		"mrleemurray.theme-2026": [
 			"css"

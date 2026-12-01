@@ -19,7 +19,9 @@ for (const patch of [...new Glob('port/patches/src-*.patch').scanSync()].sort())
 }
 
 const readJson = (path: string) => JSON.parse(readFileSync(path, 'utf8'));
-const product = { ...readJson(join(vscodeSrc, 'product.json')), ...readJson('port/product.json') };
+// `release` is the port's build number (port/notes.md "Update feed"): the extension host keeps VS Code's product.
+const { release: _release, ...portProduct } = readJson('port/product.json');
+const product = { ...readJson(join(vscodeSrc, 'product.json')), ...portProduct };
 const meta = join(build, 'src/bootstrap-meta.ts');
 let source = readFileSync(meta, 'utf8');
 for (const [marker, value] of [['BUILD_INSERT_PRODUCT_CONFIGURATION', product], ['BUILD_INSERT_PACKAGE_CONFIGURATION', readJson(join(vscodeSrc, 'package.json'))]]) {

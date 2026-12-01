@@ -110,7 +110,7 @@ fn system_info(machine: &Machine, screen_reader: bool, empty_workspace: bool) ->
     let commit = Some(product("commit")).filter(|commit| !commit.is_empty()).unwrap_or("0000000".into());
     let gb = 1024. * 1024. * 1024.;
     vec![
-        format!("{}: {} ({commit})", product("nameShort"), product("version")),
+        format!("{}: {} ({commit})", product("nameShort"), crate::product::display_version()),
         format!("OS: darwin({})", machine.release),
         format!("CPUs: {}({} x {})", machine.cpu_model, machine.cpu_count, machine.cpu_speed),
         format!("Memory(System): {:.2} GB({:.2}GB free)", machine.total_memory / gb, machine.free_memory / gb),
