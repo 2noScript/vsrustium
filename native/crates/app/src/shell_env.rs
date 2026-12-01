@@ -58,6 +58,7 @@ fn do_resolve_unix_shell_env(
         .stdout(Stdio::piped())
         .stderr(Stdio::null());
     // Node's `detached: true`: a new session, so an interactive shell cannot take over or stop on our terminal.
+    // SAFETY: the closure runs between fork and exec and only calls setsid, which is async-signal-safe.
     unsafe {
         cmd.pre_exec(|| {
             libc::setsid();
@@ -138,15 +139,7 @@ fn system_shell(env: &HashMap<String, String>) -> String {
 
 /// `os.userInfo().shell`.
 fn passwd_shell() -> Option<String> {
-    // getpwuid's static buffer is read before any other passwd call can overwrite it.
-    unsafe {
-        let entry = libc::getpwuid(libc::getuid());
-        if entry.is_null() || (*entry).pw_shell.is_null() {
-            return None;
-        }
-        let shell = std::ffi::CStr::from_ptr((*entry).pw_shell).to_string_lossy().into_owned();
-        (!shell.is_empty()).then_some(shell)
-    }
+    crate::terminal::profiles::login_shell().filter(|shell| !shell.is_empty())
 }
 
 /// The shell branches of `doResolveUnixShellEnv`. Upstream runs Electron as node to print

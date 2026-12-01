@@ -130,12 +130,25 @@ pub fn system_shell(env: &HashMap<String, String>) -> String {
 }
 
 #[cfg(unix)]
-fn login_shell() -> Option<String> {
-    let entry = unsafe { libc::getpwuid(libc::getuid()) };
-    if entry.is_null() || unsafe { (*entry).pw_shell.is_null() } {
+pub(crate) fn login_shell() -> Option<String> {
+    // SAFETY: passwd is integers and pointers, valid when zeroed.
+    let mut entry: libc::passwd = unsafe { std::mem::zeroed() };
+    let mut buffer = vec![0; 1024];
+    let mut found = std::ptr::null_mut();
+    // getpwuid_r, not getpwuid: getpwuid's static buffer races with a call on another thread.
+    loop {
+        // SAFETY: `entry` and `found` are locals the call fills; `buffer` is writable for the length given.
+        let status = unsafe { libc::getpwuid_r(libc::getuid(), &mut entry, buffer.as_mut_ptr(), buffer.len(), &mut found) };
+        if status != libc::ERANGE {
+            break;
+        }
+        buffer.resize(buffer.len() * 2, 0);
+    }
+    if found.is_null() || entry.pw_shell.is_null() {
         return None;
     }
-    Some(unsafe { std::ffi::CStr::from_ptr((*entry).pw_shell) }.to_string_lossy().into_owned())
+    // SAFETY: getpwuid_r found the entry, so `pw_shell` is a NUL-terminated string inside `buffer`, alive here.
+    Some(unsafe { std::ffi::CStr::from_ptr(entry.pw_shell) }.to_string_lossy().into_owned())
 }
 
 // shortcut: no PowerShell detection yet (shell.ts `getSystemShellWindows`), so $SHELL or sh; port/ledger.md M24 row app/src/terminal/profiles.rs:133.
@@ -148,6 +161,13 @@ fn login_shell() -> Option<String> {
 mod tests {
     use super::*;
     use serde_json::json;
+
+    // macOS only: a container's user may have no passwd entry.
+    #[cfg(target_os = "macos")]
+    #[test]
+    fn the_login_shell_is_the_passwd_entry() {
+        assert!(login_shell().is_some_and(|shell| shell.starts_with('/')));
+    }
 
     #[test]
     fn profiles_come_from_etc_shells_and_settings() {
