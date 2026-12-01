@@ -1864,6 +1864,15 @@ impl Workbench {
         // abstractTree.ts `AbstractFindController`: its 30px paddingTop keeps the sticky rows away while find is open.
         let sticky = if self.explorer.find.is_open() { Vec::new() } else { self.tree_sticky_rows(list_scroll::ListId::Explorer, &tree_rows.iter().map(|row| row.depth).collect::<Vec<_>>()) };
         let sticky_rows: Vec<_> = sticky.iter().map(|sticky| (sticky.index, tree_rows[sticky.index].clone())).collect();
+        if self.explorer.reveal_after_layout {
+            // Runs after this draw laid the tree out.
+            cx.defer_in(window, |workbench, _, cx| {
+                if workbench.explorer.scroll.bounds().size.height > px(0.) && std::mem::take(&mut workbench.explorer.reveal_after_layout) {
+                    workbench.reveal_explorer_focus(true);
+                    cx.notify();
+                }
+            });
+        }
         // abstractTree.ts `StickyScrollWidget` toggles only `focused` on its rows, never `selected`.
         let mut render_row = |(index, row): (usize, crate::explorer::Row), sticky: bool| {
             let row_guides = guides.row(index, 0.);

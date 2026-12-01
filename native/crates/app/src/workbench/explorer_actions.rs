@@ -17,6 +17,7 @@ use super::Workbench;
 use super::explorer_find::ExplorerFind;
 use super::hover::HoverOptions;
 use super::input_box_view::{InputId, InputLook, InputView};
+use super::list_scroll::ListId;
 use super::search_view::SideBarView;
 use crate::commands::Outcome;
 use crate::dialog;
@@ -49,6 +50,8 @@ pub struct ExplorerState {
     pub root_drop: Option<RootDrop>,
     expand_timer: Option<Task<()>>,
     pub scroll: ScrollHandle,
+    /// A centered reveal asked for before the tree's first layout, which waits for its height.
+    pub reveal_after_layout: bool,
     pub find: ExplorerFind,
     pub type_navigation: super::type_navigation::TypeNavigation,
 }
@@ -73,7 +76,7 @@ pub struct RootDrop {
 
 impl ExplorerState {
     pub fn new(cx: &mut gpui::App) -> Self {
-        ExplorerState { focus: cx.focus_handle().tab_stop(true), input: InputView::default(), input_focus: cx.focus_handle(), edit: None, drop_target: None, root_drop: None, expand_timer: None, scroll: ScrollHandle::new(), find: ExplorerFind::new(cx), type_navigation: Default::default() }
+        ExplorerState { focus: cx.focus_handle().tab_stop(true), input: InputView::default(), input_focus: cx.focus_handle(), edit: None, drop_target: None, root_drop: None, expand_timer: None, scroll: ScrollHandle::new(), reveal_after_layout: false, find: ExplorerFind::new(cx), type_navigation: Default::default() }
     }
 }
 
@@ -444,7 +447,20 @@ impl Workbench {
         let rows = tree.rows();
         let Some(index) = rows.iter().position(|row| tree.focused.as_ref() == Some(&row.path)) else { return };
         let list = crate::list_tree::ListScroll { count: rows.len(), row_height: 22., viewport: f32::from(self.explorer.scroll.bounds().size.height), scroll_top: -f32::from(self.explorer.scroll.offset().y) };
-        if let Some(scroll_top) = crate::list_tree::reveal_scroll_top(list, index, center) {
+        if center {
+            // explorerView.ts reveals in a tree `layoutBody` gave its height.
+            if list.viewport == 0. {
+                self.explorer.reveal_after_layout = true;
+                return;
+            }
+            let (covered, padding_top) = self.tree_sticky_padding(ListId::Explorer, index);
+            if !crate::list_tree::shows_row(list, index, covered) {
+                let scroll_top = crate::list_tree::center_scroll_top(list, index, padding_top);
+                self.explorer.scroll.set_offset(gpui::point(px(0.), px(-scroll_top)));
+            }
+            return;
+        }
+        if let Some(scroll_top) = crate::list_tree::reveal_scroll_top(list, index, false) {
             self.explorer.scroll.set_offset(gpui::point(px(0.), px(-scroll_top)));
         }
     }

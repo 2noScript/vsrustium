@@ -113,6 +113,19 @@ impl Workbench {
         sticky_rows(depths, ROW_HEIGHT, scroller.position().y, height, self.sticky_scroll_max_items())
     }
 
+    /// abstractTree.ts: the top of the view the sticky rows cover for `getRelativeTop` (the row's own sticky position,
+    /// else the widget's height) and the `nodePositionTopBelowWidget` `reveal` scrolls the row below; none with
+    /// sticky scroll off.
+    pub(super) fn tree_sticky_padding(&self, list: ListId, index: usize) -> (f32, f32) {
+        if self.setting("workbench.tree.enableStickyScroll") == json!(false) {
+            return (0., 0.);
+        }
+        let depths = self.tree_depths(list);
+        let sticky = self.tree_sticky_rows(list, &depths);
+        let covered = sticky.iter().find(|row| row.index == index).map(|row| row.position).or_else(|| sticky.last().map(|row| row.position + ROW_HEIGHT)).unwrap_or(0.);
+        (covered, position_below_widget(&depths, index, ROW_HEIGHT, self.sticky_scroll_max_items()))
+    }
+
     fn sticky_scroll_max_items(&self) -> usize {
         self.setting("workbench.tree.stickyScrollMaxItemCount").as_u64().unwrap_or(7) as usize
     }

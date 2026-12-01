@@ -46,6 +46,19 @@ pub fn reveal_scroll_top(list: ListScroll, index: usize, center: bool) -> Option
     Some(scroll_top.clamp(0., list.max_scroll_top()))
 }
 
+/// listWidget.ts `getRelativeTop` is not null: the whole row shows below the top `padding_top` of the view.
+pub fn shows_row(list: ListScroll, index: usize, padding_top: f32) -> bool {
+    let top = list.row_height * index as f32;
+    top >= list.scroll_top + padding_top && top + list.row_height <= list.scroll_top + list.viewport
+}
+
+/// listWidget.ts `reveal` with `relativeTop` 0.5: the scroll top that puts the row in the middle of the view below
+/// its top `padding_top`.
+pub fn center_scroll_top(list: ListScroll, index: usize, padding_top: f32) -> f32 {
+    let m = list.row_height - list.viewport + padding_top;
+    (m * 0.5 + list.row_height * index as f32 - padding_top).clamp(0., list.max_scroll_top())
+}
+
 /// listWidget.ts `focusNextPage` and `focusPreviousPage`: the last (first) row of the page, else one page on. Gives
 /// the row to focus and the new scroll top, none when the list cannot move.
 pub fn page_focus(list: ListScroll, down: bool, focus: Option<usize>) -> Option<(usize, f32)> {

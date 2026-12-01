@@ -609,6 +609,74 @@ fn opening_a_file_reveals_it_unless_auto_reveal_is_off_or_excludes_it(cx: &mut T
     std::fs::remove_dir_all(&user).unwrap();
 }
 
+/// explorerView.ts `selectResource` reveals a row the sticky rows hide (abstractTree.ts `getRelativeTop`), and
+/// abstractTree.ts `reveal` centers it below its ancestors' sticky rows (`nodePositionTopBelowWidget` as `paddingTop`).
+#[gpui::test]
+fn auto_reveal_centers_a_deep_file_below_the_sticky_rows(cx: &mut TestAppContext) {
+    use crate::workbench::list_scroll::ListId;
+    let (dir, workbench, cx) = explorer("explorer-reveal-sticky", cx);
+    // A file beside each folder keeps `explorer.compactFolders` from joining them into one row.
+    let deep = dir.join("sub/d1/d2/d3/d4/d5");
+    std::fs::create_dir_all(&deep).unwrap();
+    for folder in deep.ancestors().skip(1).take(5) {
+        std::fs::write(folder.join("x.txt"), "").unwrap();
+    }
+    for index in 0..150 {
+        std::fs::write(deep.join(format!("f{index:03}.txt")), "").unwrap();
+    }
+    cx.simulate_resize(gpui::size(px(1024.), px(400.)));
+    cx.run_until_parked();
+    workbench.update_in(cx, |workbench, window, cx| workbench.open_file(deep.join("f000.txt"), true, window, cx));
+    cx.run_until_parked();
+    workbench.update(cx, |workbench, _| {
+        let index = workbench.folder.as_ref().unwrap().rows().iter().position(|row| row.path == deep.join("f100.txt")).unwrap();
+        workbench.explorer.scroll.set_offset(gpui::point(px(0.), px(22. - index as f32 * 22.)));
+    });
+    cx.run_until_parked();
+    let covered = workbench.read_with(cx, |workbench, _| workbench.tree_sticky_rows(ListId::Explorer, &workbench.tree_depths(ListId::Explorer)).len());
+    assert!(covered > 1, "the sticky rows cover f100.txt, the second row in view");
+    workbench.update_in(cx, |workbench, window, cx| workbench.open_file(deep.join("f100.txt"), true, window, cx));
+    cx.run_until_parked();
+
+    let (row_top, sticky_bottom, viewport) = workbench.read_with(cx, |workbench, _| {
+        let tree = workbench.folder.as_ref().unwrap();
+        let index = tree.rows().iter().position(|row| tree.focused.as_ref() == Some(&row.path)).unwrap();
+        let sticky = workbench.tree_sticky_rows(ListId::Explorer, &workbench.tree_depths(ListId::Explorer));
+        let scroll_top = -f32::from(workbench.explorer.scroll.offset().y);
+        (index as f32 * 22. - scroll_top, sticky.last().unwrap().position + 22., f32::from(workbench.explorer.scroll.bounds().size.height))
+    });
+    assert!(row_top >= sticky_bottom && row_top + 22. <= viewport, "row at {row_top}, sticky rows to {sticky_bottom}, view {viewport}");
+    assert_eq!(row_top, 132. + (viewport - 132. - 22.) / 2., "centered below the six sticky rows of sub/ and d1/ to d5/");
+    std::fs::remove_dir_all(&dir).unwrap();
+}
+
+/// explorerView.ts `selectActiveFile` runs on a tree `layoutBody` gave its height: a file opened before the
+/// Explorer's first layout is centered below the sticky `sub` row once the tree has its height.
+#[gpui::test]
+fn a_file_opened_before_the_first_layout_reveals_once_the_tree_has_its_height(cx: &mut TestAppContext) {
+    let app_root = Path::new(env!("VSCODE_SRC")).to_path_buf();
+    let theme = load_theme(&[scan_extension(&app_root.join("extensions/theme-defaults"), true).unwrap()], "Dark Modern").unwrap();
+    let dir = std::env::temp_dir().join(format!("code-gpui-explorer-reveal-layout-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(dir.join("sub")).unwrap();
+    for index in 0..150 {
+        std::fs::write(dir.join(format!("sub/f{index:03}.txt")), "").unwrap();
+    }
+    let folder = dir.clone();
+    let (workbench, cx) = cx.add_window_view(|window, cx| {
+        let mut workbench = Workbench::new(theme, app_root.clone(), Some(Workspace::folder(folder.clone())), Languages::new(&[]), crate::default_settings(), HostSync::new(std::sync::mpsc::channel().0), cx);
+        workbench.open_file(folder.join("sub/f100.txt"), true, window, cx);
+        workbench
+    });
+    cx.run_until_parked();
+    workbench.read_with(cx, |workbench, _| {
+        let viewport = f32::from(workbench.explorer.scroll.bounds().size.height);
+        let row_top = 101. * 22. + f32::from(workbench.explorer.scroll.offset().y);
+        assert_eq!(row_top, 22. + (viewport - 22. - 22.) / 2., "view {viewport}");
+    });
+    std::fs::remove_dir_all(&dir).unwrap();
+}
+
 /// explorerView.ts `selectActiveFile` reveals `getCanonicalUri(activeEditor, PRIMARY)`: the modified side of a diff,
 /// whichever side has the focus, and nothing for a multi diff editor.
 #[gpui::test]
