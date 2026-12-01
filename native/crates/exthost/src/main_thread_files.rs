@@ -26,6 +26,9 @@ use crate::settings_file_system;
 /// the host from 0 up.
 const WORKSPACE_WATCH: u64 = u64::MAX;
 
+/// debug.ts `DEBUG_MEMORY_SCHEME`: the workbench's DebugMemoryFileSystemProvider.
+pub const DEBUG_MEMORY_SCHEME: &str = "vscode-debug-memory";
+
 /// The correlated session, if any, the scheme the changes are reported under, and the disk changes.
 type Events = (Option<u64>, &'static str, Vec<Change>);
 
@@ -212,6 +215,10 @@ fn watch(fs: &mut Providers, watch_session: u64, uri: &Value, options: &Value, c
         eprintln!("MainThreadFileSystemEventService#$watch(): cannot watch resource as its scheme is not handled by the file service (path: {})", resource.for_error());
         return;
     }
+    // The workbench sends the debug memory changes itself, as it sees the sessions change.
+    if resource.scheme == DEBUG_MEMORY_SCHEME {
+        return;
+    }
     // A failed stat keeps the request recursive, as upstream ignores the error.
     let recursive = options["recursive"] == true && !files::stat(fs, &resource).is_ok_and(|stat| stat.file_type & files::DIRECTORY == 0);
     // settingsFilesystemProvider.ts `watch` is `Disposable.None`.
@@ -306,6 +313,22 @@ impl Providers<'_> {
     fn user_data(&mut self) -> FileUserDataProvider {
         FileUserDataProvider::new(files(self.session).settings.lock().unwrap().user_home())
     }
+
+    /// debugMemory.ts `DebugMemoryFileSystemProvider`, which the workbench answers with its debug sessions.
+    fn debug_memory(&mut self, operation: &str, resource: &Resource, data: Option<&[u8]>) -> files::Result<Value> {
+        let mut args = vec![json!(operation), uri(resource)];
+        args.extend(data.map(|data| json!(data)));
+        match self.session.ask_workbench("workbench", "debugMemory", args) {
+            Some(Ok(value)) => Ok(value),
+            Some(Err(error)) => Err(FileError { name: error["name"].as_str().unwrap_or("Error").to_owned(), message: error["message"].as_str().unwrap_or_default().to_owned(), operation: None }),
+            None => Err(files::provider_error(files::UNAVAILABLE, "Debug session not found")),
+        }
+    }
+}
+
+/// debugMemory.ts's `mkdir`, `readdir`, `delete` and `rename`.
+fn debug_memory_not_allowed() -> files::Result<()> {
+    Err(files::provider_error(files::NO_PERMISSIONS, "Not allowed"))
 }
 
 impl FileSystem for Providers<'_> {
@@ -315,6 +338,7 @@ impl FileSystem for Providers<'_> {
         let registered = |main_thread: &MainThreadFiles| match scheme {
             "file" | files::user_data::SCHEME => Some(files::disk::CAPABILITIES),
             "vscode" => Some(settings_file_system::CAPABILITIES),
+            DEBUG_MEMORY_SCHEME => Some(files::PATH_CASE_SENSITIVE | files::FILE_OPEN_READ_WRITE_CLOSE),
             _ => main_thread.providers.get(scheme).map(|provider| provider.capabilities),
         };
         let main_thread = files(self.session);
@@ -340,6 +364,10 @@ impl FileSystem for Providers<'_> {
             let default_settings = self.default_settings_content(resource);
             return settings_file_system::stat(&files(self.session).settings.lock().unwrap(), resource, default_settings);
         }
+        if resource.scheme == DEBUG_MEMORY_SCHEME {
+            let readonly = self.debug_memory("stat", resource, None)?["readonly"] == true;
+            return Ok(Stat { file_type: files::FILE, ctime: 0, mtime: 0, size: 0, permissions: readonly.then_some(files::READONLY) });
+        }
         let Reply::Json(stat) = self.remote("$stat", resource, vec![])? else { return Err(files::provider_error(files::UNKNOWN, "$stat answered no stat")) };
         let number = |key: &str| stat[key].as_u64().unwrap_or_default();
         Ok(Stat { file_type: number("type") as u32, ctime: number("ctime"), mtime: number("mtime"), size: number("size"), permissions: stat["permissions"].as_u64().map(|bits| bits as u32) })
@@ -354,6 +382,9 @@ impl FileSystem for Providers<'_> {
         }
         if resource.scheme == "vscode" {
             return Ok(Vec::new());
+        }
+        if resource.scheme == DEBUG_MEMORY_SCHEME {
+            return debug_memory_not_allowed().map(|()| Vec::new());
         }
         let Reply::Json(entries) = self.remote("$readdir", resource, vec![])? else { return Ok(Vec::new()) };
         let mut children = Vec::new();
@@ -374,6 +405,10 @@ impl FileSystem for Providers<'_> {
             let default_settings = self.default_settings_content(resource);
             return settings_file_system::read_file(&files(self.session).settings.lock().unwrap(), resource, default_settings);
         }
+        if resource.scheme == DEBUG_MEMORY_SCHEME {
+            let bytes = self.debug_memory("readFile", resource, None)?;
+            return serde_json::from_value(bytes).map_err(|error| files::provider_error(files::UNKNOWN, error.to_string()));
+        }
         match self.remote("$readFile", resource, vec![])? {
             Reply::Buffer(bytes) => Ok(bytes),
             Reply::JsonWithBuffers { mut buffers, .. } if !buffers.is_empty() => Ok(buffers.swap_remove(0)),
@@ -388,6 +423,9 @@ impl FileSystem for Providers<'_> {
         if resource.scheme == files::user_data::SCHEME {
             return self.user_data().write_file(resource, content, create, overwrite);
         }
+        if resource.scheme == DEBUG_MEMORY_SCHEME {
+            return self.debug_memory("writeFile", resource, Some(content)).map(drop);
+        }
         let options = json!({ "create": create, "overwrite": overwrite, "unlock": false, "atomic": false });
         self.remote_done("$writeFile", resource, vec![Arg::Buffer(content.to_vec()), Arg::Json(options)])
     }
@@ -399,6 +437,9 @@ impl FileSystem for Providers<'_> {
         if resource.scheme == files::user_data::SCHEME {
             return self.user_data().mkdir(resource);
         }
+        if resource.scheme == DEBUG_MEMORY_SCHEME {
+            return debug_memory_not_allowed();
+        }
         self.remote_done("$mkdir", resource, vec![])
     }
 
@@ -409,6 +450,9 @@ impl FileSystem for Providers<'_> {
         if resource.scheme == files::user_data::SCHEME {
             return self.user_data().delete(resource, recursive, use_trash);
         }
+        if resource.scheme == DEBUG_MEMORY_SCHEME {
+            return debug_memory_not_allowed();
+        }
         self.remote_done("$delete", resource, vec![Arg::Json(json!({ "recursive": recursive, "useTrash": use_trash, "atomic": false }))])
     }
 
@@ -418,6 +462,9 @@ impl FileSystem for Providers<'_> {
         }
         if from.scheme == files::user_data::SCHEME {
             return self.user_data().rename(from, to, overwrite);
+        }
+        if from.scheme == DEBUG_MEMORY_SCHEME {
+            return debug_memory_not_allowed();
         }
         self.remote_done("$rename", from, vec![Arg::Json(uri(to)), Arg::Json(json!({ "overwrite": overwrite }))])
     }

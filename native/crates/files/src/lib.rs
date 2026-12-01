@@ -20,6 +20,7 @@ pub const LOCKED: u32 = 2;
 pub const EXECUTABLE: u32 = 4;
 
 /// `FileSystemProviderCapabilities`.
+pub const FILE_OPEN_READ_WRITE_CLOSE: u32 = 1 << 2;
 pub const FILE_FOLDER_COPY: u32 = 1 << 3;
 pub const PATH_CASE_SENSITIVE: u32 = 1 << 10;
 pub const PROVIDER_READONLY: u32 = 1 << 11;
