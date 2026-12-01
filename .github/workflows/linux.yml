@@ -40,7 +40,7 @@ jobs:
         with:
           toolchain: stable
       - name: Zig 0.17.1
-        # Builds libghostty-vt (native/crates/ghostty_vt/build.rs).
+        # Builds libghostty-vt (libghostty-vt-sys's build.rs).
         run: |
           curl -fsSL -o "$RUNNER_TEMP/zig.tar.xz" https://ziglang.org/download/0.17.1/zig-x86_64-linux-0.17.1.tar.xz
           echo "3581863e3cbcfd0fce0efc682ce7e9e93da96668a977791d356a26d2a7e9b17a  $RUNNER_TEMP/zig.tar.xz" | sha256sum -c -

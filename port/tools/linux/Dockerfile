@@ -31,7 +31,7 @@ RUN arch=$(uname -m) \
     && tar xzf /tmp/cargo-gc.tgz -C /usr/local/cargo/bin ./cargo-gc \
     && rm /tmp/cargo-gc.tgz
 
-# Zig builds libghostty-vt (native/crates/ghostty_vt/build.rs).
+# Zig builds libghostty-vt (libghostty-vt-sys's build.rs).
 RUN arch=$(uname -m) \
     && case $arch in \
          aarch64) sum=a1546d5646eb184437918d6635ca6b762a0e889eac09cef720ee7a1ed3fe7795 ;; \
