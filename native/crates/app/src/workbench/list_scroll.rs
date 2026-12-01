@@ -24,8 +24,9 @@ use crate::list_tree::{SMOOTH_SCROLL_DURATION, paged_scroll_position, smooth_scr
 #[cfg(test)]
 mod tests;
 
-/// listView.ts leaves `verticalScrollbarSize` and `horizontalScrollbarSize` at scrollableElement.ts's 10.
-const SCROLLBAR_SIZE: f32 = 10.;
+/// listView.ts and the DomScrollableElements leave `verticalScrollbarSize` and `horizontalScrollbarSize` at
+/// scrollableElement.ts's global default, which modernUI.contribution.ts sets to `MODERN_UI_SCROLLBAR_SIZE`.
+const SCROLLBAR_SIZE: f32 = 8.;
 /// roundedCorners.css: cornerRadius.small on every `.scrollbar > .slider` under Modern UI.
 pub(super) const SLIDER_RADIUS: f32 = 4.;
 /// scrollableElement.ts `HIDE_TIMEOUT`.
@@ -261,8 +262,6 @@ impl Workbench {
             // multiEditorTabsControl.ts `createTabsScrollbar`: `vertical: Hidden`, `getTabsScrollbarSizing` 3 or 10.
             ListId::EditorTabs { .. } => (0., if self.setting("workbench.editor.titleScrollbarSizing") == json!("large") { 10. } else { 3. }),
             ListId::MarkerMessage => (6., 6.),
-            // scrollableElement.ts global default, set by modernUI.contribution.ts `MODERN_UI_SCROLLBAR_SIZE`.
-            ListId::ParameterHints | ListId::Page(_) | ListId::MultiDiff(_) => (8., 0.),
             _ => (SCROLLBAR_SIZE, if self.horizontal_scrolling(list) { SCROLLBAR_SIZE } else { 0. }),
         }
     }
