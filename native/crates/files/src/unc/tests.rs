@@ -1,4 +1,12 @@
-use super::{is_path_allowed_by_unc_host_allowlist, unc_access_error, unc_host};
+use super::{is_path_allowed_by_unc_host_allowlist, unc_access_error, unc_env, unc_host};
+
+/// utilityProcess.ts joins the allowlist with backslashes, which a host name cannot hold.
+#[test]
+fn a_utility_process_gets_the_allowlist_or_the_disabled_checks() {
+    let hosts = ["a".to_owned(), "b".to_owned()];
+    assert_eq!(unc_env(false, &hosts), ("NODE_UNC_HOST_ALLOWLIST".to_owned(), r"a\b".to_owned()));
+    assert_eq!(unc_env(true, &hosts), ("NODE_DISABLE_UNC_ACCESS_CHECKS".to_owned(), "1".to_owned()));
+}
 
 /// base/test/node/unc.test.ts `getUNCHost`.
 #[test]

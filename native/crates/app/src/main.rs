@@ -781,7 +781,7 @@ fn run_extension_host(
         None => (runtime, Vec::new()),
     };
     let waker = inbox.waker();
-    let host = ExtensionHost::start(HostOptions { runtime, entry: &entry, extra_env: host_debug.env, extra_args, inbox }, &init)?;
+    let host = ExtensionHost::start(HostOptions { runtime, entry: &entry, extra_env: host_debug.env.into_iter().chain(files::unc::utility_process_env()).collect(), extra_args, inbox }, &init)?;
     let _ = status.unbounded_send(format!("{HANDSHAKE_PREFIX}{}", host.child.id()));
     let mut session = Session::new(host);
     let folders: Vec<PathBuf> = workspace.iter().flat_map(|workspace| workspace.folders.iter().map(|folder| folder.path.clone())).collect();

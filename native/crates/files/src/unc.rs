@@ -57,6 +57,18 @@ pub fn unc_host(path: &str) -> Option<&str> {
     None
 }
 
+/// utilityProcess.ts: the variables that carry this process's UNC restrictions to a Node process it starts.
+pub fn utility_process_env() -> Option<(String, String)> {
+    cfg!(windows).then(|| unc_env(is_unc_access_restrictions_disabled(), &unc_host_allowlist()))
+}
+
+fn unc_env(disabled: bool, allowlist: &[String]) -> (String, String) {
+    match disabled {
+        true => ("NODE_DISABLE_UNC_ACCESS_CHECKS".to_owned(), "1".to_owned()),
+        false => ("NODE_UNC_HOST_ALLOWLIST".to_owned(), allowlist.join("\\")),
+    }
+}
+
 /// `isPathAllowedByUNCHostAllowlist`: not a UNC path, or one of an allowed host; a path that starts like a UNC path
 /// without a host it understands fails closed.
 pub fn is_path_allowed_by_unc_host_allowlist(path: &str, allowed_hosts: &[String]) -> bool {
