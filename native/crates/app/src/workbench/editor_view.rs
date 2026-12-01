@@ -498,14 +498,17 @@ impl Workbench {
         self.theme.color("editorGroupHeader.tabsBackground").map_or(editor, |tabs| crate::theme::make_opaque(tabs, editor))
     }
 
-    /// `--modern-ui-connected-tab-border`: the header's tabs border; in high contrast the focus border of the active group.
+    /// `--modern-ui-connected-tab-border`: a customized tab border, else the header's tabs border; in high contrast the
+    /// focus border of the active group.
     fn connected_tab_border(&self) -> Rgba {
         match self.theme.kind {
             ThemeKind::HighContrastDark | ThemeKind::HighContrastLight => self.color("focusBorder"),
-            _ => ["editorGroupHeader.tabsBorder", "tab.border", "editor.background"]
-                .into_iter()
-                .find_map(|key| self.theme.color(key))
-                .expect("editor.background has a registry default"),
+            _ => self.theme.custom_tab_border().unwrap_or_else(|| {
+                ["editorGroupHeader.tabsBorder", "tab.border", "editor.background"]
+                    .into_iter()
+                    .find_map(|key| self.theme.color(key))
+                    .expect("editor.background has a registry default")
+            }),
         }
     }
 
@@ -903,7 +906,7 @@ impl Workbench {
     }
 
     fn tab_divider(&self) -> Div {
-        div().absolute().left_0().top(gpui::relative(0.5)).mt(px(-8.)).w(px(1.)).h(px(16.)).bg(self.color("tab.divider"))
+        div().absolute().left_0().top(gpui::relative(0.5)).mt(px(-8.)).w(px(1.)).h(px(16.)).bg(self.theme.tab_divider().unwrap_or(gpui::transparent_black().into()))
     }
 
     pub(super) fn document_icon(&self, editor: &OpenEditor, line_height: f32, foreground: Rgba) -> Option<Div> {

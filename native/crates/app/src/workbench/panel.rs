@@ -640,7 +640,7 @@ impl Workbench {
             .when(active, |tab| tab.child(self.connected_pane_tab_fill(first, false, background)))
             .when(!active, |tab| tab.hover(|tab| tab.text_color(self.foreground_or("modernTab.hoverForeground"))).child(self.inactive_pane_tab_hover(&hover_group, false)).group(hover_group.clone()))
             // connectedPaneTabs.css `.tab-divider`: 1x16px between two inactive tabs, transparent without `tab.divider`.
-            .when_some(self.theme.color("tab.divider").filter(|_| divider), |tab, color| {
+            .when_some(self.theme.tab_divider().filter(|_| divider), |tab, color| {
                 tab.child(div().debug_selector(|| "panel-tab-divider".into()).absolute().left_0().top(px((TITLE_HEIGHT - 16.) / 2.)).w(px(1.)).h(px(16.)).bg(color))
             })
             .child(div().flex_none().w(px(text_width(&label, 13., window))).whitespace_nowrap().line_height(px(24.)).child(label))

@@ -290,6 +290,26 @@ impl Theme {
         }
     }
 
+    /// `--vscode-tab-divider` under Modern UI (modernTabColorCustomizations.ts, tabDividerColor.ts): a customized
+    /// `tab.border` wins over a theme's `tab.divider` unless `tab.divider` is customized too.
+    pub fn tab_divider(&self) -> Option<Rgba> {
+        match self.customizes("tab.border") && !self.customizes("tab.divider") {
+            true => self.color("tab.border"),
+            false => self.color("tab.divider"),
+        }
+    }
+
+    /// `--modern-ui-editor-tab-custom-border` (modernTabColorCustomizations.ts): a customized `tab.border`, else a
+    /// customized `editorGroupHeader.tabsBorder`.
+    pub fn custom_tab_border(&self) -> Option<Rgba> {
+        ["tab.border", "editorGroupHeader.tabsBorder"].into_iter().find(|key| self.customizes(key)).and_then(|key| self.color(key))
+    }
+
+    /// `ColorThemeData.getColorCustomization`: the user's settings set the color.
+    fn customizes(&self, key: &str) -> bool {
+        matches!(self.custom_colors.get(key), Some(Some(_)))
+    }
+
     /// `ColorThemeData.setCustomColors` and `setCustomTokenColors`: the settings' values, then those of every
     /// `[theme id]` block matching this theme, with the token rules appended after the theme's own.
     pub fn set_customizations(&mut self, colors: &Value, token_colors: &Value) {
@@ -1870,5 +1890,30 @@ mod tests {
         theme.set_customizations(&json!({ "editorGroupHeader.connectedTabsBackground": "#123456", "tab.divider": "#abcdef" }), &json!({}));
         assert_eq!(theme.color("editorGroupHeader.connectedTabsBackground").map(hex).as_deref(), Some("#123456ff"));
         assert_eq!(theme.color("tab.divider").map(hex).as_deref(), Some("#abcdefff"));
+    }
+
+    /// defaultThemeColors.test.ts "Light 2026 dividers follow a customized tab.border unless tab.divider is customized".
+    #[test]
+    fn light_2026_dividers_follow_a_customized_tab_border_unless_tab_divider_is_customized() {
+        let mut theme = builtin_theme("Light 2026");
+        let mut resolve = |colors: Value| {
+            theme.set_customizations(&colors, &json!({}));
+            [theme.tab_divider(), theme.color("tab.divider")].map(|color| hex(color.unwrap()))
+        };
+        assert_eq!(resolve(json!({})), ["#cececeff", "#cececeff"]);
+        assert_eq!(resolve(json!({ "tab.border": "#ff0000" })), ["#ff0000ff", "#cececeff"]);
+        assert_eq!(resolve(json!({ "tab.border": "#ff0000", "tab.divider": "#00ff00" })), ["#00ff00ff", "#00ff00ff"]);
+    }
+
+    /// modernTabColorCustomizations.ts `--modern-ui-editor-tab-custom-border`: `tab.border`, else
+    /// `editorGroupHeader.tabsBorder`, only when the user customizes them.
+    #[test]
+    fn the_custom_tab_border_is_a_customized_tab_border_then_tabs_border() {
+        let mut theme = builtin_theme("Light 2026");
+        assert_eq!(theme.custom_tab_border(), None);
+        theme.set_customizations(&json!({ "editorGroupHeader.tabsBorder": "#123456" }), &json!({}));
+        assert_eq!(theme.custom_tab_border().map(hex).as_deref(), Some("#123456ff"));
+        theme.set_customizations(&json!({ "editorGroupHeader.tabsBorder": "#123456", "tab.border": "#654321" }), &json!({}));
+        assert_eq!(theme.custom_tab_border().map(hex).as_deref(), Some("#654321ff"));
     }
 }
