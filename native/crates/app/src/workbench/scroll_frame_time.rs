@@ -155,7 +155,10 @@ fn terminal_typing_frame_time() {
     fixture.run("workbench.action.terminal.new", Vec::new());
     let id = fixture.window.update(&mut fixture.cx, |workbench, _, _| workbench.terminal_view.active_instance_id().unwrap()).unwrap();
     let output = |fixture: &mut Fixture, bytes: &[u8]| {
-        fixture.window.update(&mut fixture.cx, |workbench, window, cx| drop(workbench.terminal_data(id, bytes, window, cx))).unwrap();
+        fixture.window.update(&mut fixture.cx, |workbench, window, cx| {
+            workbench.terminal_data(id, bytes, window, cx);
+        })
+        .unwrap();
     };
     let history: String = (0..12000).map(|line| format!("\x1b[32m-rw-r--r--\x1b[0m  1 user  staff  {line:>8} \x1b[1;34mfile_{line}.txt\x1b[0m\r\n")).collect();
     output(&mut fixture, history.as_bytes());
