@@ -42,14 +42,14 @@ Release builds of both with default settings and the same built-in extensions, A
 ## Coverage
 
 <!-- coverage:start -->
-**434 of the 435 parts of VS Code 1.147.0 the port covers match upstream 1:1 (99%).** The other one works, with open gaps listed below. 154 more are left out on purpose. A part is one upstream folder: a feature, a service or a built-in extension, counted from [port/ledger.md](port/ledger.md).
+**434 of the 435 parts of VS Code 1.148.0 the port covers match upstream 1:1 (99%).** The other one works, with open gaps listed below. 155 more are left out on purpose. A part is one upstream folder: a feature, a service or a built-in extension, counted from [port/ledger.md](port/ledger.md).
 
 ```mermaid
 %%{init: {"theme": "base", "themeVariables": {"pie1": "#2da44e", "pie2": "#d4a72c", "pie3": "#8c959f", "pieStrokeColor": "#ffffff", "pieOuterStrokeColor": "#ffffff", "pieSectionTextColor": "#ffffff", "pieLegendTextColor": "#8c959f", "pieTitleTextColor": "#8c959f"}}}%%
 pie showData
     "Matches VS Code 1:1" : 434
     "Works, with open gaps" : 1
-    "Left out on purpose" : 154
+    "Left out on purpose" : 155
 ```
 
 <details><summary>By area</summary>
@@ -60,7 +60,7 @@ pie showData
 | Workbench features: debug, Git, terminal, search, settings, extensions view | 70 | 1 | 33 | `███████████████████░` 98% |
 | Workbench services: editors, views, layout, themes, storage | 65 | 0 | 30 | `████████████████████` 100% |
 | Built-in extensions: languages, themes, Git, Markdown, npm | 89 | 0 | 6 | `████████████████████` 100% |
-| Extension API: the calls extensions make into the editor | 59 | 0 | 30 | `████████████████████` 100% |
+| Extension API: the calls extensions make into the editor | 59 | 0 | 31 | `████████████████████` 100% |
 | Editor features: find, folding, suggest, hover, multi-cursor | 55 | 0 | 3 | `████████████████████` 100% |
 | Window parts: title bar, activity bar, side bar, panel, status bar | 12 | 0 | 2 | `████████████████████` 100% |
 | Extension host: runs unmodified VS Code extensions | 7 | 0 | 0 | `████████████████████` 100% |
@@ -68,7 +68,7 @@ pie showData
 | Whole-app checks: look, memory, no telemetry, Open VSX gallery | 5 | 0 | 0 | `████████████████████` 100% |
 | Text editor core: model, view, cursor | 2 | 0 | 2 | `████████████████████` 100% |
 | Port-only features: settings import from VS Code | 1 | 0 | 0 | `████████████████████` 100% |
-| **All** | **434** | **1** | **154** | `███████████████████░` 99% |
+| **All** | **434** | **1** | **155** | `███████████████████░` 99% |
 
 "Matches 1:1" means upstream's tests or a named check against VS Code pass. Parts that work with open gaps, by gap count:
 

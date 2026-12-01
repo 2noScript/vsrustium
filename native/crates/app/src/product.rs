@@ -106,6 +106,6 @@ mod tests {
         assert_eq!(super::name_short(), "VSRustium");
         assert_eq!(super::get("urlProtocol"), "vsrustium");
         assert_eq!(super::get("darwinBundleIdentifier"), "com.rokartur.vsrustium");
-        assert!(super::get("version").as_str().is_some_and(|version| version.starts_with("1.147")));
+        assert!(super::get("version").as_str().is_some_and(|version| version.starts_with("1.148")));
     }
 }

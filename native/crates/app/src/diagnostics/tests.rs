@@ -90,7 +90,7 @@ fn the_report_names_the_app_the_windows_and_the_hosts() {
     let stats = |_: &Path| WorkspaceStats { file_types: vec![("ts".into(), 2)], file_count: 2, ..WorkspaceStats::default() };
     let report = format_diagnostics(&info, &machine, Some(&root), &stats);
     let lines: Vec<&str> = report.lines().collect();
-    assert!(lines[1].starts_with("Version:          VSRustium 1.147"), "{}", lines[1]);
+    assert!(lines[1].starts_with("Version:          VSRustium 1.148"), "{}", lines[1]);
     assert_eq!(&lines[2..10], [
         "OS Version:       Darwin arm64 25.0.0",
         "CPUs:             Apple M2 (8 x 0)",

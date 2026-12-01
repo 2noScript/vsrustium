@@ -836,8 +836,8 @@ fn run_extension_host(
 
 /// package.json `version`, with `-<quality>` on a build that is not stable (`insider`), as gulpfile.vscode.ts writes it.
 static VERSION: std::sync::LazyLock<String> = std::sync::LazyLock::new(|| match product::quality() {
-    Some(quality) if quality != "stable" => format!("1.147.0-{quality}"),
-    _ => "1.147.0".to_owned(),
+    Some(quality) if quality != "stable" => format!("1.148.0-{quality}"),
+    _ => "1.148.0".to_owned(),
 });
 
 const ACTIVATED_PREFIX: &str = "eager extensions activated: ";

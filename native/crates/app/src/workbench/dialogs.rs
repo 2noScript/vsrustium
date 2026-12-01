@@ -106,7 +106,7 @@ mod tests {
         crate::product::load(std::path::Path::new(env!("VSCODE_SRC")), false);
         let details = about_details(&("Test OS".into(), "test-arch".into(), "1.0".into()));
         let lines: Vec<&str> = details.lines().collect();
-        assert!(lines[0].starts_with("Version: 1.147"));
+        assert!(lines[0].starts_with("Version: 1.148"));
         assert_eq!(&lines[1..], ["Commit: Unknown", "Date: Unknown", "OS: Test OS test-arch 1.0"]);
     }
 

@@ -3,8 +3,10 @@
 // Run after a ledger recount: bun port/tools/readme-coverage.ts
 import { readFileSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
+import { vscodeSrc } from './vscode-src.ts';
 
 const root = join(import.meta.dir, '../..');
+const version = JSON.parse(readFileSync(join(vscodeSrc, 'package.json'), 'utf8')).version;
 const areaNames: Record<string, string> = {
 	'workbench contribution': 'Workbench features: debug, Git, terminal, search, settings, extensions view',
 	'src/vs/platform': 'Platform services: files, configuration, keybindings, windows, updates',
@@ -59,7 +61,7 @@ const bar = (c: typeof total) => {
 };
 
 const lines = [
-	`**${total.verified} of the ${inScope(total)} parts of VS Code 1.147.0 the port covers match upstream 1:1 (${percent(total)}%).** ${inScope(total) - total.verified === 1 ? 'The other one works' : `The other ${inScope(total) - total.verified} work`}, with open gaps listed below. ${leftOut(total)} more are left out on purpose. A part is one upstream folder: a feature, a service or a built-in extension, counted from [port/ledger.md](port/ledger.md).`,
+	`**${total.verified} of the ${inScope(total)} parts of VS Code ${version} the port covers match upstream 1:1 (${percent(total)}%).** ${inScope(total) - total.verified === 1 ? 'The other one works' : `The other ${inScope(total) - total.verified} work`}, with open gaps listed below. ${leftOut(total)} more are left out on purpose. A part is one upstream folder: a feature, a service or a built-in extension, counted from [port/ledger.md](port/ledger.md).`,
 	'',
 	'```mermaid',
 	`%%{init: {"theme": "base", "themeVariables": {"pie1": "#2da44e", "pie2": "#d4a72c", "pie3": "#8c959f", "pieStrokeColor": "#ffffff", "pieOuterStrokeColor": "#ffffff", "pieSectionTextColor": "#ffffff", "pieLegendTextColor": "#8c959f", "pieTitleTextColor": "#8c959f"}}}%%`,
