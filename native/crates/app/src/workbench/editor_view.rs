@@ -441,8 +441,14 @@ impl Workbench {
         navigation.sort_by(|a, b| crate::command_palette::locale_compare(&a.title, &b.title));
         for item in navigation {
             match &item.entry {
-                crate::menus::Entry::Command { id, .. } => {
-                    let button = self.command_button(id, item.title.clone(), resource.clone(), foreground, cx);
+                crate::menus::Entry::Command { id, toggled, .. } => {
+                    // menuEntryActionViewItem.ts: a checked item shows its toggled title and icon, on `actionBar.toggledBackground`.
+                    let toggled = toggled.as_ref().filter(|toggled| toggled.condition.evaluate(&context));
+                    let title = toggled.and_then(|toggled| toggled.title.clone()).unwrap_or_else(|| item.title.clone());
+                    let toggled_icon = toggled.and_then(|toggled| toggled.icon.clone()).map(crate::menus::CommandIcon::Codicon);
+                    let icon = toggled_icon.as_ref().or(self.command_icons.get(id));
+                    let toggled_background = self.theme.color("actionBar.toggledBackground").unwrap_or(self.color("inputOption.activeBackground"));
+                    let button = self.command_button_with_icon(id, icon, title, resource.clone(), foreground, cx).when(toggled.is_some(), |button| button.bg(toggled_background));
                     actions.push((item.order, self.title_action(bar, &actions.len().to_string(), button, cx)));
                 }
                 // layoutActions.ts: the only workbench submenu here, with its `Codicon.gear` icon.
@@ -1289,12 +1295,15 @@ impl Workbench {
                         workbench.content_hover_mouse_left(window.mouse_position(), window, cx);
                         workbench.definition_link_mouse_left();
                         workbench.commenting_hover_moved(None, cx);
+                        workbench.coverage_mouse_moved(false, None, cx);
                     }
                 }
             }))
             // The line's row sets `row_target` first: moves bubble from the row up to the text area.
             .on_mouse_move(cx.listener(|workbench, event: &MouseMoveEvent, window, cx| {
                 let row_target = workbench.content_hover.row_target.take();
+                let line_numbers = workbench.testing.coverage.line_numbers_target.take().is_some_and(|model_id| workbench.row_editor_active(model_id));
+                workbench.coverage_mouse_moved(line_numbers, row_target, cx);
                 workbench.links_mouse_moved(row_target, event.modifiers, cx);
                 let target = match row_target {
                     Some((line, visible)) => super::content_hover::MouseTarget::Text { line, visible },
@@ -1440,6 +1449,8 @@ impl Workbench {
             )
             .when(editor.scroll.top > 0. && !in_multi_diff, |area| area.child(div().absolute().top_0().left_0().right(px(VERTICAL_SCROLLBAR_WIDTH)).h(px(SCROLL_SHADOW_HEIGHT)).cursor_default().child(self.scroll_shadow().size_full())))
             // minimap.css: the sticky scroll and the minimap share z-index 4, so the minimap, later in the DOM, paints over it.
+            // testing.css: the coverage toolbar's z-index 1 is under the sticky scroll and the minimap.
+            .children(self.coverage_toolbar(editor, window, cx))
             .child(shifted().children(self.sticky_scroll_widget(editor, metrics, window, cx)))
             .children(self.minimap(editor, cx))
             .child(
@@ -1957,6 +1968,7 @@ impl Workbench {
                     .when(metrics.line_numbers == LineNumbers::Relative && index == primary_line, |number| number.text_left())
                     // testing.css `.coverage-deco-gutter::before`: the fill sits under the number.
                     .when_some(coverage.get(&index).and_then(|line| self.coverage_gutter(*line)), |number, gutter| number.relative().child(gutter))
+                    .on_mouse_move(cx.listener(move |workbench, _: &MouseMoveEvent, _, _| workbench.testing.coverage.line_numbers_target = Some(model_id)))
                     .children(line_number_label(metrics.line_numbers, index, primary_line, editor.document().lines.len()).filter(|_| segment.first));
                 let mut current_line = div().absolute().inset_0();
                 if line_highlight && all_empty && (0..selections.len()).any(|cursor_index| editor.head_view_line(cursor_index) == view_line) {
@@ -2072,6 +2084,7 @@ impl Workbench {
                 content = content.children(self.diff_line_decorations(editor, index, char_width, scroll_left));
                 content = content.children(self.merge_line_decorations(editor, index, char_width, scroll_left));
                 content = content.children(self.text_decoration_boxes(editor, index, scroll_left, &layout, char_width));
+                content = content.children(self.coverage_inline_boxes(editor, index, &layout, char_width));
                 content = content.children(self.search_editor_line_decorations(editor, index, char_width));
                 // anchorSelect.css: `.selection-anchor` is a 2px #007ACC bar in every theme, under the word highlights.
                 if let Some(anchor) = editor.selection_anchor

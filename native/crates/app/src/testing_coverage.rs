@@ -548,3 +548,101 @@ pub fn detail_ranges(details: &[CoverageDetail]) -> Vec<DetailRange> {
     }
     result
 }
+
+/// codeCoverageDecorations.ts `apply`'s inline options of one statement or branch range (`applyHoverOptions`), in
+/// 0-based model positions (`validateRange`): the `coverage-deco-inline` fill unless it is a missed branch's
+/// indicator, and the `countBadge` before it. `detail` and `branch` describe it for the hover.
+#[derive(Clone, Debug, PartialEq)]
+pub struct InlineCoverage {
+    pub start: (usize, usize),
+    pub end: (usize, usize),
+    pub hit: bool,
+    /// `coverage-deco-branch-miss-indicator`: a missed branch with an empty range in a statement that ran.
+    pub branch_miss: bool,
+    pub count: Option<String>,
+    pub detail: usize,
+    pub branch: Option<usize>,
+}
+
+pub fn inline_coverage(details: &[CoverageDetail], lines: &[String]) -> Vec<InlineCoverage> {
+    let mut inline = Vec::new();
+    for range in detail_ranges(details) {
+        let Some(hit) = range.hit(details) else { continue };
+        let detail = &details[range.detail];
+        let (count, branch_miss) = match range.branch {
+            // A condition that never ran shows no miss indicator.
+            Some(branch) => (detail.branches[branch].count, !hit && range.range.is_empty() && detail.branches.iter().any(|branch| branch.count.is_hit())),
+            None => (detail.count, false),
+        };
+        let count = match count {
+            HitCount::Times(times) if range.primary && times > 0 && !branch_miss => Some(if times > 99 { "99+x".to_owned() } else { format!("{times}x") }),
+            _ => None,
+        };
+        let (start, end) = (model_position(lines, range.range.start), model_position(lines, range.range.end));
+        inline.push(InlineCoverage { start, end, hit, branch_miss, count, detail: range.detail, branch: range.branch });
+    }
+    inline
+}
+
+/// `CoverageDetailsModel.describe` of a statement or one of its branches, as markdown.
+pub fn describe(details: &[CoverageDetail], detail: usize, branch: Option<usize>, lines: &[String]) -> String {
+    let detail = &details[detail];
+    let text = text_in_range(lines, detail.location);
+    let text = wrap_name(if text.trim().is_empty() { "<empty statement>" } else { text.trim() });
+    if let Some(branch) = branch {
+        let branch_detail = &detail.branches[branch];
+        let label = branch_detail.label.as_deref().map_or(format!("#{}", branch + 1), wrap_in_backticks);
+        return match branch_detail.count {
+            HitCount::Times(0) | HitCount::Ran(false) => format!("Branch {label} in {text} was not covered."),
+            HitCount::Ran(true) => format!("Branch {label} in {text} was executed."),
+            HitCount::Times(times) => format!("Branch {label} in {text} was executed {times} time(s)."),
+        };
+    }
+    if !detail.branches.is_empty() {
+        let covered = detail.branches.iter().filter(|branch| branch.count.is_hit()).count();
+        return format!("{covered} of {} of branches in {text} were covered.", detail.branches.len());
+    }
+    // `namedDetailLabel` around the already wrapped name: upstream's double backticks.
+    match detail.count {
+        HitCount::Times(0) | HitCount::Ran(false) => format!("`{text}` was not executed."),
+        HitCount::Times(times) => format!("`{text}` was executed {times} time(s)."),
+        HitCount::Ran(true) => format!("`{text}` was executed."),
+    }
+}
+
+/// `validatePosition`: a 1-based position clamped to the model, as a 0-based line and column.
+fn model_position(lines: &[String], position: CoveragePosition) -> (usize, usize) {
+    let line = (position.line as usize).max(1);
+    if line > lines.len() {
+        return (lines.len() - 1, lines[lines.len() - 1].chars().count());
+    }
+    let length = lines[line - 1].chars().count();
+    (line - 1, (position.column as usize).clamp(1, length + 1) - 1)
+}
+
+/// `getValueInRange`, lines joined with `\n`.
+fn text_in_range(lines: &[String], range: CoverageRange) -> String {
+    let (start, end) = (model_position(lines, range.start), model_position(lines, range.end));
+    let mut text = String::new();
+    for line in start.0..=end.0 {
+        let chars = lines[line].chars();
+        let from = if line == start.0 { start.1 } else { 0 };
+        let to = if line == end.0 { end.1 } else { usize::MAX };
+        text.extend(chars.skip(from).take(to.saturating_sub(from)));
+        if line < end.0 {
+            text.push('\n');
+        }
+    }
+    text
+}
+
+fn wrap_in_backticks(text: &str) -> String {
+    format!("`{}`", text.replace(['\n', '\r', '`'], ""))
+}
+
+fn wrap_name(name: &str) -> String {
+    match name.chars().count() > 50 {
+        true => wrap_in_backticks(&format!("{}...", name.chars().take(40).collect::<String>())),
+        false => wrap_in_backticks(name),
+    }
+}

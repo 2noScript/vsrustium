@@ -1194,7 +1194,11 @@ impl Workbench {
 
     /// A menu command as a toolbar button (`MenuEntryActionViewItem`): its icon, else its title, with its hover.
     pub(in crate::workbench) fn command_button(&self, id: &str, title: String, args: Vec<Value>, foreground: Rgba, cx: &mut Context<Self>) -> gpui::Stateful<Div> {
-        let icon = self.command_icon(self.command_icons.get(id), &title, foreground);
+        self.command_button_with_icon(id, self.command_icons.get(id), title, args, foreground, cx)
+    }
+
+    pub(in crate::workbench) fn command_button_with_icon(&self, id: &str, icon: Option<&crate::menus::CommandIcon>, title: String, args: Vec<Value>, foreground: Rgba, cx: &mut Context<Self>) -> gpui::Stateful<Div> {
+        let icon = self.command_icon(icon, &title, foreground);
         let command = id.to_string();
         icon.id(gpui::SharedString::from(format!("command-button-{id}-{}", args.first().map(Value::to_string).unwrap_or_default())))
             .rounded(px(4.))

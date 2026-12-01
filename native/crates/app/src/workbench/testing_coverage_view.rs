@@ -12,7 +12,7 @@ use crate::commands::Outcome;
 use crate::main_thread_quick_open::Owner;
 use crate::quick_input::{Entry, Item, Kind, QuickInput};
 use crate::testing::{RunTask, TestResult, parent_id};
-use crate::testing_coverage::{CoverageCount, CoverageDetail, CoverageNode, CoverageUri, DeclarationNode, DetailType, FileCoverage, SerializedFileCoverage, TestCoverage, coverage_color, declaration_tree, detail_ranges, display_percent, displayed_stat, total_coverage_percent};
+use crate::testing_coverage::{CoverageCount, CoverageDetail, CoverageNode, CoverageUri, DeclarationNode, FileCoverage, InlineCoverage, SerializedFileCoverage, TestCoverage, coverage_color, declaration_tree, detail_ranges, display_percent, displayed_stat, total_coverage_percent};
 
 #[cfg(test)]
 mod tests;
@@ -28,6 +28,20 @@ pub struct CoverageService {
     pub selected: Option<(String, String)>,
     /// `filterToTest`.
     pub filter_to_test: Option<String>,
+    /// `showInline`.
+    pub show_inline: bool,
+    /// codeCoverageDecorations.ts `hoveredSubject` `lineNo`: the editor whose line numbers the mouse is over, which
+    /// shows its inline coverage; `line_numbers_target` is set by a line number's move before the editor's.
+    pub hovered_line_numbers: Option<u32>,
+    pub line_numbers_target: Option<u32>,
+    /// `hoveredSubject` of a range with `showInline`: the editor's model id and the range's index in `inline`.
+    pub hovered_range: Option<(u32, usize)>,
+    /// The inline coverage of each editor's file, by model id, as `sync_inline_coverage` last made it.
+    pub inline: HashMap<u32, Vec<InlineCoverage>>,
+    /// The `CoverageToolbarWidget` view zone of each editor that shows the toolbar, by model id.
+    pub toolbar_zones: HashMap<u32, u32>,
+    /// The toolbar's Rerun run while it is not complete (`isRunning`).
+    pub toolbar_rerun: Option<String>,
     /// The view's `CoverageSortOrder`, stored as `testing.coverageSortOrder`.
     pub sort_order: SortOrder,
     /// The view's rows flipped from their default collapse state, and its selected row, by URI.
@@ -89,7 +103,21 @@ impl Workbench {
             Outcome::done()
         });
         self.commands.register("testing.coverageFilterToTest", |workbench, _, window, cx| {
-            workbench.pick_coverage_test(window, cx);
+            let tests = workbench.selected_coverage().map(|(_, _, coverage)| coverage.all_per_test_ids()).unwrap_or_default();
+            workbench.pick_coverage_test(tests, window, cx);
+            Outcome::done()
+        });
+        // codeCoverageDecorations.ts `FilterCoverageToTestInEditor`: the tests of the active editor's file.
+        self.commands.register("testing.coverageFilterToTestInEditor", |workbench, _, window, cx| {
+            let file = workbench.editors.active().and_then(|editor| workbench.file_coverage(&editor.document().uri()));
+            if let Some(file) = file.filter(|file| !file.per_test.is_empty()) {
+                workbench.pick_coverage_test(file.per_test.into_iter().collect(), window, cx);
+            }
+            Outcome::done()
+        });
+        self.commands.register("testing.toggleInlineCoverage", |workbench, _, _, cx| {
+            workbench.testing.coverage.show_inline = !workbench.testing.coverage.show_inline;
+            cx.notify();
             Outcome::done()
         });
         self.commands.register("testing.coverageViewChangeSorting", |workbench, _, window, cx| {
@@ -181,7 +209,8 @@ impl Workbench {
             ("testing.hasPerTestCoverage", per_test),
             ("testing.isCoverageFilteredToTest", self.testing.coverage.filter_to_test.is_some()),
             ("testing.hasCoverageInFile", file.is_some()),
-            ("testing.inlineCoverageEnabled", false),
+            ("testing.inlineCoverageEnabled", self.testing.coverage.show_inline),
+            ("testing.hasInlineCoverageDetails", self.editors.active().is_some_and(|editor| self.testing.coverage.inline.get(&editor.model_id).is_some_and(|ranges| !ranges.is_empty()))),
             ("testing.coverageToolbarEnabled", self.setting("testing.coverageToolbarEnabled") != false),
         ] {
             context.insert(key.to_owned(), json!(value));
@@ -189,15 +218,14 @@ impl Workbench {
     }
 
     /// `report.getUri` of the opened coverage for an editor's document URI.
-    fn file_coverage(&self, uri: &Value) -> Option<FileCoverage> {
+    pub(super) fn file_coverage(&self, uri: &Value) -> Option<FileCoverage> {
         let (_, _, coverage) = self.selected_coverage()?;
         coverage.file(&CoverageUri::from_value(uri)).cloned()
     }
 
-    /// `TestCoverageChangePerTestFilterAction`: "Entire run", then each test with per-test data.
-    fn pick_coverage_test(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        let Some((result, _, coverage)) = self.selected_coverage() else { return };
-        let tests = coverage.all_per_test_ids();
+    /// `TestCoverageChangePerTestFilterAction`: "Entire run", then each of `tests`.
+    fn pick_coverage_test(&mut self, tests: Vec<String>, window: &mut Window, cx: &mut Context<Self>) {
+        let Some((result, _, _)) = self.selected_coverage() else { return };
         let common_prefix = common_prefix_length(&tests);
         let mut entries = vec![Entry::Item(Item { handle: 0, label: "Entire run".into(), ..Item::default() }), Entry::Separator(None)];
         for (index, test) in tests.iter().enumerate() {
@@ -420,13 +448,13 @@ impl Workbench {
                     true => self.icon("check", 16., 16., foreground),
                     false => self.icon("circle-outline", 16., 16., self.color("testing.iconUnset")),
                 };
-                let bars = declaration.attributable.map(|(statement, branch)| self.coverage_bars(statement, Some(branch), None, false));
+                let bars = declaration.attributable.map(|(statement, branch)| self.coverage_bars(statement, Some(branch), None, false, true));
                 let location = declaration.detail.location;
                 let end = if declaration.detail.position { location.start } else { location.end };
                 let selection = json!({ "startLineNumber": location.start.line, "startColumn": location.start.column, "endLineNumber": end.line, "endColumn": end.column });
                 (Some(icon), bars, json!({ "selection": selection, "selectionRevealType": 3 }))
             }
-            None => (None, (file.kind != crate::testing_coverage::CoverageKind::Bypassed).then(|| self.coverage_bars(file.statement, file.branch, file.declaration, false)), Value::Null),
+            None => (None, (file.kind != crate::testing_coverage::CoverageKind::Bypassed).then(|| self.coverage_bars(file.statement, file.branch, file.declaration, false, true)), Value::Null),
         };
         let open = (!row.folder).then(|| file.uri.clone());
         element.child(twistie).children(icon).child(label).children(bars).on_click(cx.listener(move |workbench, _: &ClickEvent, window, cx| {
@@ -442,14 +470,15 @@ impl Workbench {
     }
 
     /// testCoverageBars.ts `ManagedTestCoverageBars`: the displayed percent at precision 2, then the statement, function
-    /// and branch bars, or `compact` at precision 0 and one bar of the percent (testing.css `.test-coverage-bars`).
-    fn coverage_bars(&self, statement: CoverageCount, branch: Option<CoverageCount>, declaration: Option<CoverageCount>, compact: bool) -> Div {
+    /// and branch bars, or `compact` at precision 0 and one bar of the percent (testing.css `.test-coverage-bars`); the
+    /// percent hidden without `overall_shown` (`overall: false`).
+    pub(super) fn coverage_bars(&self, statement: CoverageCount, branch: Option<CoverageCount>, declaration: Option<CoverageCount>, compact: bool, overall_shown: bool) -> Div {
         let thresholds = self.setting("testing.coverageBarThresholds");
         let method = self.setting("testing.displayedCoveragePercent");
         let overall_stat = displayed_stat(statement, branch, declaration, method.as_str().unwrap_or("totalCoverage"));
         let overall = display_percent(overall_stat, if compact { 0 } else { 2 });
         let selector = format!("test-coverage-bars:{overall}");
-        let mut bars = div().flex().flex_none().items_center().gap(px(4.)).text_size(px(11.)).mr(px(12.)).debug_selector(move || selector).child(overall);
+        let mut bars = div().flex().flex_none().items_center().gap(px(4.)).text_size(px(11.)).mr(px(12.)).debug_selector(move || selector).when(overall_shown, |bars| bars.child(overall));
         if compact {
             return bars.child(self.coverage_bar(overall_stat, false, &thresholds));
         }
@@ -467,7 +496,7 @@ impl Workbench {
         }
         let (_, _, coverage) = self.selected_coverage()?;
         let file = coverage.computed_for_uri(&CoverageUri::file(&path.to_string_lossy()))?;
-        Some(self.coverage_bars(file.statement, file.branch, file.declaration, true))
+        Some(self.coverage_bars(file.statement, file.branch, file.declaration, true, true))
     }
 
     /// `renderBar`: 16px wide, filled to the floored percent, in the threshold's chart color or half the foreground
@@ -541,7 +570,7 @@ impl Workbench {
     }
 
     /// The opened coverage's details of a file for the test filter, loaded on first ask.
-    fn coverage_details(&self, file: &FileCoverage, cx: &mut Context<Self>) -> Option<&[CoverageDetail]> {
+    pub(super) fn coverage_details(&self, file: &FileCoverage, cx: &mut Context<Self>) -> Option<&[CoverageDetail]> {
         let (_, _, coverage) = self.selected_coverage()?;
         let key = (file.uri.clone(), self.testing.coverage.filter_to_test.clone());
         if !coverage.details.contains_key(&key) {
@@ -552,7 +581,7 @@ impl Workbench {
     }
 
     /// The opened coverage's loaded details of a file for the test filter.
-    fn cached_coverage_details(&self, file: &FileCoverage) -> Option<&[CoverageDetail]> {
+    pub(super) fn cached_coverage_details(&self, file: &FileCoverage) -> Option<&[CoverageDetail]> {
         let (_, _, coverage) = self.selected_coverage()?;
         coverage.details.get(&(file.uri.clone(), self.testing.coverage.filter_to_test.clone()))?.as_deref()
     }

@@ -52,6 +52,22 @@ pub(super) fn debug_default(key: &str) -> Option<[ColorValue; 4]> {
             const UNCOVERED: ColorValue = Transparent(&Key("diffEditor.removedTextBackground"), 1.5);
             [UNCOVERED, UNCOVERED, Key("charts.red"), Key("charts.red")]
         }
+        "testing.coveredBackground" => [Key("diffEditor.insertedTextBackground"), Key("diffEditor.insertedTextBackground"), ColorValue::None, ColorValue::None],
+        "testing.coveredBorder" => {
+            const BORDER: ColorValue = Transparent(&Key("testing.coveredBackground"), 0.75);
+            [BORDER, BORDER, Key("contrastBorder"), Key("contrastBorder")]
+        }
+        "testing.uncoveredBackground" => [Key("diffEditor.removedTextBackground"), Key("diffEditor.removedTextBackground"), ColorValue::None, ColorValue::None],
+        "testing.uncoveredBorder" => {
+            const BORDER: ColorValue = Transparent(&Key("testing.uncoveredBackground"), 0.75);
+            [BORDER, BORDER, Key("contrastBorder"), Key("contrastBorder")]
+        }
+        "testing.uncoveredBranchBackground" => {
+            const BRANCH: ColorValue = Opaque(&Transparent(&Key("diffEditor.removedTextBackground"), 2.), &Key("editor.background"));
+            [BRANCH, BRANCH, ColorValue::None, ColorValue::None]
+        }
+        "testing.coverCountBadgeBackground" => [Key("badge.background"), Key("badge.background"), Key("badge.background"), Key("badge.background")],
+        "testing.coverCountBadgeForeground" => [Key("badge.foreground"), Key("badge.foreground"), Key("badge.foreground"), Key("badge.foreground")],
         "testing.iconPassed" | "testing.runAction" => [Hex("#73c991"), Hex("#73c991"), Hex("#73c991"), Hex("#007100")],
         "testing.iconQueued" => [Key("list.warningForeground"), Key("list.warningForeground"), Key("list.warningForeground"), Key("list.warningForeground")],
         "testing.iconUnset" | "testing.iconSkipped" => [Hex("#848484"), Hex("#848484"), Hex("#848484"), Hex("#848484")],

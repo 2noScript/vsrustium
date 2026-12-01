@@ -150,3 +150,26 @@ fn coverage_color_takes_the_closest_threshold_below() {
     assert_eq!(coverage_color(0.6, &thresholds), "charts.yellow");
     assert_eq!(coverage_color(0.95, &thresholds), "charts.green");
 }
+
+#[test]
+fn inline_coverage_badges_primary_counts_and_marks_missed_empty_branches() {
+    let lines: Vec<String> = ["if (a) {", "  b();", "}"].map(str::to_owned).into();
+    let mut branchy = statement(range((1, 1), (3, 2)), 150);
+    branchy["branches"] = json!([{ "location": range((2, 3), (2, 7)), "count": 3 }, { "location": range((3, 2), (3, 2)), "count": 0, "label": "else" }]);
+    let details: Vec<CoverageDetail> = [branchy, statement(range((2, 3), (2, 7)), 0)].iter().map(|detail| CoverageDetail::from_value(detail).unwrap()).collect();
+    let shown: Vec<_> = inline_coverage(&details, &lines).into_iter().map(|range| (range.start, range.end, range.hit, range.branch_miss, range.count)).collect();
+    let count = |count: &str| Some(count.to_owned());
+    assert_eq!(
+        shown,
+        [
+            ((0, 0), (1, 2), true, false, count("99+x")),
+            ((1, 2), (1, 2), false, false, None),
+            ((1, 2), (1, 6), true, false, count("3x")),
+            ((2, 1), (2, 1), false, true, None),
+            ((1, 6), (2, 1), true, false, None),
+        ]
+    );
+    assert_eq!(describe(&details, 0, Some(1), &lines), "Branch `else` in `if (a) {  b();}` was not covered.");
+    assert_eq!(describe(&details, 0, None, &lines), "1 of 2 of branches in `if (a) {  b();}` were covered.");
+    assert_eq!(describe(&details, 1, None, &lines), "``b();`` was not executed.");
+}

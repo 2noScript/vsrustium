@@ -94,7 +94,7 @@ fn a_submenu_of_empty_submenus_is_left_out() {
 #[test]
 fn enablement_toggled_title_and_alt_precondition() {
     let mut item = command("command", "Command", "", 0.);
-    let toggled = Some(Toggled { condition: Expr::has("toggled"), title: Some("Toggled".into()) });
+    let toggled = Some(Toggled { condition: Expr::has("toggled"), title: Some("Toggled".into()), icon: None });
     let alt = Some(Alt { id: "alt".into(), title: "Alternate".into(), precondition: Some(Expr::has("enabled")) });
     item.entry = Entry::Command { id: "command".into(), precondition: Some(Expr::has("enabled")), toggled, alt };
     let registry = [item];

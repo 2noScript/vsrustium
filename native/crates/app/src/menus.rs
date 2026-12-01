@@ -216,16 +216,17 @@ pub enum Entry {
     Submenu { submenu: MenuId, toggled: Option<Expr> },
 }
 
-/// `ICommandAction.toggled`: checked while `condition` holds, with `title` as the label then.
+/// `ICommandAction.toggled`: checked while `condition` holds, with `title` as the label and `icon` as the codicon then.
 #[derive(Clone, Debug)]
 pub struct Toggled {
     pub condition: Expr,
     pub title: Option<String>,
+    pub icon: Option<String>,
 }
 
 impl Toggled {
     pub fn when(condition: Option<Expr>) -> Option<Self> {
-        condition.map(|condition| Self { condition, title: None })
+        condition.map(|condition| Self { condition, title: None, icon: None })
     }
 }
 
@@ -939,6 +940,17 @@ pub fn workbench_menus() -> Vec<MenuItem> {
         let entry = Entry::Command { id: id.into(), precondition: None, toggled: Toggled::when(Some(Expr::has(toggled))), alt: None };
         items.push(MenuItem { menu, entry, title: title.into(), group: group.into(), order, when: Expr::deserialize(when) });
     }
+    // codeCoverageDecorations.ts ToggleInlineCoverage and FilterCoverageToTestInEditor: editor title icons while the
+    // coverage toolbar, which holds them otherwise, is off.
+    let coverage_title_actions = [
+        ("testing.toggleInlineCoverage", "Toggle Inline Coverage", "testing.inlineCoverageEnabled", Some("Hide Inline Coverage"), None, "testing.hasInlineCoverageDetails && testing.coverageToolbarEnabled != true"),
+        ("testing.coverageFilterToTestInEditor", "Filter Coverage to Test", "testing.isCoverageFilteredToTest", None, Some("filter-filled"), "testing.hasCoverageInFile && testing.coverageToolbarEnabled != true && testing.hasPerTestCoverage && activeEditor == 'workbench.editors.files.textFileEditor'"),
+    ];
+    for (id, title, toggled, toggled_title, toggled_icon, when) in coverage_title_actions {
+        let toggled = Toggled { condition: Expr::has(toggled), title: toggled_title.map(Into::into), icon: toggled_icon.map(Into::into) };
+        let entry = Entry::Command { id: id.into(), precondition: None, toggled: Some(toggled), alt: None };
+        items.push(MenuItem { menu: MenuId::EditorTitle, entry, title: title.into(), group: "navigation".into(), order: 0., when: Expr::deserialize(when) });
+    }
     // inlineCompletions/browser/controller/commands.ts ToggleAlwaysShowInlineSuggestionToolbar.
     let toggled = Toggled::when(Expr::deserialize("config.editor.inlineSuggest.showToolbar == 'always'"));
     let entry = Entry::Command { id: ALWAYS_SHOW_INLINE_TOOLBAR.into(), precondition: None, toggled, alt: None };
@@ -1145,7 +1157,7 @@ pub fn command_icons(extensions: &[ScannedExtension]) -> std::collections::HashM
     icons.insert("workbench.files.action.acceptLocalChanges".to_string(), CommandIcon::Codicon("check".into()));
     icons.insert("workbench.files.action.revertLocalChanges".to_string(), CommandIcon::Codicon("discard".into()));
     // testing icons.ts: a test row's inline actions and the call stack's; callStackWidget.ts `Codicon.goToFile`.
-    for (id, icon) in [("testing.run", "run"), ("testing.debug", "debug-alt-small"), ("testing.coverage", "run-coverage"), ("testing.callStack.run", "run"), ("testing.callStack.debug", "debug-alt-small"), ("callStackWidget.goToFile", "go-to-file")] {
+    for (id, icon) in [("testing.toggleInlineCoverage", "coverage"), ("testing.coverageFilterToTestInEditor", "filter"), ("testing.run", "run"), ("testing.debug", "debug-alt-small"), ("testing.coverage", "run-coverage"), ("testing.callStack.run", "run"), ("testing.callStack.debug", "debug-alt-small"), ("callStackWidget.goToFile", "go-to-file")] {
         icons.insert(id.to_string(), CommandIcon::Codicon(icon.into()));
     }
     // notebookIcons.ts: the cell toolbar's buttons.

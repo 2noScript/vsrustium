@@ -511,7 +511,8 @@ impl Workbench {
                 super::welcome_page::WALKTHROUGH_SCHEME => "gettingStartedPage",
                 super::disassembly_view::DISASSEMBLY_SCHEME => "workbench.debug.disassemblyView",
                 _ if self.active_notebook_editor().is_some() => "workbench.editor.notebook",
-                _ => "workbench.editor.files",
+                // textfiles.ts `TEXT_FILE_EDITOR_ID`.
+                _ => "workbench.editors.files.textFileEditor",
             };
             context.insert("activeEditor".into(), json!(pane));
             // contextkeys.ts `applyAvailableEditorIds`; every use reads it as a boolean, so the showing editor's id stands in for the list.

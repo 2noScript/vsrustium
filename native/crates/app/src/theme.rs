@@ -444,7 +444,7 @@ pub(crate) fn color_mix(color: Rgba, amount: f32, background: Rgba) -> Rgba {
 
 /// `Color.makeOpaque`: RGBA's `_clampUint8` truncates each blended byte (`| 0`). The alpha is RGBA's, rounded to 3
 /// decimals; the math is JS doubles.
-fn make_opaque(color: Rgba, background: Rgba) -> Rgba {
+pub(crate) fn make_opaque(color: Rgba, background: Rgba) -> Rgba {
     let alpha = (color.a as f64 * 1000.).round() / 1000.;
     let blend = |c: f32, b: f32| {
         let (c, b) = ((c as f64 * 255.).round(), (b as f64 * 255.).round());

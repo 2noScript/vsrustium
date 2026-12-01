@@ -110,7 +110,7 @@ impl Workbench {
             add("testing.run", "Run Test", group, 11., "testing.hasRunnableTests", None, None);
             add("testing.debug", "Debug Test", group, 12., "testing.hasDebuggableTests", None, None);
             add("testing.coverage", "Run Test with Coverage", group, 13., "testing.hasCoverableTests", None, None);
-            let off = Toggled { condition: Expr::deserialize("testing.isContinuousModeOn").expect("a valid expression"), title: Some("Turn off Continuous Run".to_owned()) };
+            let off = Toggled { condition: Expr::deserialize("testing.isContinuousModeOn").expect("a valid expression"), title: Some("Turn off Continuous Run".to_owned()), icon: None };
             add("testing.toggleContinuousRunForTest", "Turn on Continuous Run", group, f64::from(i32::MAX), "testing.supportsContinuousRun", Some("testing.isContinuousModeOn || !testing.isParentRunningContinuously"), Some(off));
         }
         add("testing.continuousRunUsingForTest", "Start Continous Run Using...", "builtin@2", 14., "testing.supportsContinuousRun && !testing.isContinuousModeOn", None, None);
