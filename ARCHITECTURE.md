@@ -53,7 +53,7 @@ Extensions start more processes (git, language servers). Those are children of t
 
 **Invariant:** `config`, `diff`, `files`, `pixeldiff`, `search`, `storage` and `textmate` contain no `unsafe` code. `#![forbid(unsafe_code)]` at each crate root enforces it. See [docs/memory-safety.md](docs/memory-safety.md).
 
-GPUI comes from the Wu fork, pinned by commit in `native/Cargo.toml`. The GPUI crates the port changes are copies in `native/vendor/wu` (`native/vendor/README.md`). Do not edit `native/vendor` for a feature: a change there is a change to the framework, and `git log -p native/vendor` must show only such changes.
+GPUI comes from gpui-fast, a Zed GPUI fork with Retained Mode (a frame redraws only the views that called `cx.notify()`), pinned by commit in `native/Cargo.toml`. The GPUI crates the port changes are copies in `native/vendor/gpui-fast` (`native/vendor/README.md`). Retained Mode keeps a view's last frame until it notifies, so a change to what a view draws must notify it; a value measured in paint and read by the next render draws again through `part_view::redraw_after_frame` (`port/notes.md`, "GPUI on gpui-fast"). Do not edit `native/vendor` for a feature: a change there is a change to the framework, and `git log -p native/vendor` must show only such changes.
 
 ### Layers inside `app`
 
@@ -198,4 +198,4 @@ The tools in `port/tools` each start with a header that states their use. The ma
 
 ## In flight
 
-Work on other branches that this file does not describe yet: GPUI moves from the Wu fork (`native/vendor/wu`) to gpui-fast (ledger M26). Views get drag and drop between containers. Other sessions fix the Windows (M24) and Linux (M23) test suites.
+Work on other branches that this file does not describe yet: Views get drag and drop between containers. Other sessions fix the Windows (M24) and Linux (M23) test suites.
