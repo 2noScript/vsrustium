@@ -1,38 +1,19 @@
 {
-  "fill-specializations": [
-    {
-      "value": "system-light"
-    },
-    {
-      "appearance": "dark",
-      "value": "system-dark"
-    }
-  ],
+  "fill": {
+    "solid": "srgb:0.07000,0.07000,0.08000,1.00000"
+  },
   "groups": [
     {
       "layers": [
         {
-          "fill": {
-            "linear-gradient": [
-              "display-p3:1.00000,0.56000,0.22000,1.00000",
-              "display-p3:0.88000,0.30000,0.07000,1.00000"
-            ]
-          },
           "glass": true,
           "image-name": "front.svg",
           "name": "front"
         },
         {
-          "fill": {
-            "linear-gradient": [
-              "display-p3:1.00000,0.56000,0.22000,1.00000",
-              "display-p3:0.88000,0.30000,0.07000,1.00000"
-            ]
-          },
           "glass": true,
           "image-name": "back.svg",
-          "name": "back",
-          "opacity": 0.5
+          "name": "back"
         }
       ],
       "position": {

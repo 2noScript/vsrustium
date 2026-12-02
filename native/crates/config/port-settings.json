@@ -2,7 +2,7 @@
   "window.appIcon": {
     "type": "string",
     "enum": ["default", "inverted"],
-    "enumDescriptions": ["The VSRustium icon: an orange glyph on a light or dark background.", "The VSRustium icon inverted: a light or dark glyph on an orange background."],
+    "enumDescriptions": ["The VSRustium icon: a gradient glyph on a black background.", "The VSRustium icon inverted: a light or dark glyph on an orange background."],
     "default": "default",
     "scope": 1,
     "description": "VSRustium: the look of the Dock icon. It follows the system's light or dark appearance; Finder and Launchpad keep the default icon.",
