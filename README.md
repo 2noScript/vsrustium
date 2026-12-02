@@ -88,16 +88,17 @@ Left out on purpose: AI features, Microsoft services, telemetry, remote and tunn
 
 ## Cost
 
-The port was written by AI agents in 441 sessions, coordinators and their subagents, from 2026-11-23 to 2026-12-01: 120,498 model calls, 15.9 billion tokens.
+The port was written by AI agents in 462 sessions, coordinators and their subagents, from 2026-11-23 to 2026-12-02: 124,700 model calls, 16.3 billion tokens.
 
 | Model | Calls | Input | Cache read | Cache write | Output | Cost |
 |---|---:|---:|---:|---:|---:|---:|
-| Claude Opus 5.5 | 115,979 | 0.24 M | 14,673 M | 957 M | 58.3 M | $8,887 |
-| Claude Haiku 5.5 | 2,988 | 80.5 M | 0 | 0 | 7.7 M | $19 |
+| Claude Opus 5.5 | 119,917 | 0.25 M | 15,032 M | 982 M | 60.1 M | $9,119 |
+| Claude Fable 5.2 | 227 | 0.0005 M | 49.7 M | 2.4 M | 0.2 M | $42 |
+| Claude Haiku 5.5 | 3,025 | 83.4 M | 0 | 0 | 8.0 M | $20 |
 | GPT-6 Luna | 1,531 | 4.2 M | 123.7 M | 0 | 0.6 M | $2 |
-| **All** | **120,498** | **85 M** | **14,797 M** | **957 M** | **66.5 M** | **$8,908** |
+| **All** | **124,700** | **88 M** | **15,206 M** | **984 M** | **68.7 M** | **$9,183** |
 
-Counted from the agent session logs, each call once; cost at OpenRouter list prices per token type, long-prompt tiers included. Prompt caching does most of the saving: the 14.8 billion cache-read tokens cost $2,936, at full input price they would cost $58,700.
+Counted from the agent session logs, each call once; cost at OpenRouter list prices per token type, long-prompt tiers included. Prompt caching does most of the saving: the 15.2 billion cache-read tokens cost $3,018, at full input price they would cost $60,500.
 
 ## Download
 
