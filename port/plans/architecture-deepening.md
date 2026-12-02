@@ -152,7 +152,7 @@ Inside, two flat private lists, one line per feature: reactions to any model (ho
 
 ## 2. One pass over the editors of every group
 
-**Decided.** The swap stays (`with_group`, 45 sites in 21 files; `activate_group`, 51 in 22; `with_code_editor`): port/plans/multi-instance-editor.md builds on it. This candidate removes only the traversals that differ in reach without saying so.
+**Decided.** The swap stays (`with_group`, 45 sites in 21 files; `activate_group`, 51 in 22; `with_code_editor`): the multi-instance code editor (port/ledger.md, M20) builds on it. This candidate removes only the traversals that differ in reach without saying so.
 
 **Evidence.** Four traversals exist: `editors.editors`, `EditorGroup::code_editors`, `EditorGroup::all_editors` and `EditorGroup::model`. The pattern `editors.editors.iter().chain(&editors.models)` visits the active group and the models without an editor, and skips the editors of every other group. It caused a data loss bug: a dirty file in an inactive group got no backup and no auto save (fixed on branch `fix/backup-inactive-groups`, tests `in_another_group`).
 
