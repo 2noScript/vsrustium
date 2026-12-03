@@ -65,6 +65,7 @@ mod dialogs;
 mod lifecycle;
 mod editor_commands;
 mod editor_menus;
+mod editor_options;
 mod side_by_side_editor;
 mod editor_type_picker;
 mod breadcrumbs;
@@ -142,6 +143,7 @@ pub mod menubar;
 mod middle_scroll;
 mod drag_scrolling;
 mod minimap_view;
+mod model_events;
 pub mod logs_actions;
 pub mod interactive;
 mod kernel_picker;
@@ -371,6 +373,8 @@ pub struct Workbench {
     pub extension_host_debug: exthost::extension_development::ExtensionHostDebug,
     /// Extension hosts started in this window: the exit of one that a restart replaced is not the window's.
     pub extension_host_starts: u32,
+    /// How `open_window` runs this window's hosts; `None` in a workbench a test builds, whose restart starts no host.
+    pub(crate) host_launch: Option<crate::extension_host_start::HostLaunch>,
     /// extensionsProposedApi.ts of this window, for the extensions a host restart scans again.
     pub proposed_api: exthost::proposed_api::ProposedApi,
     proxy_auth: proxy_auth::ProxyAuth,
@@ -563,11 +567,11 @@ pub struct Workbench {
     /// menubarControl.ts `menuUpdater`, pending.
     menubar_update: Option<Task<()>>,
     /// StorageScope.PROFILE of the current profile, shared with the extension host's MainThreadStorage.
-    profile_storage: Arc<Mutex<Storage>>,
+    pub(crate) profile_storage: Arc<Mutex<Storage>>,
     /// StorageScope.APPLICATION: the default profile's storage, the same as `profile_storage` in that profile.
     application_storage: Arc<Mutex<Storage>>,
     /// StorageScope.WORKSPACE of the opened folder, shared with the extension host's MainThreadStorage.
-    workspace_storage: Arc<Mutex<Storage>>,
+    pub(crate) workspace_storage: Arc<Mutex<Storage>>,
     pub(crate) user_data_profiles: user_data_profile::UserDataProfiles,
     icon_select: icon_select_box::IconSelect,
     part_grid: part_grid::PartGrid,
@@ -790,6 +794,7 @@ impl Workbench {
             development: None,
             extension_host_debug: Default::default(),
             extension_host_starts: 0,
+            host_launch: None,
             proposed_api: exthost::proposed_api::ProposedApi::unbuilt(),
             proxy_auth: proxy_auth::ProxyAuth::default(),
             cli_profile: Default::default(),
@@ -1064,7 +1069,7 @@ impl Workbench {
         workbench.register_color_detector();
         workbench.register_standalone_color_picker();
         workbench.register_inline_completions();
-        workbench.register_language_detection(cx);
+        workbench.register_language_detection();
         workbench.register_rename();
         workbench.register_links();
         workbench.register_linked_editing();

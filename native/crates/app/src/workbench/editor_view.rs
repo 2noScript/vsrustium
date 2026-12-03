@@ -39,6 +39,7 @@ use super::minimap_view::minimap_info;
 use super::search_editor_view::SEARCH_EDITOR_SCHEME;
 use super::terminal_editor::TERMINAL_EDITOR_SCHEME;
 use super::webview_panels::WEBVIEW_PANEL_SCHEME;
+use super::model_events::Cursor;
 use crate::brackets::BracketRange;
 use crate::editor::minimap::MinimapLayoutInfo;
 use crate::editor::{
@@ -49,6 +50,7 @@ use crate::editor::folding::FoldDecoration;
 use crate::editor::whitespace::whitespace_marks;
 use crate::multi_diff_editor::MULTI_DIFF_EDITOR_SCHEME;
 use crate::theme::ThemeKind;
+use crate::workbench::editor_options::{COLUMN_SELECTION, CURSOR_STYLE, DOUBLE_CLICK_SELECTS_BLOCK, GUIDES_BRACKET_PAIRS, GUIDES_BRACKET_PAIRS_HORIZONTAL, GUIDES_HIGHLIGHT_ACTIVE_BRACKET_PAIR, GUIDES_HIGHLIGHT_ACTIVE_INDENTATION, GUIDES_INDENTATION, MOUSE_WHEEL_ZOOM, MULTI_CURSOR_MODIFIER, OVERTYPE_CURSOR_STYLE, RENDER_CONTROL_CHARACTERS, RENDER_WHITESPACE, ROUNDED_SELECTION};
 
 pub(super) const EDITOR_FONT: &str = "Menlo";
 /// `editor.fontSize` at zoom level 0.
@@ -1711,7 +1713,7 @@ impl Workbench {
             ScrollDelta::Pixels(delta) => (f32::from(delta.x) / 40., f32::from(delta.y) / 40.),
             ScrollDelta::Lines(delta) => (delta.x, delta.y),
         };
-        if self.setting("editor.mouseWheelZoom").as_bool().unwrap_or(false) {
+        if self.global_editor_option(&MOUSE_WHEEL_ZOOM) {
             let modifiers = event.modifiers;
             let has_zoom_modifiers = (modifiers.platform || modifiers.control) && !modifiers.shift && !modifiers.alt;
             // ScrollDelta::Lines is AppKit's imprecise delta of a mouse wheel, `isPhysicalMouseWheel` upstream.
@@ -1985,9 +1987,9 @@ impl Workbench {
         let unicode = self.unicode_highlights(editor).filter(|(_, highlights)| !highlights.has_more);
         let bracket_box = (self.theme.color("editorBracketMatch.background"), self.theme.color("editorBracketMatch.border"));
         // indentGuides.ts: the guide around the primary cursor with `editor.guides.highlightActiveIndentation`.
-        let highlight_active_indentation = self.language_setting(editor, "editor.guides.highlightActiveIndentation");
+        let highlight_active_indentation = self.editor_option(editor, &GUIDES_HIGHLIGHT_ACTIVE_INDENTATION);
         let active_guide = (highlight_active_indentation != json!(false)).then(|| crate::editor::active_indent_guide(&editor.text_model().guides, editor.selections[0].head.line));
-        let indentation = self.language_setting(editor, "editor.guides.indentation") != json!(false);
+        let indentation = self.editor_option(editor, &GUIDES_INDENTATION);
         let (guides_start, bracket_guides) = self.bracket_guides(editor, range.clone());
         // indentGuides.ts `_maxIndentLeft`: with word wrap no guide starts past the wrapping column.
         let max_indent_left = editor.word_wrap.options().map(|options| options.column as f32 * metrics.char_width);
@@ -2016,7 +2018,7 @@ impl Workbench {
         // editorOptions.ts: overtype input mode draws `overtypeCursorStyle`, else `cursorStyle`; only block and line are drawn.
         let cursor_style = match (self.overtype, editor.cursor_style_override) {
             (false, Some(style)) => json!(style),
-            (overtype, _) => self.setting(if overtype { "editor.overtypeCursorStyle" } else { "editor.cursorStyle" }),
+            (overtype, _) => json!(self.editor_option(editor, if overtype { &OVERTYPE_CURSOR_STYLE } else { &CURSOR_STYLE })),
         };
         let block_cursor = cursor_style == json!("block");
         let cursor_background = self.theme.color("editorCursor.background");
@@ -2032,10 +2034,9 @@ impl Workbench {
         let fold_background = self.color("editor.foldBackground");
         let coverage = self.coverage_lines(&editor.document().uri(), editor.document().lines.len(), cx);
         let fold_placeholder = self.color("editor.foldPlaceholderForeground");
-        let rounded_selection = self.setting("editor.roundedSelection") != json!(false);
-        let render_whitespace = self.setting("editor.renderWhitespace");
-        let render_whitespace = render_whitespace.as_str().unwrap_or_default();
-        let render_control_characters = self.setting("editor.renderControlCharacters") != serde_json::Value::Bool(false);
+        let rounded_selection = self.editor_option(editor, &ROUNDED_SELECTION);
+        let render_whitespace = self.editor_option(editor, &RENDER_WHITESPACE);
+        let render_control_characters = self.editor_option(editor, &RENDER_CONTROL_CHARACTERS);
         let whitespace_color = self.color("editorWhitespace.foreground");
         let line_height = metrics.line_height;
         // selections.css: high contrast themes square the corners.
@@ -2550,7 +2551,8 @@ impl Workbench {
         let editor = self.editors.active_mut().expect("folding controls show only with an editor open");
         let before = (editor.selections.clone(), editor.folding.hidden().to_vec());
         if editor.click_fold_control(line, icon, modifiers.alt, middle || modifiers.shift) {
-            self.cursors_changed(before.0, Reveal::CenterIfOutside(Position::new(line, 0)), "mouse", cx);
+            let moved = editor.selections != before.0;
+            self.cursor_position_changed(Cursor { moved, source: "mouse", reveal: Reveal::CenterIfOutside(Position::new(line, 0)) }, cx);
             self.folds_changed(&before.1);
         }
     }
@@ -2570,16 +2572,16 @@ impl Workbench {
     /// the first; none with `editor.guides.bracketPairs` false.
     fn bracket_guides(&self, editor: &OpenEditor, range: Range<usize>) -> (usize, Vec<Vec<crate::brackets::BracketGuide>>) {
         use crate::brackets::{BracketGuideOptions, HorizontalGuides};
-        let bracket_pairs = self.language_setting(editor, "editor.guides.bracketPairs");
+        let bracket_pairs = self.editor_option(editor, &GUIDES_BRACKET_PAIRS);
         if bracket_pairs == json!(false) || range.is_empty() {
             return (0, Vec::new());
         }
-        let horizontal = match self.language_setting(editor, "editor.guides.bracketPairsHorizontal") {
+        let horizontal = match self.editor_option(editor, &GUIDES_BRACKET_PAIRS_HORIZONTAL) {
             Value::Bool(true) => HorizontalGuides::Enabled,
             Value::String(value) if value == "active" => HorizontalGuides::EnabledForActive,
             _ => HorizontalGuides::Disabled,
         };
-        let options = BracketGuideOptions { include_inactive: bracket_pairs == json!(true), highlight_active: self.language_setting(editor, "editor.guides.highlightActiveBracketPair") != json!(false), horizontal };
+        let options = BracketGuideOptions { include_inactive: bracket_pairs == json!(true), highlight_active: self.editor_option(editor, &GUIDES_HIGHLIGHT_ACTIVE_BRACKET_PAIR), horizontal };
         let document = editor.document();
         let start = editor.segment(range.start).line;
         // indentGuides.ts asks for one line past the visible ones.
@@ -2727,8 +2729,8 @@ impl Workbench {
     /// too it selects a column. `visible` is the pointer's visible column (`mouseColumn`).
     #[allow(clippy::too_many_arguments)]
     fn dispatch_mouse(&mut self, position: Position, visible: f32, modifiers: gpui::Modifiers, select: bool, click_count: usize, reveal: bool, cx: &mut Context<Self>) {
-        let column_selection = self.setting("editor.columnSelection") == json!(true);
-        let selects_block = self.setting("editor.doubleClickSelectsBlock") != json!(false);
+        let column_selection = self.global_editor_option(&COLUMN_SELECTION);
+        let selects_block = self.global_editor_option(&DOUBLE_CLICK_SELECTS_BLOCK);
         let classifier = self.word_classifier(false).expect("text is clickable only with an editor open");
         // viewController.ts `_hasMulticursorModifier` and `_hasNonMulticursorModifier`; `ctrlCmd` is Cmd on macOS.
         let (multi_cursor, non_multi_cursor) = match self.multi_cursor_modifier_is_cmd() {
@@ -2762,7 +2764,8 @@ impl Workbench {
                     Reveal::Nothing
                 }
             };
-            self.cursors_changed(before, if reveal { shown } else { Reveal::Nothing }, "mouse", cx);
+            let moved = editor.selections != before;
+            self.cursor_position_changed(Cursor { moved, source: "mouse", reveal: if reveal { shown } else { Reveal::Nothing } }, cx);
             return;
         }
         match click_count {
@@ -2775,19 +2778,22 @@ impl Workbench {
             },
             _ if select && (column_selection || modifiers.alt) => {
                 let shown = editor.column_select_to_pointer(line, mouse_column(visible), true);
-                self.cursors_changed(before, if reveal { shown } else { Reveal::Nothing }, "mouse", cx);
+                let moved = editor.selections != before;
+                self.cursor_position_changed(Cursor { moved, source: "mouse", reveal: if reveal { shown } else { Reveal::Nothing } }, cx);
                 return;
             }
             _ if select => editor.move_to_select(position),
             _ => editor.move_to(position, false),
         }
         let moved = editor.selections != before;
-        self.editor_edited_revealing(None, moved, "mouse", reveal, cx);
+        // `NavigationCommandRevealType.None` leaves the scroll.
+        let reveal = if reveal { Reveal::All } else { Reveal::Nothing };
+        self.cursor_position_changed(Cursor { moved, source: "mouse", reveal }, cx);
     }
 
     /// `editor.multiCursorModifier`: any value but `ctrlCmd` is Alt (editorOptions.ts `_multiCursorModifierFromString`).
     pub(super) fn multi_cursor_modifier_is_cmd(&self) -> bool {
-        self.setting("editor.multiCursorModifier") == "ctrlCmd"
+        self.global_editor_option(&MULTI_CURSOR_MODIFIER) == "ctrlCmd"
     }
 
     /// The middle button selects a column (`editor.scrollOnMiddleClick` off): from the pointer, or with
@@ -2796,7 +2802,8 @@ impl Workbench {
         let editor = self.editors.active_mut().expect("text is clickable only with an editor open");
         let before = editor.selections.clone();
         let reveal = editor.column_select_to_pointer(line, mouse_column(visible), extend);
-        self.cursors_changed(before, reveal, "mouse", cx);
+        let moved = editor.selections != before;
+        self.cursor_position_changed(Cursor { moved, source: "mouse", reveal }, cx);
     }
 
     /// Runs an editor command; false when its precondition does not hold.
@@ -2808,31 +2815,10 @@ impl Workbench {
         let Some(reveal) = commands::run(editor, command, viewport) else {
             return false;
         };
-        self.cursors_changed(before, reveal, source, cx);
+        let moved = editor.selections != before;
+        self.cursor_position_changed(Cursor { moved, source, reveal }, cx);
         self.folds_changed(&hidden_before);
         true
-    }
-
-    /// After a command that moves cursors only: scrolls to what it reveals and tells the host.
-    pub(super) fn cursors_changed(&mut self, before: Vec<Selection>, reveal: Reveal, source: &str, cx: &mut Context<Self>) {
-        let scrolled = self.scroll_smoothly(cx, |editor, viewport| match reveal {
-            Reveal::Nothing => {}
-            Reveal::All => editor.reveal_cursors(source, viewport),
-            Reveal::Position(position) => editor.reveal_position(position, source, viewport),
-            Reveal::CenterIfOutside(position) => editor.reveal_range(position, position, VerticalReveal::CenterIfOutsideViewport, viewport),
-        });
-        let moved = self.editors.active().expect("cursors change in the active editor").selections != before;
-        if moved {
-            self.record_navigation(Some(crate::navigation::Reason::of_source(source)));
-            self.output_cursor_moved();
-            self.find_editor_edited(None);
-            self.host.send_selection(self.editors.active().expect("still open"), source);
-            self.suggest_editor_changed(false, source, cx);
-        }
-        if scrolled {
-            self.editor_scrolled(cx);
-        }
-        cx.notify();
     }
 
     /// decorationsOverviewRuler.ts `_render`, in device pixels: word highlights, matched brackets and find matches in the center lane, the cursor
@@ -3022,7 +3008,7 @@ impl Workbench {
     pub(super) fn editor_status_items(&self, foreground: Rgba, window: &Window, cx: &mut Context<Self>) -> Vec<(bool, gpui::AnyElement)> {
         // editorStatus.ts `updateColumnSelectionModeElement`, `updateTabFocusModeElement` and `updateInputModeElement`: prominent entries.
         let mut items = Vec::new();
-        if self.editors.active().is_some() && self.setting("editor.columnSelection") == true {
+        if self.editors.active().is_some() && self.global_editor_option(&COLUMN_SELECTION) {
             items.push(("Column Selection".to_string(), "Disable Column Selection Mode", "editor.action.toggleColumnSelection", "status.editor.columnSelectionMode"));
         }
         if self.tab_focus_mode() {

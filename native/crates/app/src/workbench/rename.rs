@@ -15,6 +15,7 @@ use crate::host_sync::FileJob;
 use crate::input_box::InputBox;
 use crate::language_features::Candidate;
 use crate::notifications::{Notification, Severity};
+use crate::workbench::editor_options::RENAME_ENABLE_PREVIEW;
 
 pub(super) const REGISTER: &str = "$registerRenameSupport";
 const EDITOR_FONT: &str = "Menlo";
@@ -151,7 +152,7 @@ impl Workbench {
         let uri = editor.document().uri();
         let lines = editor.document().lines.clone();
         let word = editor.document().word_at(&self.languages, position.line, position.column);
-        let supports_resolve: Vec<bool> = handles.iter().map(|handle| self.language_features.registration(*handle).is_some_and(|registration| registration.args.get(2) == Some(&json!(true)))).collect();
+        let supports_resolve: Vec<bool> = handles.iter().map(|handle| self.language_features.registration(*handle).is_some_and(|registration| registration.supports_resolve)).collect();
         let call = self.host.caller();
         let handles = handles.to_vec();
         async move {
@@ -336,7 +337,7 @@ impl Workbench {
 
     /// `supportPreview`: the Refactor Preview handles bulk edits, so the setting decides.
     fn rename_supports_preview(&self) -> bool {
-        self.setting("editor.rename.enablePreview") == json!(true)
+        self.global_editor_option(&RENAME_ENABLE_PREVIEW)
     }
 
     /// `rename` for `vscode.executeDocumentRenameProvider`: the edit of the first provider that answers.

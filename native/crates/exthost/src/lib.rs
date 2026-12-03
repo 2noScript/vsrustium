@@ -42,6 +42,10 @@ use frame::{Frame, FrameReader, FrameType, encode_frame};
 #[cfg(windows)]
 use pipe::{Listener, Stream};
 
+/// The test's end of an `ExtensionHost::silent` socket.
+#[cfg(any(test, feature = "test-support"))]
+pub type SilentPeer = Stream;
+
 /// port/product.json's `nameLong`, the name every message shows (the app's product.rs reads the same overlay).
 pub fn product_name() -> &'static str {
     static NAME: std::sync::LazyLock<String> = std::sync::LazyLock::new(|| {
@@ -258,8 +262,8 @@ impl ExtensionHost {
     }
 
     /// A host that never sends anything, over a socket pair whose other end is `peer`.
-    #[cfg(test)]
-    pub(crate) fn silent(inbox: Inbox) -> (Self, Stream) {
+    #[cfg(any(test, feature = "test-support"))]
+    pub fn silent(inbox: Inbox) -> (Self, Stream) {
         let (stream, peer) = Stream::pair().unwrap();
         let writer = Arc::new(Mutex::new(WriterState { stream: stream.try_clone().unwrap(), outgoing_id: 0, incoming_id: 0 }));
         let Inbox { sender, receiver: incoming } = inbox;

@@ -6,6 +6,8 @@ use serde_json::{Value, json};
 
 use super::quick_diff::{ChangeKind, QuickDiffChange};
 use super::{EditorMetrics, LineNumbers, Workbench};
+use crate::editor::Reveal;
+use crate::workbench::model_events::Cursor;
 use crate::commands::Outcome;
 use crate::editor::{OpenEditor, PeekOwner, Position, Selection, VERTICAL_SCROLLBAR_WIDTH, VerticalReveal, Viewport, column_x};
 use crate::menus::{MenuAction, MenuId};
@@ -201,7 +203,7 @@ impl Workbench {
         let position = Position::new(changes[index].start.max(1) - 1, 0);
         editor.set_selections(vec![Selection::caret(position)]);
         editor.reveal_range(position, position, VerticalReveal::Center, viewport);
-        self.host.send_selection(editor, "api");
+        self.cursor_position_changed(Cursor { moved: true, source: "api", reveal: Reveal::Nothing }, cx);
         self.editor_scrolled(cx);
         window.focus(&self.editor_focus, cx);
         cx.notify();
@@ -250,7 +252,7 @@ impl Workbench {
             editor.set_selections(vec![Selection::caret(position)]);
             let below = Position::new((position.line + 1).min(editor.document().lines.len() - 1), 0);
             editor.reveal_range(below, below, VerticalReveal::CenterIfOutsideViewport, viewport);
-            self.host.send_selection(editor, "api");
+            self.cursor_position_changed(Cursor { moved: true, source: "api", reveal: Reveal::Nothing }, cx);
             self.editor_scrolled(cx);
         }
         cx.notify();
@@ -330,7 +332,7 @@ impl Workbench {
     /// `QuickDiffEditorController.close`.
     pub(in crate::workbench) fn close_quick_diff(&mut self, cx: &mut Context<Self>) {
         let Some(widget) = self.quick_diffs.widget.take() else { return };
-        if let Some(editor) = self.editors.editors.iter_mut().find(|editor| editor.model_id == widget.model_id) {
+        if let Some(editor) = self.editors.all_tabs_mut().find(|editor| editor.model_id == widget.model_id) {
             editor.remove_view_zone(widget.zone_id);
         }
         self.drop_peek_editor(PeekOwner::QuickDiff);
@@ -764,5 +766,20 @@ mod tests {
         assert_ne!(workbench.read_with(cx, |workbench, _| workbench.editors.active().unwrap().model_id), embedded);
         run("closeQuickDiff", cx);
         assert!(workbench.read_with(cx, |workbench, _| workbench.editors.peek_editor(PeekOwner::QuickDiff).is_none()));
+    }
+
+    /// zoneWidget.ts `ZoneWidget.dispose` removes the zone from its own editor: the peek closed after its editor moved
+    /// to another group leaves no empty zone behind.
+    #[gpui::test]
+    fn closing_the_quick_diff_in_another_group_removes_its_zone(cx: &mut gpui::TestAppContext) {
+        let originals = [("", "one\ntwo\nthree", QuickDiffKind::Primary, "git.quickDiffProvider")];
+        let (workbench, cx) = quick_diff_window(cx, "other-group", "one\nTWO\nthree", &originals);
+        workbench.update_in(cx, |workbench, window, cx| drop(workbench.execute_command("editor.action.dirtydiff.next", Vec::new(), window, cx)));
+        cx.run_until_parked();
+        let zones = |workbench: &Workbench| workbench.editors.all_tabs().find(|editor| editor.document().scheme == "file").unwrap().view_zones.len();
+        assert_eq!(workbench.read_with(cx, |workbench, _| zones(workbench)), 1, "the peek's zone");
+        crate::workbench::editor_groups::tests::move_active_editor_to_another_group(&workbench, cx);
+        workbench.update(cx, |workbench, cx| workbench.close_quick_diff(cx));
+        assert_eq!(workbench.read_with(cx, |workbench, _| zones(workbench)), 0);
     }
 }

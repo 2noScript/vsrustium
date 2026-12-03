@@ -11,6 +11,8 @@ use serde_json::{Value, json};
 
 use super::Workbench;
 use super::editor_view::EDITOR_FONT;
+use super::model_events::Cursor;
+use crate::editor::Reveal;
 use crate::commands::Outcome;
 use crate::editor::injected_text::{InjectedText, InjectionOwner, WrapWidth};
 use crate::editor::{OpenEditor, Position, TextDocument, char_column, utf16_column};
@@ -18,6 +20,7 @@ use crate::languages::Languages;
 use crate::theme::Theme;
 use crate::language_feature_debounce::FeatureDebounce;
 use crate::language_features::Candidate;
+use crate::workbench::editor_options::MULTI_CURSOR_MODIFIER;
 
 const REGISTER: &str = "$registerInlayHintsProvider";
 /// `_updateHintsDecorators`: after an edit the hints before the cursor keep their lengths this long at least.
@@ -258,7 +261,7 @@ impl Workbench {
         let uri = editor.document().uri();
         let language = editor.document().language_id.clone();
         let candidate = Candidate { uri: &uri, language: &language };
-        self.language_features.ordered(REGISTER, &candidate).iter().filter_map(|registration| registration.args.get(3).and_then(Value::as_u64)).collect()
+        self.language_features.ordered(REGISTER, &candidate).iter().filter_map(|registration| registration.event_handle).collect()
     }
 
     fn release_inlay_hint_lists(&self, lists: Vec<(u64, u64)>) {
@@ -536,7 +539,7 @@ impl Workbench {
             return None;
         }
         item.resolved = true;
-        let supports_resolve = self.language_features.all(REGISTER).any(|registration| registration.handle == item.handle && registration.args.get(2) == Some(&json!(true)));
+        let supports_resolve = self.language_features.all(REGISTER).any(|registration| registration.handle == item.handle && registration.supports_resolve);
         if !supports_resolve {
             return None;
         }
@@ -613,13 +616,13 @@ impl Workbench {
             })
             .collect();
         let change = editor.execute_edits(replaces, None, crate::editor::EditReason::Unknown("inlayHint.default"));
-        self.editor_edited(change, true, "api", cx);
+        self.model_content_changed(change, Cursor { moved: true, source: "api", reveal: Reveal::All }, cx);
         self.schedule_inlay_hints(Duration::ZERO, cx);
     }
 
     /// clickLinkGesture.ts `hasTriggerModifier`: Cmd, or Alt when `editor.multiCursorModifier` is `ctrlCmd`.
     fn link_modifier(&self, modifiers: Modifiers) -> bool {
-        match self.setting("editor.multiCursorModifier") == json!("ctrlCmd") {
+        match self.global_editor_option(&MULTI_CURSOR_MODIFIER) == "ctrlCmd" {
             true => modifiers.alt,
             false => modifiers.platform,
         }
@@ -663,11 +666,11 @@ struct HintLayout {
 }
 
 fn hint_editor(editors: &crate::editor::EditorGroup, model_id: u32) -> Option<&OpenEditor> {
-    editors.editors.iter().chain(&editors.models).find(|editor| editor.model_id == model_id)
+    editors.all_editors().find(|editor| editor.model_id == model_id)
 }
 
 fn hint_editor_mut(editors: &mut crate::editor::EditorGroup, model_id: u32) -> Option<&mut OpenEditor> {
-    editors.editors.iter_mut().chain(&mut editors.models).find(|editor| editor.model_id == model_id)
+    editors.all_editors_mut().find(|editor| editor.model_id == model_id)
 }
 
 fn pressed(modifiers: Modifiers) -> bool {

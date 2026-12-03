@@ -16,6 +16,8 @@ Every count below is `rg` over `native/crates/app/src` without `tests.rs` files,
 
 ## 4. One answer to "who serves this MainThread call"
 
+**Status.** Done on branch `refactor/m27-host-call-paths`: `app/src/main_thread_commands.rs::route`; findings in port/notes.md, "Architecture deepening".
+
 **Evidence.** Five places decide the path of a call, and they must agree by hand:
 
 - `app/src/main.rs::run_extension_host`: a list of 42 strings (`"MainThreadFoo"` or `"MainThreadFoo.$bar"`) handed to `exthost/src/session.rs::Session::forward`.
@@ -69,6 +71,8 @@ impl Workbench {
 **Done when.** `rg 'HOST_REQUESTS|_ => Outcome::done\(\)|unreachable!' app/src/main_thread.rs app/src/main_thread_commands.rs app/src/workbench/host_requests.rs` finds nothing; `rg -c '"MainThread' app/src/main.rs` is 0 inside `run_extension_host`; the test of step 1 passes; `port/tools/api-tests` and `port/tools/extension-tests` give the counts of the commit before.
 
 ## 1. One announcement of a model content change
+
+**Status.** Done on branch `refactor/m27-model-content-changed`: `app/src/workbench/model_events.rs`; findings in port/notes.md, "Architecture deepening"; the selection sources still off upstream are a gap of the `mainthread/MainThreadTextEditors` ledger row.
 
 **Evidence.** A model is edited at 42 `.execute_edits(` sites in 26 files. What happens next depends on which of four functions the site calls: `.editor_edited(` or `.editor_edited_revealing(` (20 sites in 13 files), `.send_model_edit(` (11 in 9), `.cursors_changed(` (11 in 6), `.editor_command_ran(` (10 in 1). Four more sites tell the host by hand (`host.send_content_change(` or `host.send_model_change(`: 7 sites in 6 files), and `host.send_selection(` has 23 sites in 18 files. Each function runs a different list of reactions.
 
@@ -130,6 +134,8 @@ Inside, two flat private lists, one line per feature: reactions to any model (ho
 
 **Tests that survive.** `extension_host_restart` tests at the `Workbench`. New: restart sends the host the same opening sequence as the first start.
 
+**Status.** Done on branch `refactor/m27-host-start`: `app/src/extension_host_start.rs`; variants, pick and findings in port/notes.md, "Architecture deepening".
+
 **Done when.** `rg -c 'run_extension_host\(' app/src` is one call; `rg 'cfg!\(test\)' app/src/workbench/extension_host_restart.rs` finds nothing in the start path; the new test passes; `window_s` and `ready_s` of `port/tools/bench` stay within budget.
 
 ## 5. Editor options as a module
@@ -140,6 +146,8 @@ Inside, two flat private lists, one line per feature: reactions to any model (ho
 
 **Tests that survive.** The settings tests of each feature. New: tests per option at the module (default, invalid value, `[lang]`), against editorOptions.ts.
 
+**Status.** Done on branch `refactor/m27-editor-options`: `app/src/workbench/editor_options.rs`; variants, pick and findings in port/notes.md, "Architecture deepening". Still open, in the M27 ledger row: the read once per settings change, and the global reads without `[lang]` (a gap of the editor/common row).
+
 **Done when.** `rg 'self\.setting\("editor\.' app/src -g '!**/tests.rs'` finds matches only in the module; `app/src/workbench/scroll_frame_time.rs` and the typing gate report before and after.
 
 ## 6. Language feature registrations decoded once
@@ -147,6 +155,8 @@ Inside, two flat private lists, one line per feature: reactions to any model (ho
 **Evidence.** `app/src/language_features.rs::Registration` carries `pub args: Vec<Value>`, the wire tuple. `"ExtHostLanguageFeatures"` appears 83 times in 27 files and there are 30 positional reads (`registration.args[2]`, `.args.get(3)`) in 16 files of `app/src/workbench`. Each feature decodes `$register*` by position and builds its own `$provide*` call; upstream keeps both in mainThreadLanguageFeatures.ts. `LanguageFeatures::ordered` and `score` are deep and stay.
 
 **Goal.** One module knows the shape of each `$register*` and `$provide*`: named fields in, a call out.
+
+**Status.** Done on branch `refactor/m27-language-registrations`: `app/src/language_features.rs::Registration::decode`; variants, pick and findings in port/notes.md, "Architecture deepening". Still open, in the M27 ledger row: the `$provide*` calls stay built by each feature.
 
 **Done when.** `rg 'registration\.args(\[|\.get\()|\.args\.get\(\d\)' app/src/workbench -g '!**/tests.rs'` finds nothing; `port/tools/api-tests` gives the counts of the commit before.
 
@@ -170,6 +180,8 @@ The check of "Done when" below finds 38 sites in 24 files (5 of them fixed by th
 | `workbench/problems_quick_fix.rs`, `workbench/goto_definition_link.rs`, `workbench/peek_view.rs` (2 sites), `workbench/suggest_controller.rs` | A lookup misses the open model: no quick fix, a preview read from disk, word completions without its words |
 
 **Goal.** Two named traversals, each with its reach in the name: the tabs of the active group, and every open editor and model. `&mut` included, which `all_editors` lacks today.
+
+**Status.** Done on branch `refactor/m27-group-editors`: `app/src/editor.rs::EditorGroup::all_tabs` and `all_editors`, each with a `_mut`; every row of the table above and the other suspects closed test first (27 tests with the file in another group); variants, pick, the sites kept on the active group and findings in port/notes.md, "Architecture deepening". Still open, in the M27 ledger row: the quick diff widget's close.
 
 **Done when.** `rg -U 'editors\s*\.editors\s*\.iter(_mut)?\(\)\s*\.chain\(' app/src -g '!**/tests.rs' -g '!editor.rs'` finds nothing; each row of the table has a test with the file in another group, or a line here on why upstream skips it too.
 

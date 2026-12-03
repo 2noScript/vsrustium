@@ -5,6 +5,8 @@ use gpui::{AnyElement, Context, Div, MouseButton, MouseDownEvent, PathBuilder, S
 use serde_json::{Value, json};
 
 use super::Workbench;
+use super::model_events::Cursor;
+use crate::editor::Reveal;
 use crate::editor::{OpenEditor, PeekOwner, Position, Selection, TextDocument, VERTICAL_SCROLLBAR_WIDTH, VerticalReveal, column_x};
 
 /// zoneWidget.ts: the arrow is a third of a line high; peekView.ts: the head is 1.2 lines.
@@ -88,13 +90,13 @@ impl Workbench {
             let stored = json!({ "ratio": layout.ratio, storage.height_key: layout.height_in_lines });
             self.profile_storage.lock().unwrap().set(storage.key, stored.to_string());
         }
-        if let Some(editor) = self.editors.editors.iter_mut().chain(&mut self.editors.models).find(|editor| editor.model_id == layout.model_id) {
+        if let Some(editor) = self.editors.all_editors_mut().find(|editor| editor.model_id == layout.model_id) {
             editor.remove_view_zone(layout.zone_id);
         }
     }
 
     /// `_showImpl`: the range selected and its lines and the zone revealed.
-    pub(super) fn reveal_peek_range(&mut self, start: Position, end: Position) {
+    pub(super) fn reveal_peek_range(&mut self, start: Position, end: Position, cx: &mut Context<Self>) {
         let viewport = self.editors.viewport;
         let editor = self.editors.active_mut().expect("a peek opens in the active editor");
         editor.set_selections(vec![Selection { anchor: start, head: end }]);
@@ -103,7 +105,7 @@ impl Workbench {
             true => editor.reveal_range(Position::new(last, 0), Position::new(last, 0), VerticalReveal::NearTop, viewport),
             false => editor.reveal_range(Position::new(start.line, 0), Position::new(end.line + 1, 0), VerticalReveal::Simple, viewport),
         }
-        self.host.send_selection(editor, "api");
+        self.cursor_position_changed(Cursor { moved: true, source: "api", reveal: Reveal::Nothing }, cx);
     }
 
     /// The zone's position (`ZoneWidget.position`).
@@ -334,7 +336,7 @@ impl Workbench {
 
     /// The file a peek previews: an open model's, else one the peek read.
     pub(super) fn peek_document<'a>(&'a self, uri: &str, read: &'a [TextDocument]) -> Option<PeekDocument<'a>> {
-        if let Some(editor) = self.editors.editors.iter().chain(&self.editors.models).find(|editor| editor.document().uri_string() == uri) {
+        if let Some(editor) = self.editors.all_editors().find(|editor| editor.document().uri_string() == uri) {
             return Some(PeekDocument::Open(editor.document()));
         }
         read.iter().find(|document| document.uri_string() == uri).map(PeekDocument::Read)
