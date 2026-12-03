@@ -10,7 +10,8 @@ use gpui::{ClipboardItem, Context, Window};
 use serde_json::{Value, json};
 
 use super::Workbench;
-use super::model_events::Cursor;
+use super::editor_options::MULTI_CURSOR_MODIFIER;
+use super::model_events::{Cursor, edit_source};
 use crate::editor::Reveal;
 use crate::commands::Outcome;
 use crate::editor::auto_closing::{self, AutoClose};
@@ -291,7 +292,8 @@ impl Workbench {
             Outcome::done()
         });
         self.commands.register("workbench.action.toggleMultiCursorModifier", |workbench, _, _, cx| {
-            let next = if workbench.multi_cursor_modifier_is_cmd() { "alt" } else { "ctrlCmd" };
+            // toggleMultiCursorModifier.ts reads `configurationService.getValue('editor')`, no `[lang]` block.
+            let next = if workbench.global_editor_option(&MULTI_CURSOR_MODIFIER) == "ctrlCmd" { "alt" } else { "ctrlCmd" };
             workbench.update_setting("editor.multiCursorModifier", json!(next));
             cx.notify();
             Outcome::done()
@@ -622,7 +624,8 @@ impl Workbench {
     fn editor_command_ran(&mut self, change: Option<ContentChanged>, selections_before: Vec<Selection>, cx: &mut Context<Self>) -> Outcome {
         let moved = self.editors.active().is_some_and(|editor| editor.selections != selections_before);
         self.marked_text = None;
-        self.model_content_changed(change, Cursor { moved, source: "keyboard", reveal: Reveal::All }, cx);
+        let source = change.as_ref().map_or("keyboard", |change| edit_source(&change.reason));
+        self.model_content_changed(change, Cursor { moved, source, reveal: Reveal::All }, cx);
         Outcome::Ready(Ok(Value::Null))
     }
 
